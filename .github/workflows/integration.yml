@@ -1,7 +1,7 @@
 name: Integration
 
 # Docker integration gate, on every pull request (any base branch, stacked PRs
-# included) and on pushes to development and main. No path filters.
+# included) and on pushes to main. No path filters.
 #
 # Builds only the images the core of a Unit needs (app, agent-worker,
 # executor; db/migrations use stock images) with buildx + the GitHub Actions
@@ -15,7 +15,6 @@ on:
   pull_request:
   push:
     branches:
-      - development
       - main
   workflow_dispatch:
 

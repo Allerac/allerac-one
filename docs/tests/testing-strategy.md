@@ -190,7 +190,7 @@ docker compose exec -T docs mkdocs build --strict
 ## CI Policy
 
 - Every pull request, whatever its base branch (stacked PRs included), and every
-  push to `development` and `main` run Jest, the tsc and ESLint baselines, schema
+  push to `main` run Jest, the tsc and ESLint baselines, schema
   smoke, production build, docs build, and the Docker security + multi-Unit
   integration job. No path filters, no nightly schedule.
 - Jest must be fully green: there is no quarantine list. Fix or delete a broken

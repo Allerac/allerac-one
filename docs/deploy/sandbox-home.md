@@ -41,10 +41,11 @@ During feature testing, the sandbox can temporarily deploy the active feature br
 DEPLOY_BRANCH=feature/control-api-next
 ```
 
-After this branch is merged, change sandbox to track `development`:
+After this branch is merged, change sandbox to track `main`, the trunk since
+2026-12-02, when `development` was retired:
 
 ```env
-DEPLOY_BRANCH=development
+DEPLOY_BRANCH=main
 ```
 
 Production should not use this sandbox branch. Production should track `main` or a

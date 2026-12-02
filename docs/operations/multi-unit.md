@@ -74,7 +74,7 @@ pushes anything. It:
 - refuses names starting with `allerac` (reserved for the primary Unit, whose
   scripts match `allerac-*` containers), names already used by an env file,
   worktree, Compose project or volume, and a branch checked out elsewhere;
-- creates `unit/<name>` from `origin/development` (or reuses an existing local
+- creates `unit/<name>` from `origin/main` (or reuses an existing local
   or remote `unit/<name>`), in `~/allerac-units/<name>` (`--dir` to change);
 - writes `.env` from `.env.unit.example` (mode 600) with **fresh** secrets,
   `ALLERAC_UNIT`, `ALLERAC_PROFILE`, `DEPLOY_BRANCH=unit/<name>`, `APP_URL`,
@@ -107,14 +107,18 @@ Other rules:
 `unit/<name>` is what that Unit runs. It is never deleted and never developed
 on directly:
 
-1. **Fixes and features go to `development` only**, never straight to a Unit
-   branch, so every Unit gets them and the branches do not drift.
-2. To update a Unit, open a PR `development` → `unit/<name>` and merge it
+1. **Fixes and features go to `main` only**, through a PR from a feature
+   branch, never straight to a Unit branch. That way every Unit gets them and
+   the branches do not drift. `main` is the trunk and is what the primary
+   Unit runs. (Until 2026-12-02 this role belonged to `development`, which was
+   merged into `main` and retired.)
+2. To update a Unit, open a PR `main` → `unit/<name>` and merge it
    (merge, not rebase: the branch is shared history).
-3. On the host: `cd ~/allerac-units/<name> && ./update.sh`. It backs the Unit
-   up and pulls `DEPLOY_BRANCH`, i.e. `unit/<name>`. `update.sh` refuses to run in a
-   `unit/*` checkout whose `DEPLOY_BRANCH` points elsewhere, so it can never
-   merge `main` into a Unit branch.
+3. On the host, run `cd ~/allerac-units/<name> && ./update.sh`, or let a
+   host-side poller run it whenever the branch moves. It backs the Unit up
+   and pulls `DEPLOY_BRANCH`, i.e. `unit/<name>`. `update.sh` refuses to run
+   in a `unit/*` checkout whose `DEPLOY_BRANCH` points elsewhere, so it can
+   never merge `main` into a Unit branch by accident.
 4. Roll back: `git checkout` the previous commit printed by `update.sh` and
    restore the pre-update backup.
 
@@ -125,7 +129,7 @@ If a bot's skill was edited in the database (or `import-domain.sh` warns that
 the file differs), commit the database text to `skills/<file>` on
 `unit/<name>` by PR, then restart and run `import-domain.sh --verify-only`.
 Otherwise the next restart silently reverts the bot's behaviour. When a later
-`development` → `unit/<name>` PR conflicts on such a file, keep the Unit's
+`main` → `unit/<name>` PR conflicts on such a file, keep the Unit's
 version unless the change is meant for that bot too.
 
 The GitHub webhook auto-deploy stays on the primary Unit only.

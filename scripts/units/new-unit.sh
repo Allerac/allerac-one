@@ -9,7 +9,7 @@
 #   --profile P        openworld | alleracweb | personal | all (required)
 #   --hostname H       public hostname of the Unit, e.g. openworld.allerac.ai (required)
 #   --branch B         git branch of the Unit (default unit/<name>)
-#   --base REF         where a new branch starts (default origin/development)
+#   --base REF         where a new branch starts (default origin/main)
 #   --dir PATH         worktree path (default $ALLERAC_UNITS_DIR/<name>, i.e. ~/allerac-units/<name>)
 #   --port-offset N    host ports = default port + N (default: lowest free N >= 1)
 #   --full             full Unit (executor, monitoring, ...) instead of the lean public override
@@ -30,7 +30,7 @@ NAME="${1:-}"
 [ -n "$NAME" ] && [ "${NAME#-}" = "$NAME" ] || die "usage: new-unit.sh <name> --profile <profile> --hostname <host> [options]"
 shift
 
-PROFILE="" HOSTNAME_ARG="" BRANCH="" BASE="origin/development" DIR="" OFFSET="" FULL=0 DOCKER_CHECK=1 DRY_RUN=0 WITH_OLLAMA=
+PROFILE="" HOSTNAME_ARG="" BRANCH="" BASE="origin/main" DIR="" OFFSET="" FULL=0 DOCKER_CHECK=1 DRY_RUN=0 WITH_OLLAMA=
 while [ $# -gt 0 ]; do
     case "$1" in
         --profile) PROFILE="${2:-}"; shift 2 ;;

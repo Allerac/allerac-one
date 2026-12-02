@@ -5,8 +5,8 @@ This document defines the intended GitHub automation model for Allerac One.
 ## Per-PR Gates
 
 Two workflows run on **every pull request, whatever its base branch**
-(`development`, `main`, or a stacked feature branch such as a PR on top of
-another PR), and on every push to `development` and `main`. There are no path
+(`main`, a `unit/*` branch, or a stacked feature branch such as a PR on top of
+another PR), and on every push to `main`. There are no path
 filters and no nightly schedule: a docs-only PR gets the same gates, so nothing
 merges without them. A new push to a PR cancels its superseded runs. Both use
 `permissions: contents: read` and need no secrets, so PRs from forks work.
@@ -81,7 +81,7 @@ install: different dependency versions report different ESLint counts.
 
 ## Branch Protection
 
-Recommended protection for `main` **and** `development`:
+Recommended protection for `main` and the `unit/*` branches:
 
 - require pull request before merge;
 - require these status checks: `Jest`, `TypeScript (no new errors)`,
@@ -132,10 +132,12 @@ Rules:
 
 Recommended release sequence:
 
-1. Merge feature PRs into `development`.
-2. Open the release PR from `development` to `main` and wait for the CI baseline.
-3. Merge the green release PR into `main`.
-4. Create a GitHub pre-release from `main`.
+1. Merge feature PRs into `main` once each is green. `main` is the trunk;
+   `development` was merged into it and retired on 2026-12-02.
+2. Pick a green `main` commit as the candidate and validate it on the primary
+   Unit, which runs `main`.
+3. Update the Units by PR `main` → `unit/<name>`, one Unit at a time.
+4. Create a GitHub pre-release from the candidate `main` commit.
 5. Wait for the pre-release workflow to pass:
    - CI baseline;
    - Playwright release smoke.
@@ -204,7 +206,7 @@ Do not publish production images from arbitrary branches.
 | API key auth in smoke tests | Done | Uses the `production` environment secret `PRODUCTION_SMOKE_API_KEY` |
 | TypeScript CI gate | Done | No-new-errors gate against `ci/tsc-baseline.txt`; shrink the baseline as debt is fixed |
 | ESLint CI gate | Done | No-new-problems gate against `ci/eslint-baseline.txt` |
-| CI on every PR and push to `development`/`main` | Done | `ci.yml` and `integration.yml`, no path filters |
+| CI on every PR and push to `main` | Done | `ci.yml` and `integration.yml`, no path filters |
 | Docker security integration in CI | Done | `scripts/ci/security-integration.sh` + lean Unit smoke |
 | Pre-release Playwright smoke | Done | `.github/workflows/prerelease.yml` |
 | Release docs | Done | `docs/releases/README.md` |

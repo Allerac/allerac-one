@@ -9,23 +9,24 @@ The target model is:
 
 | Branch | Environment | Meaning |
 |---|---|---|
-| `development` | Release candidate / rehearsal | Validate the next production change |
-| `main` | Production | Stable promoted release |
+| feature branch (open PR) | Release rehearsal | Validate a change on the production deploy path before it merges |
+| `main` | Production | The trunk; every merged PR |
 
-For now, the Azure VM can run a controlled release rehearsal from `development`.
-After the rehearsal passes, production should return to deploying from `main`.
+`main` is the trunk. `development` was merged into it and retired on
+2026-12-02. A risky change can be rehearsed on the Azure VM from its PR branch
+before the PR merges. After the rehearsal, production returns to `main`.
 
 ## Release Rehearsal
 
-Use this when a PR has already been merged into `development` and you want to test
-the production deploy path before promoting the change to `main`.
+Use this when a PR is green and you want to test the production deploy path
+before merging it into `main`.
 
 On the Azure VM, from the repository directory:
 
 ```bash
 git fetch origin
-git checkout development
-ALLERAC_PRODUCT_LINE=cloud DEPLOY_BRANCH=development ./update.sh
+git checkout <feature-branch>
+ALLERAC_PRODUCT_LINE=cloud DEPLOY_BRANCH=<feature-branch> ./update.sh
 ```
 
 This exercises the same update path as production:
@@ -37,9 +38,8 @@ This exercises the same update path as production:
 5. restarts services;
 6. verifies the app healthcheck.
 
-Because the merge to `development` already happened, configuring the webhook after
-the fact will not replay that push event. Run the first rehearsal manually, then
-enable the webhook for future pushes.
+The webhook only reacts to future pushes, so run a rehearsal manually. When it
+is done, switch the VM back to `main`: `git checkout main`, then `./update.sh`.
 
 ## Production Deploy
 
@@ -53,11 +53,10 @@ ALLERAC_PRODUCT_LINE=cloud
 
 Production promotion should follow this sequence:
 
-1. `development` is green in CI.
-2. A GitHub pre-release is created from the release candidate commit.
+1. The PR is green in CI and is merged into `main` (rehearsed first if risky).
+2. A GitHub pre-release is created from the release candidate `main` commit.
 3. The pre-release workflow passes the Playwright release smoke.
-4. `development` is merged into `main`.
-5. Azure deploys `main`.
+4. Azure deploys `main`.
 
 Manual production deploy:
 
@@ -85,10 +84,10 @@ TELEGRAM_DEPLOY_BOT_TOKEN=
 TELEGRAM_DEPLOY_CHAT_ID=
 ```
 
-For a temporary release rehearsal, set:
+For a temporary release rehearsal of a PR branch, set:
 
 ```env
-DEPLOY_BRANCH=development
+DEPLOY_BRANCH=<feature-branch>
 ```
 
 Start the webhook:

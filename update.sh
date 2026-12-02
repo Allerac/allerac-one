@@ -9,7 +9,7 @@
 #   ./update.sh                     # auto-detects product line
 #   ALLERAC_PRODUCT_LINE=local ./update.sh
 #   ALLERAC_PRODUCT_LINE=cloud ./update.sh
-#   DEPLOY_BRANCH=development ./update.sh
+#   DEPLOY_BRANCH=main ./update.sh   # the default; a Unit worktree deploys its unit/<name>
 
 set -eo pipefail
 trap 'echo "Update failed at line $LINENO: $BASH_COMMAND"' ERR

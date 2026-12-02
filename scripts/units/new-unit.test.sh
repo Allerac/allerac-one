@@ -15,10 +15,10 @@ REPO="$TMP/repo"
 mkdir -p "$REPO/scripts/units/lib"
 cp "$SRC_REPO/.env.unit.example" "$SRC_REPO/docker-compose.yml" "$REPO/"
 cp "$HERE/new-unit.sh" "$REPO/scripts/units/"
-git -C "$REPO" init -q -b development
+git -C "$REPO" init -q -b main
 git -C "$REPO" -c user.name=t -c user.email=t@t add -A
 git -C "$REPO" -c user.name=t -c user.email=t@t commit -qm init
-git -C "$REPO" update-ref refs/remotes/origin/development HEAD
+git -C "$REPO" update-ref refs/remotes/origin/main HEAD
 printf 'APP_PORT=8080\n' > "$REPO/.env"
 
 run() {

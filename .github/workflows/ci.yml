@@ -1,7 +1,7 @@
 name: CI
 
-# Runs on every pull request, whatever its base branch (development, main or a
-# stacked feature branch), and on pushes to development and main. No path
+# Runs on every pull request, whatever its base branch (main, a unit/* branch or
+# a stacked feature branch), and on pushes to main. No path
 # filters: a PR that only touches docs still gets the full gate, so nothing
 # merges without it. Also reused by the Pre-release and Production Deploy
 # workflows (workflow_call) as their CI baseline.
@@ -12,7 +12,6 @@ on:
   pull_request:
   push:
     branches:
-      - development
       - main
   workflow_dispatch:
   workflow_call:

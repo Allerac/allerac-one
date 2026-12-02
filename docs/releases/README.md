@@ -4,10 +4,11 @@ Allerac One releases record operational milestones, not only source code tags.
 
 The current release model is:
 
-1. validate the candidate from `development`;
-2. open a release PR from `development` to `main` and wait for the CI baseline;
-3. merge the green release PR into `main`;
-4. create a GitHub pre-release from `main`;
+1. merge feature PRs into `main` once each is green (`main` is the trunk since
+   2026-12-02, when `development` was merged into it and retired);
+2. pick a green `main` commit as the candidate;
+3. validate it on the primary Unit, which runs `main`;
+4. create a GitHub pre-release from that `main` commit;
 5. wait for CI baseline and Playwright release smoke;
 6. promote the same release to final;
 7. deploy production and run the public Control API smoke through Cloudflare.
