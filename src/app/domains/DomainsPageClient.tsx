@@ -17,7 +17,6 @@ interface DomainBinding {
   display_name: string | null;
 }
 
-
 type MobileTab = 'prompt' | 'tools' | 'assistant';
 
 /** `enabledSlugs`: domains of the modules enabled in this Unit (ALLERAC_PROFILE / ALLERAC_MODULES). */
