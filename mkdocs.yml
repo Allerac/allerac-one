@@ -67,41 +67,45 @@ nav:
       - Detailed Health Activities and Maps: roadmap/health-detailed-activities.md
       - Strava Integration for Health: roadmap/health-strava-integration.md
       - n8n Workflow Integration: roadmap/n8n-workflow-integration.md
+      - Federation Protocol: roadmap/federation-protocol.md
       - Native iOS Client: roadmap/ios-client.md
       - Control API v1 Gap Audit (2026-06-29): roadmap/control-api-v1-gap-audit-2026-06-29.md
       - Control API v1 Duplication Audit (2026-07-25): roadmap/control-api-v1-duplication-audit-2026-07-25.md
   - Releases:
       - Overview: releases/README.md
       - v0.1.0 Beta Release Plan: releases/v0.1.0-beta.md
-      - Robot Beta Handoff: releases/robot-beta-handoff.md
   - API Reference:
       - Overview: api/README.md
+      - Federation Manifest: api/federation-manifest.md
+      - Federation Pairing: api/federation-pairing.md
+      - Federation Agents: api/federation-agents.md
       - Control API v1:
           - Overview: api/control-api-v1/overview.md
           - System: api/control-api-v1/system.md
           - API Keys: api/control-api-v1/api-keys.md
+          - Service Principals: api/control-api-v1/service-principals.md
+          - Peers: api/control-api-v1/peers.md
           - Conversations: api/control-api-v1/conversations.md
           - Memories: api/control-api-v1/memories.md
           - Tickets: api/control-api-v1/tickets.md
           - Agent Runs: api/control-api-v1/agent-runs.md
           - Documents: api/control-api-v1/documents.md
           - Notes: api/control-api-v1/notes.md
+          - Knowledge Search: api/control-api-v1/knowledge.md
           - Scheduled Jobs: api/control-api-v1/scheduled-jobs.md
           - Benchmark: api/control-api-v1/benchmark.md
           - Skills: api/control-api-v1/skills.md
           - Health: api/control-api-v1/health.md
           - Search: api/control-api-v1/search.md
-          - Robot: api/control-api-v1/robot.md
           - Email: api/control-api-v1/email.md
-          - Finance: api/control-api-v1/finance.md
           - Music: api/control-api-v1/music.md
       - OpenAPI:
           - Control API v1: api/openapi/control-api-v1.yaml
   - Architecture:
       - Overview: architecture/architecture.md
       - Control API v1: architecture/control-api-v1.md
+      - Allerac Units: architecture/allerac-units.md
       - Allerac Federation: architecture/allerac-federation.md
-      - Mobile & Robot Clients: architecture/mobile-and-robot-clients.md
       - Native iOS Client: architecture/ios-client.md
       - Decisions:
           - Index: architecture/decisions/README.md
@@ -117,17 +121,13 @@ nav:
       - Add Domain: domains/add-domain.md
       - Chat: domains/chat.md
       - Code: domains/code.md
-      - Design: domains/design.md
       - Email: domains/email.md
-      - Finance: domains/finance.md
       - Health: domains/health.md
       - Notes: domains/notes.md
-      - Recipes: domains/recipes.md
       - Search: domains/search.md
       - Skills: domains/skills.md
       - Social: domains/social.md
       - Tickets: domains/tickets.md
-      - Write: domains/write.md
   - Tickets:
       - Overview: tickets/overview.md
       - Architecture: tickets/architecture.md
@@ -146,6 +146,9 @@ nav:
           - Sandbox Home: deploy/sandbox-home.md
           - Prod Azure: deploy/prod-azure.md
       - Database Backup and Restore: database-backup-restore.md
+      - Multiple Units on One Host: operations/multi-unit.md
+      - Embedding Providers: operations/embeddings.md
+      - Federation Manual Checklist: operations/federation-pairing-checklist.md
       - Containers: containers/containers.md
       - Infrastructure: infrastructure/infrastructure.md
       - Local Setup: local-setup/local-setup.md

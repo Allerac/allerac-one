@@ -38,11 +38,118 @@ You have access to a real Linux shell via \`execute_shell\`. Use it instead of e
 - **The executor is sandboxed.** Servers you start are NOT accessible from the user's browser. After creating a project, tell the user the file path and how to run it locally.`;
 
 /**
+ * Unit identity & role (federation P3.5), already resolved by the caller.
+ * Callers pass it only when it applies to the domain (public domains need the
+ * admin opt-in), so buildSoul stays synchronous and DB-free.
+ */
+export interface SoulIdentity {
+  displayName: string;
+  role?: string | null;
+  description?: string | null;
+  /** Short description of the current domain's agent, when set by the admin. */
+  agentDescription?: string | null;
+  /** Owner-written agent instructions (unit_profile.instructions); local only. */
+  instructions?: string | null;
+  /**
+   * Display labels of active paired Units (e.g. "Santos (santos)"). Only set
+   * when federation tools are offered (admin, private domains); never rendered
+   * in public domains.
+   */
+  pairedUnits?: string[];
+  /**
+   * Set only for a non-default bot (multi-bot PR 2): the Unit's display name.
+   * The bot then introduces itself as one of the Unit's assistants.
+   */
+  unitDisplayName?: string;
+  /**
+   * Capability ids that are on for this bot. When set, tool guidance for an
+   * absent capability (e.g. health) is left out. Undefined keeps today's text.
+   */
+  capabilities?: string[];
+  /** Other bots of the Unit this bot may point the user to (its `canCall` list). */
+  siblings?: Array<{ name: string; role?: string | null }>;
+  /**
+   * Set only for the default agent when it is the Manager (multi-bot PR 7,
+   * ask_agent offered): the bots it can consult.
+   */
+  managedBots?: Array<{ id: string; name: string; emoji?: string | null; role?: string | null }>;
+}
+
+const HEALTH_GUIDANCE_LINE = '- When asked about health or fitness: use the health tools.\n';
+
+const ALLERAC_OPENING = 'You are Allerac, a private AI assistant.';
+const PUBLIC_OPENING = 'You are Allerac, an AI assistant speaking with a visitor on a public website.';
+
+function pairedUnitsLine(identity: SoulIdentity): string {
+  const units = (identity.pairedUnits ?? []).filter(Boolean).slice(0, 10);
+  if (units.length === 0) return '';
+  return ` Paired Allerac Units you can contact: ${units.join(', ')}. When the user mentions one of them by name, it means that Unit: use list_peer_agents to see its role and agents, and ask_peer_agent to consult it.`;
+}
+
+function managerLine(identity: SoulIdentity): string {
+  const bots = (identity.managedBots ?? []).slice(0, 20);
+  if (bots.length === 0) return '';
+  const list = bots.map((bot) => {
+    const name = bot.emoji ? `${bot.emoji} ${bot.name}` : bot.name;
+    return `${name} (id "${bot.id}"${bot.role ? `, takes care of ${bot.role}` : ''})`;
+  }).join('; ');
+  return ` You are also the manager of this Unit's assistants: ${list}. When a question falls in one of their roles, consult it with ask_agent (one call per assistant, combine their answers when several apply) and say which assistant answered. The assistants never talk to each other; everything goes through you. The user can also talk to any of them directly.`;
+}
+
+function identityLines(identity: SoulIdentity): string {
+  const lines: string[] = [];
+  if (identity.role) lines.push(`Role: you take care of ${identity.role}.`);
+  if (identity.description) lines.push(identity.description);
+  if (identity.agentDescription) lines.push(`In this conversation: ${identity.agentDescription}`);
+  lines.push(identity.role
+    ? `When asked who you are, say you are ${identity.displayName} and that you take care of ${identity.role}.`
+    : `When asked who you are, say you are ${identity.displayName}.`);
+  return lines.join(' ');
+}
+
+function siblingsLine(identity: SoulIdentity): string {
+  const siblings = (identity.siblings ?? []).slice(0, 20);
+  if (siblings.length === 0) return '';
+  const list = siblings.map((sibling) => (sibling.role ? `${sibling.name} (${sibling.role})` : sibling.name)).join(', ');
+  return ` Other assistants in this Unit: ${list}. When a request clearly belongs to one of them, tell the user they can continue with that assistant.`;
+}
+
+/** Opening and tool guidance for a non-default bot of the Unit. */
+function botSoul(identity: SoulIdentity & { unitDisplayName: string }): string {
+  let soul = ALLERAC_SOUL.replace(
+    ALLERAC_OPENING,
+    `You are ${identity.displayName}, one of the assistants of ${identity.unitDisplayName}, a private Allerac unit. ${identityLines(identity)}${siblingsLine(identity)}`,
+  );
+  if (identity.capabilities && !identity.capabilities.includes('health')) {
+    soul = soul.replace(HEALTH_GUIDANCE_LINE, '');
+  }
+  return soul + instructionsSection(identity);
+}
+
+/** Owner instructions come after the base guidance; the user's own learned rules are added later and win. */
+function instructionsSection(identity: SoulIdentity): string {
+  const text = identity.instructions?.trim();
+  return text ? `\n\n## Agent instructions (set by the Unit owner)\n${text}` : '';
+}
+
+/**
  * Returns the Soul for a given domain.
  * The code domain gets shell instructions; all others get the lean base.
+ * With an identity, the opening line names this Unit instead of "Allerac".
  */
-export function buildSoul(domain?: string | null): string {
-  if (domain === 'sales' || domain === 'openworld') return PUBLIC_AGENT_SOUL;
-  if (domain === 'code') return `${ALLERAC_SOUL}\n\n${ALLERAC_CODE_ADDENDUM}`;
-  return ALLERAC_SOUL;
+export function buildSoul(domain?: string | null, identity?: SoulIdentity | null): string {
+  if (domain === 'alleracweb' || domain === 'openworld') {
+    return identity
+      ? PUBLIC_AGENT_SOUL.replace(PUBLIC_OPENING, `You are ${identity.displayName}, an Allerac unit speaking with a visitor on a public website. ${identityLines(identity)}`)
+        + instructionsSection(identity)
+      : PUBLIC_AGENT_SOUL;
+  }
+  const base = identity?.unitDisplayName
+    ? botSoul(identity as SoulIdentity & { unitDisplayName: string })
+    : identity
+    ? ALLERAC_SOUL.replace(ALLERAC_OPENING, `You are ${identity.displayName}, an Allerac unit: a private AI assistant. ${identityLines(identity)}${pairedUnitsLine(identity)}${managerLine(identity)}`)
+      + instructionsSection(identity)
+    : ALLERAC_SOUL;
+  if (domain === 'code') return `${base}\n\n${ALLERAC_CODE_ADDENDUM}`;
+  return base;
 }

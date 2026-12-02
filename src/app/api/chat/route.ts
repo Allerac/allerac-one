@@ -12,6 +12,9 @@
  *   data: {"type":"error","message":"..."}
  */
 
+import { acquireConversationLock, getOrCreatePrimaryConversation, loadPrimaryPromptHistory, scheduleCompaction } from '@/app/services/chat/primary-conversation';
+import { makeSegmentSummarizer } from '@/app/services/chat/segment-summarizer';
+import { botMemoryScope, domainMemoryScope } from '@/app/services/memory/memory-scope';
 import { cookies } from 'next/headers';
 import {
   authenticationErrorResponse,
@@ -21,8 +24,7 @@ import {
   UnauthorizedError,
 } from '@/app/lib/auth-session';
 import { ChatService } from '@/app/services/database/chat.service';
-import { VectorSearchService } from '@/app/services/rag/vector-search.service';
-import { EmbeddingService } from '@/app/services/rag/embedding.service';
+import { loadChatKnowledgeContext } from '@/app/services/knowledge/chat-knowledge-context';
 import { skillsService } from '@/app/services/skills/skills.service';
 import {
   InvalidChatRequestError,
@@ -34,7 +36,10 @@ import {
   SseWriter,
 } from '@/app/services/chat/sse-writer';
 import { buildChatSystemPrompt } from '@/app/services/chat/prompt-builder';
-import { resolveChatTools } from '@/app/services/chat/chat-tool-registry';
+import { PUBLIC_DOMAINS, canUseFederationTools, canUseManagerTools, resolveChatTools } from '@/app/services/chat/chat-tool-registry';
+import { hasActivePeers, listActivePeerLabels } from '@/federation/peer-presence';
+import { loadChatSoulIdentity, loadUnitProfile } from '@/federation/unit-profile.repository';
+import { isShellAllowedFor } from '@/app/lib/shell-access';
 import { resolveActiveChatSkill } from '@/app/services/chat/chat-skill-resolver';
 import { runChatPipeline } from '@/app/services/chat/chat-pipeline';
 import {
@@ -47,6 +52,10 @@ import {
   operationLimitResponse,
 } from '@/app/lib/operation-limiter';
 import { domainModelSettingsService } from '@/app/services/domains/domain-model-settings.service';
+import { botRequestErrorResponse, resolveBotRequest } from '@/app/services/agent/bot-request';
+import { BotModelError, botSoulIdentity, botsEnabled, explicitBotToolSettings, resolveBotModel } from '@/app/services/agent/bot-runtime';
+import { consultableBots } from '@/app/services/agent/bot-consult';
+import { listUnitAgents } from '@/app/services/agent/unit-agents.repository';
 
 const chatService = new ChatService();
 export async function POST(request: Request): Promise<Response> {
@@ -70,7 +79,7 @@ export async function POST(request: Request): Promise<Response> {
 
   const {
     message,
-    conversationId: inputConversationId,
+    conversationId: requestedConversationId,
     model: modelId,
     provider,
     imageAttachments,
@@ -78,14 +87,25 @@ export async function POST(request: Request): Promise<Response> {
     defaultSkillName,
     domain: effectiveDomain,
     postContext,
+    surface,
   } = body;
+  let inputConversationId = requestedConversationId;
 
-  try {
-    await assertDomainAccess(user, effectiveDomain);
-  } catch (error) {
-    const authError = authenticationErrorResponse(error);
-    if (authError) return authError;
-    return Response.json({ error: 'Failed to verify domain access' }, { status: 500 });
+  // Multi-bot PR 2: a slug that names a bot of this Unit runs as that bot
+  // (admin only for now). Everything else keeps the domain path below.
+  const botRequest = await resolveBotRequest(user, effectiveDomain);
+  const botError = botRequestErrorResponse(botRequest);
+  if (botError) return botError;
+  const bot = botRequest.kind === 'bot' ? botRequest.bot : null;
+
+  if (!bot) {
+    try {
+      await assertDomainAccess(user, effectiveDomain);
+    } catch (error) {
+      const authError = authenticationErrorResponse(error);
+      if (authError) return authError;
+      return Response.json({ error: 'Failed to verify domain access' }, { status: 500 });
+    }
   }
 
   let resolvedModel;
@@ -101,7 +121,44 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ error: 'Failed to resolve domain model' }, { status: 500 });
   }
 
+  if (bot) {
+    try {
+      const choice = resolveBotModel(bot, resolvedModel);
+      resolvedModel = {
+        ...resolvedModel,
+        modelId: choice.modelId,
+        provider: choice.provider as typeof resolvedModel.provider,
+        // A per-domain fallback could be a cloud model: bots do not use one yet.
+        fallbackModelId: null,
+      };
+    } catch (error) {
+      if (error instanceof BotModelError) return Response.json({ error: error.message }, { status: 400 });
+      throw error;
+    }
+  }
+  const botToolSettings = bot ? explicitBotToolSettings(bot.toolSettings) : undefined;
+
   const userId = user.id;
+
+  // Phase 4b: in the agent chat only the primary conversation is writable;
+  // older conversations are a read-only archive. Other surfaces (domain
+  // panels, /code, /tickets, federation) are not affected by this rule.
+  if (surface === 'agent') {
+    try {
+      if (!inputConversationId) {
+        inputConversationId = await getOrCreatePrimaryConversation({ userId, domain: effectiveDomain });
+      } else {
+        const target = await chatService.getConversationForUser(inputConversationId, userId);
+        if (target && target.is_primary !== true) {
+          return Response.json({ error: 'This conversation is archived and read-only' }, { status: 409 });
+        }
+      }
+    } catch (error) {
+      console.error('[ChatRoute] Failed to resolve the primary conversation:', error);
+      return Response.json({ error: 'Failed to open the conversation' }, { status: 500 });
+    }
+  }
+
   const limitResult = acquireOperationLimit('chat', userId);
   if (!limitResult.allowed) {
     return operationLimitResponse(limitResult);
@@ -115,6 +172,7 @@ export async function POST(request: Request): Promise<Response> {
       const writer = new SseWriter(controller, request.signal);
       writer.keepalive();
       const safeEnqueue = (data: Uint8Array) => writer.write(data);
+      let releaseLock: (() => Promise<void>) | null = null;
 
       try {
         // Log domain entry — visible in System Monitor
@@ -144,10 +202,12 @@ export async function POST(request: Request): Promise<Response> {
           userLocation,
           userInstructions,
           modelBaseUrl,
+          timezone,
         } = runtimeContext;
 
         // 4. Create or find conversation
         let convId = inputConversationId ?? null;
+        let isPrimary = false;
         if (!convId) {
           const title = message.slice(0, 50) + (message.length > 50 ? '...' : '');
           convId = await chatService.createConversation(userId, title, effectiveDomain);
@@ -164,7 +224,10 @@ export async function POST(request: Request): Promise<Response> {
             writer.close();
             return;
           }
+          isPrimary = conversation.is_primary === true;
         }
+        // Phase 4a: serialize writes to the primary conversation across channels.
+        if (isPrimary) releaseLock = await acquireConversationLock(convId);
 
         const activeSkill = await resolveActiveChatSkill({
           conversationId: convId,
@@ -174,6 +237,7 @@ export async function POST(request: Request): Promise<Response> {
           isNewConversation: !inputConversationId,
           preSelectedSkillId,
           defaultSkillName,
+          agentToolSettings: botToolSettings,
           emit: (event) => safeEnqueue(encode(event)),
         });
 
@@ -194,9 +258,17 @@ export async function POST(request: Request): Promise<Response> {
         // 8. Load RAG context (domain-scoped)
         let relevantContext = '';
         try {
-          const embeddingService = new EmbeddingService();
-          const vectorService = new VectorSearchService(embeddingService);
-          relevantContext = await vectorService.getRelevantContext(message, userId, { domainSlug: effectiveDomain });
+          // The chat agent has one memory: reads are not filtered by domain.
+          // A bot reads by its memory mode (multi-bot PR 3).
+          const scope = bot ? botMemoryScope(bot) : domainMemoryScope(effectiveDomain);
+          relevantContext = await loadChatKnowledgeContext({
+            userId,
+            isAdmin: user.is_admin === true,
+            query: message,
+            domainSlug: scope.domainSlug,
+            ...(bot && { includeShared: scope.includeShared, includeNotes: scope.includeNotes, memories: scope.memories }),
+            publicDomain: PUBLIC_DOMAINS.includes(effectiveDomain),
+          });
         } catch (e) {
           console.log('[ChatRoute] RAG search failed:', e);
         }
@@ -212,23 +284,53 @@ export async function POST(request: Request): Promise<Response> {
           }
         }
 
+        // Bots do not call paired Units yet (multi-bot PR 2).
+        const federationOffered = !bot && canUseFederationTools({
+          isAdmin: user.is_admin === true,
+          domain: effectiveDomain,
+        }) && await hasActivePeers();
+
+        // Multi-bot PR 7: the default agent of an admin is the Manager of the bots.
+        const managedBots = !bot && botsEnabled() && canUseManagerTools({ isAdmin: user.is_admin === true, domain: effectiveDomain })
+          ? consultableBots(await listUnitAgents().catch(() => []))
+          : [];
+        const chatIdentity = bot ? null : await loadChatSoulIdentity(effectiveDomain, federationOffered, listActivePeerLabels);
+
         const enrichedSystemMessage = buildChatSystemPrompt({
           user,
           locale,
           domain: effectiveDomain,
           userLocation,
+          timezone,
           tavilyConfigured: Boolean(tavilyApiKey),
           userInstructions,
           postContext,
           activeSkill,
           skillContent,
           relevantContext,
+          unitIdentity: bot
+            ? botSoulIdentity(bot, await loadUnitProfile(), await listUnitAgents())
+            : chatIdentity && managedBots.length > 0
+              ? { ...chatIdentity, managedBots: managedBots.map((b) => ({ id: b.slug, name: b.displayName, emoji: b.emoji, role: b.role })) }
+              : chatIdentity ?? undefined,
         });
 
-        const activeTools = await resolveChatTools(activeSkill?.id, effectiveDomain);
+        const activeTools = await resolveChatTools(activeSkill?.id, effectiveDomain, bot
+          // No shell for bots until a code capability exists for them.
+          ? { allowShell: false, allowFederation: false, bot: true, agentToolSettings: botToolSettings }
+          : { allowShell: isShellAllowedFor(user), allowFederation: federationOffered, allowManager: managedBots.length > 0 });
 
-        // Load conversation history and build messages array
-        const history = await chatService.loadMessages(convId, userId);
+        // Load conversation history and build messages array. Primary
+        // conversations use the bounded window (segments + recent messages);
+        // the just-saved user message is appended below, so drop it here.
+        let history: Array<{ role: string; content: string }>;
+        if (isPrimary) {
+          history = await loadPrimaryPromptHistory(convId);
+          const last = history[history.length - 1];
+          if (last?.role === 'user' && last.content === messageToSave) history.pop();
+        } else {
+          history = await chatService.loadMessages(convId, userId);
+        }
         const conversationMessages: Array<{
           role: string;
           content: string | any[];
@@ -280,6 +382,7 @@ export async function POST(request: Request): Promise<Response> {
           messages: conversationMessages,
           emit: (event) => safeEnqueue(encode(event)),
           keepalive: () => writer.keepalive(),
+          timeZone: timezone,
         });
 
         // 13. Save assistant message to DB
@@ -293,6 +396,19 @@ export async function POST(request: Request): Promise<Response> {
           } catch (e) {
             console.error('[ChatRoute] Skill usage tracking failed:', e);
           }
+        }
+
+        if (releaseLock) { await releaseLock(); releaseLock = null; }
+        if (isPrimary) {
+          scheduleCompaction(convId, makeSegmentSummarizer({
+            provider: resolvedModel.provider,
+            baseUrl: modelBaseUrl,
+            modelId: resolvedModel.modelId,
+            githubToken,
+            geminiToken: googleApiKey,
+            anthropicToken: anthropicApiKey,
+            openaiToken: openaiApiKey,
+          }));
         }
 
         // 14. Signal completion
@@ -311,6 +427,7 @@ export async function POST(request: Request): Promise<Response> {
           console.error('[ChatRoute] Failed to send error event (controller already closed):', closeError.message);
         }
       } finally {
+        if (releaseLock) await releaseLock().catch(() => undefined);
         limitResult.lease.release();
       }
     },

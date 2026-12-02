@@ -11,15 +11,30 @@
 #   COMPOSE_PROFILES=local      - Caddy reverse proxy (local HTTPS, e.g. home.allerac)
 #   COMPOSE_PROFILES=cloud      - Cloudflare Tunnel (VM/cloud access, no open ports)
 #   COMPOSE_PROFILES=webhook    - Auto-deploy on git push
-#   COMPOSE_PROFILES=automation - n8n workflow automation (see docs/roadmap/n8n-workflow-integration.md)
+#   COMPOSE_PROFILES=health     - health-worker (Garmin/Strava) for the personal "health" module;
+#                                 install.sh/update.sh/allerac.sh derive it from ALLERAC_PROFILE
+#                                 (docs/operations/modules-and-profiles.md)
+#   COMPOSE_PROFILES=automation - n8n workflow automation (see docs/roadmap/n8n-workflow-integration.md;
+#                                 needs N8N_ENCRYPTION_KEY, checked by update.sh)
+#   COMPOSE_PROFILES=terminal   - shared Claude Code / Codex terminal containers
+#                                 (docs/roadmap/unit-terminal-container.md; needs
+#                                 CLAUDE_TERMINAL_SECRET and CODEX_TERMINAL_SECRET, checked by update.sh;
+#                                 private Units only: the scripts require UNIT_PUBLIC=false)
 #
 # Required environment variables:
 #   ENCRYPTION_KEY                   - AES key for token encryption
 #   TELEGRAM_TOKEN_ENCRYPTION_KEY    - AES key for Telegram token encryption
+#   EXECUTOR_SECRET                  - Shell executor shared secret (>= 32 chars)
+#
+# Access control (optional, secure defaults):
+#   ALLOW_REGISTRATION               - Public sign-up (default false: first admin + invites only)
+#   SHELL_ALLOWED_USER_IDS           - Non-admin user IDs allowed to use the shell (default: none)
+#   EXECUTOR_WORKSPACE               - Host folder for the executor workspace (default: named volume)
+#   EXECUTOR_DEV_PORTS_BIND          - Interface for workspace dev ports (default 127.0.0.1)
+#   EXECUTOR_GITHUB_TOKEN            - Fine-grained GitHub token for shell git/curl (default: none)
 #
 # Optional (but useful for cloud/tunnel access):
 #   TUNNEL_TOKEN                     - Cloudflare Tunnel token (for remote access)
-#   GRAFANA_PASSWORD                 - Grafana admin password (defaults to 'admin')
 #   WEBHOOK_SECRET                   - Webhook secret (for auto-deploy)
 #   DEPLOY_BRANCH                    - Branch accepted by deploy webhook (default: main)
 #   GITHUB_TOKEN                     - GitHub API token (not used for embeddings)
@@ -28,14 +43,60 @@
 #   OLLAMA_RUNTIME                   - Docker runtime for Ollama (runc or nvidia; default: runc)
 #
 # All services enabled by default:
-# - Core: app, docs, db, executor, health-worker, ollama
-# - Monitoring: prometheus, grafana, loki, promtail, node-exporter
-# - Notifications: redis, notifier, telegram-bot
+# - Core: app, docs, db, executor, ollama
+# - Health module (profile health): health-worker
+# - Monitoring: prometheus, loki, promtail, node-exporter
+# - Notifications: redis, notifier, allerac-telegram
 # - Management: portainer
 # - Tunnel: cloudflare tunnel (optional, requires TUNNEL_TOKEN)
 # - Webhooks: auto-deploy on git push (optional, requires WEBHOOK_SECRET)
+#
+# Several Units on one host (docs/operations/multi-unit.md):
+#   ALLERAC_UNIT (default allerac) prefixes the project, every container
+#   (allerac-app, ...) and every volume (allerac_db_data, ...); every host port
+#   has an env override (APP_PORT, OLLAMA_PORT, ...). With nothing set, names,
+#   volumes and ports are the same as a classic single-Unit install.
+#   Each extra Unit has its own env file: docker compose --env-file .env.<unit> up -d
+# Lean public Unit (no executor, portainer, host monitoring or docs):
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.public.yml
 
-name: allerac
+name: ${ALLERAC_UNIT:-allerac}
+
+# Shared settings of the Unit terminal services (profile "terminal").
+x-unit-terminal: &unit-terminal
+  build:
+    context: ./infra/unit-terminal
+    dockerfile: Dockerfile
+  # Each service sets its own image tag: compose builds them in parallel and a
+  # shared tag makes the second export fail with "already exists".
+  restart: unless-stopped
+  user: "10001:10001"
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  tmpfs:
+    - /tmp:size=512m,mode=1777
+  # No ports, and no seat on the Unit's default network: each provider sits on its
+  # own network shared only with the app, so the CLI reaches app:8080 (the Allerac
+  # MCP) and the internet, never db/redis/ollama/portainer/webhook or the other bridge
+  # by name. Host ports published on all interfaces stay reachable through the
+  # gateway (not internal: the CLIs need the internet); see "Network reach" in
+  # infra/unit-terminal/README.md.
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+(process.env.UNIT_TERMINAL_PORT)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+    interval: 10s
+    timeout: 5s
+    retries: 3
+    start_period: 10s
+  deploy:
+    resources:
+      limits:
+        memory: ${TERMINAL_MEM_LIMIT:-2G}
+        pids: 512
+  profiles:
+    - terminal
 
 services:
   # ============================================
@@ -44,7 +105,7 @@ services:
 
   db:
     image: pgvector/pgvector:pg16
-    container_name: allerac-db
+    container_name: ${ALLERAC_UNIT:-allerac}-db
     restart: unless-stopped
     environment:
       - POSTGRES_USER=${POSTGRES_USER:-postgres}
@@ -61,11 +122,17 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512M
+          memory: ${DB_MEM_LIMIT:-512M}
+          cpus: ${DB_CPUS:-0}
 
   migrations:
-    image: postgres:16-alpine
-    container_name: allerac-migrations
+    image: allerac-migrations:ca-20261020
+    build:
+      context: ./infra/security
+      dockerfile: Dockerfile.ca-bundle
+      args:
+        BASE_IMAGE: postgres:16-alpine@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685
+    container_name: ${ALLERAC_UNIT:-allerac}-migrations
     environment:
       - POSTGRES_HOST=db
       - POSTGRES_USER=${POSTGRES_USER:-postgres}
@@ -82,27 +149,49 @@ services:
   # Core Services
   # ============================================
 
+  # Shell executor (admin-only in the app). Hardened: non-root user, no host
+  # mounts (no /home, no project dir / .env), read-only root filesystem, all
+  # capabilities dropped. Its control port 3001 is never published.
   executor:
     build:
       context: ./infra/executor
       dockerfile: Dockerfile
-    container_name: allerac-executor
+    container_name: ${ALLERAC_UNIT:-allerac}-executor
     restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
     environment:
       - EXECUTOR_SECRET=${EXECUTOR_SECRET:?EXECUTOR_SECRET is required}
       - DEFAULT_CWD=/workspace
+      - HOME=/workspace/.home
       - ALLERAC_PRODUCT_LINE=${ALLERAC_PRODUCT_LINE:-local}
-      - GITHUB_PAT=${GITHUB_PAT:-}
-      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+      # Optional, least-privilege GitHub token for shell commands (git/curl/gh):
+      # a fine-grained PAT with only Contents + Pull requests (read/write) on
+      # the repos the agent may touch (+ Issues: write if you want the
+      # bug-hunter skill to open issues). Exposed to commands as GH_TOKEN/GITHUB_TOKEN.
+      # The broad GITHUB_TOKEN / GITHUB_PAT are intentionally NOT passed here.
+      - EXECUTOR_GITHUB_TOKEN=${EXECUTOR_GITHUB_TOKEN:-}
+      # Service logs go to this Unit's app (port 8080 inside the network).
+      - LOG_API_URL=http://app:8080/api/log-submit
     volumes:
-      - ${HOST_WORKSPACE:-/home}:/workspace
-      - ${COMPOSE_DIR:-.}:/project
-      - /home:/home:ro
+      # Dedicated workspace. Defaults to the named volume below. To use a host
+      # directory instead, set EXECUTOR_WORKSPACE to an absolute path that is
+      # owned by uid 10001 — never /home, / or the Allerac install folder.
+      - ${EXECUTOR_WORKSPACE:-executor_workspace}:/workspace
       - ./infra/executor/workspace-ports:/usr/local/bin/workspace-ports:ro
       - ./infra/executor/workspace-kill-port:/usr/local/bin/workspace-kill-port:ro
     ports:
-      - "3000:3000"
-      - "3002-3010:3002-3010"
+      # Dev-server preview ports for workspace projects. Loopback only by
+      # default; set EXECUTOR_DEV_PORTS_BIND=0.0.0.0 to expose them on the LAN.
+      # A second Unit with an executor must pick other host ports (same span).
+      - "${EXECUTOR_DEV_PORTS_BIND:-127.0.0.1}:${EXECUTOR_DEV_PORT:-3000}:3000"
+      - "${EXECUTOR_DEV_PORTS_BIND:-127.0.0.1}:${EXECUTOR_DEV_PORT_RANGE:-3002-3010}:3002-3010"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
@@ -115,12 +204,54 @@ services:
       resources:
         limits:
           memory: 256M
+          pids: 512
 
+  # Unit terminal (profile "terminal"): interactive Claude Code / Codex sessions
+  # shared by users granted terminal access by an admin. Each provider has its
+  # own login volume; both share the terminal workspace. Not enforced with
+  # ${VAR:?} because Compose interpolates services whose profile is off;
+  # update.sh checks the secrets when the profile is on.
+  # See docs/roadmap/unit-terminal-container.md.
+  terminal-claude:
+    <<: *unit-terminal
+    container_name: ${ALLERAC_UNIT:-allerac}-terminal-claude
+    image: ${ALLERAC_UNIT:-allerac}-terminal-claude:local
+    networks:
+      - terminal_claude
+    environment:
+      - UNIT_TERMINAL_PROVIDER=claude
+      - UNIT_TERMINAL_PORT=3015
+      - CLAUDE_TERMINAL_SECRET=${CLAUDE_TERMINAL_SECRET:-}
+    volumes:
+      - terminal_claude_home:/home/terminal
+      - ${TERMINAL_WORKSPACE:-terminal_workspace}:/workspace
+
+  terminal-codex:
+    <<: *unit-terminal
+    container_name: ${ALLERAC_UNIT:-allerac}-terminal-codex
+    image: ${ALLERAC_UNIT:-allerac}-terminal-codex:local
+    networks:
+      - terminal_codex
+    environment:
+      - UNIT_TERMINAL_PROVIDER=codex
+      - UNIT_TERMINAL_PORT=3016
+      - CODEX_TERMINAL_SECRET=${CODEX_TERMINAL_SECRET:-}
+      # workspace-write | read-only | danger-full-access (the container is then the only sandbox)
+      - CODEX_TERMINAL_SANDBOX=${CODEX_TERMINAL_SANDBOX:-workspace-write}
+    volumes:
+      - terminal_codex_home:/home/terminal
+      - ${TERMINAL_WORKSPACE:-terminal_workspace}:/workspace
+
+  # Personal "health" module (Garmin + Strava sync). Only started with the
+  # health profile. install.sh/update.sh/allerac.sh add it from ALLERAC_PROFILE
+  # (personal/all); plain `docker compose up` needs COMPOSE_PROFILES=health.
+  # See docs/operations/modules-and-profiles.md.
   health-worker:
+    profiles: [health]
     build:
       context: ./services/health-worker
       dockerfile: Dockerfile
-    container_name: allerac-health-worker
+    container_name: ${ALLERAC_UNIT:-allerac}-health-worker
     restart: unless-stopped
     environment:
       - HEALTH_WORKER_SECRET=${HEALTH_WORKER_SECRET:-}
@@ -153,9 +284,15 @@ services:
         NEXT_PUBLIC_VISIBLE_DOMAINS: ${NEXT_PUBLIC_VISIBLE_DOMAINS:-}
         NEXT_PUBLIC_GOOGLE_PICKER_API_KEY: ${NEXT_PUBLIC_GOOGLE_PICKER_API_KEY:-}
         NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${NEXT_PUBLIC_GOOGLE_CLIENT_ID:-}
-    container_name: allerac-app
+    container_name: ${ALLERAC_UNIT:-allerac}-app
     restart: unless-stopped
-    env_file: .env
+    # The terminal networks hold only the app and one terminal provider each.
+    networks:
+      - default
+      - terminal_claude
+      - terminal_codex
+    # Per-Unit env file (a second Unit sets ALLERAC_ENV_FILE=.env.<unit> in it).
+    env_file: ${ALLERAC_ENV_FILE:-.env}
     environment:
       - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-allerac}
       - POSTGRES_HOST=db
@@ -170,6 +307,10 @@ services:
       - EMBEDDING_TIMEOUT_MS=${EMBEDDING_TIMEOUT_MS:-30000}
       - EMBEDDING_KEEP_ALIVE=${EMBEDDING_KEEP_ALIVE:-10m}
       - EMBEDDING_VERSION=${EMBEDDING_VERSION:-ollama:embeddinggemma:v1}
+      # ollama (default) or openai; see docs/operations/embeddings.md
+      - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-ollama}
+      - OPENAI_EMBEDDING_MODEL=${OPENAI_EMBEDDING_MODEL:-text-embedding-3-small}
+      - OPENAI_EMBEDDING_VERSION=${OPENAI_EMBEDDING_VERSION:-}
       - SKILL_ROUTER_ENABLED=${SKILL_ROUTER_ENABLED:-false}
       - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:8080}
       - NEXT_PUBLIC_VISIBLE_DOMAINS=${NEXT_PUBLIC_VISIBLE_DOMAINS:-}
@@ -182,6 +323,11 @@ services:
       - TAVILY_API_KEY=${TAVILY_API_KEY:-}
       - EXECUTOR_URL=http://executor:3001
       - EXECUTOR_SECRET=${EXECUTOR_SECRET:?EXECUTOR_SECRET is required}
+      # Unit terminal (profile "terminal"): a provider is enabled when its secret is set.
+      - CLAUDE_TERMINAL_URL=${CLAUDE_TERMINAL_URL:-http://terminal-claude:3015}
+      - CLAUDE_TERMINAL_SECRET=${CLAUDE_TERMINAL_SECRET:-}
+      - CODEX_TERMINAL_URL=${CODEX_TERMINAL_URL:-http://terminal-codex:3016}
+      - CODEX_TERMINAL_SECRET=${CODEX_TERMINAL_SECRET:-}
       - HEALTH_WORKER_URL=${HEALTH_WORKER_URL:-http://health-worker:8001}
       - HEALTH_WORKER_SECRET=${HEALTH_WORKER_SECRET:-}
       - INSTAGRAM_APP_ID=${INSTAGRAM_APP_ID:-}
@@ -210,7 +356,7 @@ services:
     volumes:
       - backups_data:/app/backups
       - ./update.sh:/app/update.sh:ro
-      - ./skills:/app/skills
+      - ${SKILLS_HOST_DIR:-./skills}:/app/skills
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -231,7 +377,8 @@ services:
     deploy:
       resources:
         limits:
-          memory: 1G
+          memory: ${APP_MEM_LIMIT:-1G}
+          cpus: ${APP_CPUS:-0}
 
   # ============================================
   # Background agent-run worker (Control API architecture Phase 4)
@@ -243,10 +390,12 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.agent-worker
-    container_name: allerac-agent-worker
+    container_name: ${ALLERAC_UNIT:-allerac}-agent-worker
     restart: unless-stopped
     stop_grace_period: 30s
     environment:
+      - ALLERAC_PROFILE=${ALLERAC_PROFILE:-}
+      - ALLERAC_MODULES=${ALLERAC_MODULES:-}
       - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-allerac}
       - ENCRYPTION_KEY=${ENCRYPTION_KEY:?ENCRYPTION_KEY is required}
       - STRAVA_CLIENT_ID=${STRAVA_CLIENT_ID:-}
@@ -254,7 +403,13 @@ services:
       - STRAVA_REDIRECT_URI=${STRAVA_REDIRECT_URI:-}
       - EXECUTOR_URL=http://executor:3001
       - EXECUTOR_SECRET=${EXECUTOR_SECRET:?EXECUTOR_SECRET is required}
+      # Non-admin user IDs allowed to use the shell (default: admins only)
+      - SHELL_ALLOWED_USER_IDS=${SHELL_ALLOWED_USER_IDS:-}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434}
+      - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-ollama}
+      - EMBEDDING_DIMENSIONS=${EMBEDDING_DIMENSIONS:-768}
+      - OPENAI_EMBEDDING_MODEL=${OPENAI_EMBEDDING_MODEL:-text-embedding-3-small}
+      - OPENAI_EMBEDDING_VERSION=${OPENAI_EMBEDDING_VERSION:-}
       - HEALTH_WORKER_URL=${HEALTH_WORKER_URL:-http://health-worker:8001}
       - HEALTH_WORKER_SECRET=${HEALTH_WORKER_SECRET:-}
       - TAVILY_API_KEY=${TAVILY_API_KEY:-}
@@ -266,7 +421,7 @@ services:
       - AGENT_WORKER_TIMEOUT_MS=${AGENT_WORKER_TIMEOUT_MS:-600000}
       - AGENT_WORKER_HEALTH_PORT=8090
       # Forward [Context] console lines to the app's /logs UI (same pattern as telegram/executor)
-      - LOG_API_URL=http://allerac-app:8080/api/log-submit
+      - LOG_API_URL=http://${ALLERAC_UNIT:-allerac}-app:8080/api/log-submit
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -290,8 +445,9 @@ services:
   # ============================================
 
   docs:
-    image: squidfunk/mkdocs-material:9.6.14
-    container_name: allerac-docs
+    image: allerac-docs:ca-20261020
+    build: ./infra/docs
+    container_name: ${ALLERAC_UNIT:-allerac}-docs
     restart: unless-stopped
     working_dir: /docs
     volumes:
@@ -309,9 +465,14 @@ services:
   # ============================================
 
   ollama:
-    image: ollama/ollama:latest
+    image: allerac-ollama:ca-20261020
+    build:
+      context: ./infra/security
+      dockerfile: Dockerfile.ca-bundle
+      args:
+        BASE_IMAGE: ollama/ollama@sha256:9d30908e41144b1f1da89b9d8e33c07e4aeb43ff41a8660241b1686e2cc330ad
     pull_policy: if_not_present
-    container_name: allerac-ollama
+    container_name: ${ALLERAC_UNIT:-allerac}-ollama
     restart: unless-stopped
     volumes:
       - ollama_data:/root/.ollama
@@ -324,6 +485,7 @@ services:
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-}
       - NVIDIA_DRIVER_CAPABILITIES=${NVIDIA_DRIVER_CAPABILITIES:-}
     mem_limit: ${OLLAMA_MEM_LIMIT:-10g}
+    cpus: ${OLLAMA_CPUS:-0}
     runtime: ${OLLAMA_RUNTIME:-runc}
     healthcheck:
       test: ["CMD", "ollama", "list"]
@@ -333,9 +495,14 @@ services:
       start_period: 30s
 
   ollama-setup:
-    image: ollama/ollama:latest
+    image: allerac-ollama-setup:ca-20261020
+    build:
+      context: ./infra/security
+      dockerfile: Dockerfile.ca-bundle
+      args:
+        BASE_IMAGE: ollama/ollama@sha256:9d30908e41144b1f1da89b9d8e33c07e4aeb43ff41a8660241b1686e2cc330ad
     pull_policy: if_not_present
-    container_name: allerac-ollama-setup
+    container_name: ${ALLERAC_UNIT:-allerac}-ollama-setup
     depends_on:
       ollama:
         condition: service_healthy
@@ -367,8 +534,13 @@ services:
   # ============================================
 
   node-exporter:
-    image: prom/node-exporter:latest
-    container_name: allerac-node-exporter
+    image: allerac-node-exporter:ca-20261020
+    build:
+      context: ./infra/security
+      dockerfile: Dockerfile.ca-bundle
+      args:
+        BASE_IMAGE: prom/node-exporter@sha256:1b4e4438faca4dd7e001dd445d161a4a2091b0fededa84093b3a8dfeae1f1be0
+    container_name: ${ALLERAC_UNIT:-allerac}-node-exporter
     restart: unless-stopped
     volumes:
       - /proc:/host/proc:ro
@@ -380,11 +552,16 @@ services:
       - '--path.sysfs=/host/sys'
       - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
     ports:
-      - "9100:9100"
+      - "${MONITORING_BIND:-127.0.0.1}:${NODE_EXPORTER_PORT:-9100}:9100"
 
   prometheus:
-    image: prom/prometheus:latest
-    container_name: allerac-prometheus
+    image: allerac-prometheus:ca-20261020
+    build:
+      context: ./infra/security
+      dockerfile: Dockerfile.ca-bundle
+      args:
+        BASE_IMAGE: prom/prometheus@sha256:5ce7540c3c00ef4ab0c9d2c995c6a5b9c421f44b4a115d97a2c7af3b1c21cbb0
+    container_name: ${ALLERAC_UNIT:-allerac}-prometheus
     restart: unless-stopped
     volumes:
       - ./infra/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
@@ -395,7 +572,7 @@ services:
       - '--storage.tsdb.retention.time=15d'
       - '--web.enable-lifecycle'
     ports:
-      - "9090:9090"
+      - "${MONITORING_BIND:-127.0.0.1}:${PROMETHEUS_PORT:-9090}:9090"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     deploy:
@@ -404,15 +581,20 @@ services:
           memory: 256M
 
   loki:
-    image: grafana/loki:latest
-    container_name: allerac-loki
+    image: allerac-loki:ca-20261020
+    build:
+      context: ./infra/security
+      dockerfile: Dockerfile.ca-bundle
+      args:
+        BASE_IMAGE: grafana/loki@sha256:efd47c67f9bac88ca29bcf8cb997d9ab29d1848bd0aff579282295542a745952
+    container_name: ${ALLERAC_UNIT:-allerac}-loki
     restart: unless-stopped
     user: "0"
     volumes:
       - ./infra/monitoring/loki/loki-config.yml:/etc/loki/local-config.yaml
       - loki_data:/tmp/loki
     ports:
-      - "3100:3100"
+      - "${MONITORING_BIND:-127.0.0.1}:${LOKI_PORT:-3100}:3100"
     command: -config.file=/etc/loki/local-config.yaml
     deploy:
       resources:
@@ -420,8 +602,13 @@ services:
           memory: 256M
 
   promtail:
-    image: grafana/promtail:latest
-    container_name: allerac-promtail
+    image: allerac-promtail:ca-20261020
+    build:
+      context: ./infra/security
+      dockerfile: Dockerfile.ca-bundle
+      args:
+        BASE_IMAGE: grafana/promtail@sha256:6cfa64ec432b24a912d640e2edb940eeae2666f61861a66c121d763dd7241381
+    container_name: ${ALLERAC_UNIT:-allerac}-promtail
     restart: unless-stopped
     volumes:
       - ./infra/monitoring/promtail/promtail-config.yml:/etc/promtail/config.yml
@@ -431,65 +618,22 @@ services:
     depends_on:
       - loki
 
-  # grafana: disabled 2026-07-30. Its "unified storage" subsystem (mandatory
-  # dashboard/folder auto-migration on small instances, Grafana v12.4+) drives
-  # sustained ~250 MB/s host disk reads independent of GF_DATABASE_TYPE, which
-  # has repeatedly saturated the production VM's single disk and caused
-  # production deploys to blow past GitHub Actions' 30-minute timeout
-  # (2026-07-25, and twice more on 2026-07-30). The documented upstream
-  # mitigation (GF_UNIFIED_STORAGE_MIGRATION_PARQUET_BUFFER=true) only delayed
-  # recurrence by ~2.5 hours rather than fixing it. Likely an upstream
-  # Grafana bug — see docs/monitoring/grafana-unified-storage-disk-io-report.md
-  # for the full investigation before re-enabling. Prometheus/Loki/Promtail
-  # are unaffected and keep running; only Grafana (the consumer/UI for them)
-  # is disabled. The `grafana_data` volume below is left in place
-  # (unreferenced) so re-enabling doesn't require restoring from backup.
-  #
-  # grafana:
-  #   image: grafana/grafana:13.1.1
-  #   container_name: allerac-grafana
-  #   restart: unless-stopped
-  #   environment:
-  #     - GF_SECURITY_ADMIN_USER=${GRAFANA_USER:-admin}
-  #     - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
-  #     - GF_USERS_ALLOW_SIGN_UP=false
-  #     - GF_ANALYTICS_REPORTING_ENABLED=false
-  #     - GF_ANALYTICS_CHECK_FOR_UPDATES=false
-  #     - GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false
-  #     - GF_PLUGINS_PREINSTALL_DISABLED=true
-  #     - GF_DATABASE_TYPE=postgres
-  #     - GF_DATABASE_HOST=db:5432
-  #     - GF_DATABASE_NAME=grafana
-  #     - GF_DATABASE_USER=${POSTGRES_USER:-postgres}
-  #     - GF_DATABASE_PASSWORD=${POSTGRES_PASSWORD:-postgres}
-  #     - GF_DATABASE_SSL_MODE=disable
-  #     - GF_UNIFIED_STORAGE_MIGRATION_PARQUET_BUFFER=true
-  #   volumes:
-  #     - grafana_data:/var/lib/grafana
-  #     - ./infra/monitoring/grafana/provisioning/datasources/prometheus.yml:/etc/grafana/provisioning/datasources/prometheus.yml
-  #     - ./infra/monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards
-  #     - ./infra/monitoring/grafana/dashboards:/var/lib/grafana/dashboards
-  #   ports:
-  #     - "${GRAFANA_PORT:-3001}:3000"
-  #   depends_on:
-  #     prometheus:
-  #       condition: service_started
-  #     loki:
-  #       condition: service_started
-  #     db:
-  #       condition: service_healthy
-  #   deploy:
-  #     resources:
-  #       limits:
-  #         memory: 256M
+  # grafana: removed (disabled since 2026-07-30 due to disk I/O issues, see
+  # docs/monitoring/grafana-unified-storage-disk-io-report.md). The block is in
+  # the archive/pre-cleanup-2026-10 branch / v0.0.22 tag. grafana_data volume kept.
 
   # ============================================
   # Notifications
   # ============================================
 
   redis:
-    image: redis:7-alpine
-    container_name: allerac-redis
+    image: allerac-redis:ca-20261020
+    build:
+      context: ./infra/security
+      dockerfile: Dockerfile.ca-bundle
+      args:
+        BASE_IMAGE: redis:7-alpine@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2
+    container_name: ${ALLERAC_UNIT:-allerac}-redis
     restart: unless-stopped
     volumes:
       - redis_data:/data
@@ -507,7 +651,7 @@ services:
     build:
       context: ./infra/notifier
       dockerfile: Dockerfile
-    container_name: allerac-notifier
+    container_name: ${ALLERAC_UNIT:-allerac}-notifier
     restart: unless-stopped
     environment:
       - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-allerac}
@@ -542,11 +686,13 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.telegram
-    container_name: allerac-telegram
+    container_name: ${ALLERAC_UNIT:-allerac}-telegram
     restart: unless-stopped
     volumes:
-      - ./telegram-bots.json:/app/telegram-bots.json:ro
+      - ${TELEGRAM_BOTS_FILE:-./telegram-bots.json}:/app/telegram-bots.json:ro
     environment:
+      - ALLERAC_PROFILE=${ALLERAC_PROFILE:-}
+      - ALLERAC_MODULES=${ALLERAC_MODULES:-}
       - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-allerac}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434}
       - ENCRYPTION_KEY=${ENCRYPTION_KEY}
@@ -555,7 +701,8 @@ services:
       - TELEGRAM_ALLOWED_USERS=${TELEGRAM_ALLOWED_USERS:-}
       - TELEGRAM_DEFAULT_USER=${TELEGRAM_DEFAULT_USER:-}
       - EXECUTOR_URL=http://executor:3001
-      - EXECUTOR_SECRET=${EXECUTOR_SECRET:-}
+      - EXECUTOR_SECRET=${EXECUTOR_SECRET:?EXECUTOR_SECRET is required}
+      - SHELL_ALLOWED_USER_IDS=${SHELL_ALLOWED_USER_IDS:-}
       - HEALTH_WORKER_URL=${HEALTH_WORKER_URL:-http://health-worker:8001}
       - HEALTH_WORKER_SECRET=${HEALTH_WORKER_SECRET:-}
     extra_hosts:
@@ -579,19 +726,28 @@ services:
   # ============================================
 
   n8n:
-    image: n8nio/n8n:latest
+    image: allerac-n8n:ca-20261020
+    build:
+      context: ./infra/security
+      dockerfile: Dockerfile.ca-bundle
+      args:
+        BASE_IMAGE: n8nio/n8n:latest
     pull_policy: if_not_present
-    container_name: allerac-n8n
+    container_name: ${ALLERAC_UNIT:-allerac}-n8n
     restart: unless-stopped
     environment:
+      - NODE_OPTIONS=--use-openssl-ca
       - N8N_PROTOCOL=http
       - N8N_PORT=5678
       - N8N_SECURE_COOKIE=false
-      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY:?N8N_ENCRYPTION_KEY is required}
+      # Set it before first enabling the automation profile and never change it.
+      # Not enforced with ${VAR:?} because Compose interpolates every service,
+      # even ones whose profile is off; update.sh checks it when automation is on.
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY:-}
     volumes:
       - n8n_data:/home/node/.n8n
     ports:
-      - "${N8N_PORT:-5678}:5678"
+      - "${N8N_BIND:-127.0.0.1}:${N8N_PORT:-5678}:5678"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     deploy:
@@ -606,14 +762,19 @@ services:
   # ============================================
 
   portainer:
-    image: portainer/portainer-ce:latest
-    container_name: allerac-portainer
+    image: allerac-portainer:ca-20261020
+    build:
+      context: ./infra/security
+      dockerfile: Dockerfile.ca-bundle
+      args:
+        BASE_IMAGE: portainer/portainer-ce@sha256:3fa8750ac2b98ce56784ca292df1adc3ec38f0062fd572811ea4b2221beee310
+    container_name: ${ALLERAC_UNIT:-allerac}-portainer
     restart: unless-stopped
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - portainer_data:/data
     ports:
-      - "9000:9000"
+      - "${PORTAINER_BIND:-127.0.0.1}:${PORTAINER_PORT:-9000}:9000"
 
   # Local profile: Garmin auth worker (home IP bypasses Garmin's cloud IP block)
   # Expose via Cloudflare Tunnel route: garmin-worker.allerac.ai → http://localhost:8787
@@ -621,10 +782,10 @@ services:
     build:
       context: ./services/garmin-auth-worker
       dockerfile: Dockerfile
-    container_name: allerac-garmin-auth-worker
+    container_name: ${ALLERAC_UNIT:-allerac}-garmin-auth-worker
     restart: unless-stopped
     ports:
-      - "8787:8787"
+      - "${GARMIN_WORKER_PORT:-8787}:8787"
     environment:
       - WORKER_SECRET=${GARMIN_WORKER_SECRET:-}
       - PORT=8787
@@ -637,12 +798,17 @@ services:
 
   # Local profile: Caddy reverse proxy for local HTTPS (e.g. https://home.allerac)
   caddy:
-    image: caddy:alpine
-    container_name: allerac-caddy
+    image: allerac-caddy:ca-20261020
+    build:
+      context: ./infra/security
+      dockerfile: Dockerfile.ca-bundle
+      args:
+        BASE_IMAGE: caddy:alpine
+    container_name: ${ALLERAC_UNIT:-allerac}-caddy
     restart: unless-stopped
     ports:
-      - "80:80"
-      - "443:443"
+      - "${CADDY_HTTP_PORT:-80}:80"
+      - "${CADDY_HTTPS_PORT:-443}:443"
     volumes:
       - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - ./infra/caddy/certs:/etc/caddy/certs:ro
@@ -657,8 +823,13 @@ services:
 
   # Cloud profile: Cloudflare Tunnel (no open ports needed)
   tunnel:
-    image: cloudflare/cloudflared:latest
-    container_name: allerac-tunnel
+    image: allerac-tunnel:ca-20261020
+    build:
+      context: ./infra/security
+      dockerfile: Dockerfile.ca-bundle
+      args:
+        BASE_IMAGE: cloudflare/cloudflared:latest
+    container_name: ${ALLERAC_UNIT:-allerac}-tunnel
     restart: always
     command: tunnel run
     network_mode: host
@@ -674,10 +845,10 @@ services:
     build:
       context: ./infra/webhook
       dockerfile: Dockerfile
-    container_name: allerac-webhook
+    container_name: ${ALLERAC_UNIT:-allerac}-webhook
     restart: unless-stopped
     ports:
-      - "9999:9000"
+      - "${WEBHOOK_PORT:-9999}:9000"
     volumes:
       - ./infra/webhook:/etc/webhook:ro
       - /var/run/docker.sock:/var/run/docker.sock
@@ -700,20 +871,38 @@ services:
 
 volumes:
   db_data:
-    name: allerac_db_data
+    name: ${ALLERAC_UNIT:-allerac}_db_data
+  executor_workspace:
+    name: ${ALLERAC_UNIT:-allerac}_executor_workspace
   ollama_data:
-    name: allerac_ollama_data
+    name: ${ALLERAC_UNIT:-allerac}_ollama_data
   backups_data:
-    name: allerac_backups_data
+    name: ${ALLERAC_UNIT:-allerac}_backups_data
   redis_data:
-    name: allerac_redis_data
+    name: ${ALLERAC_UNIT:-allerac}_redis_data
   prometheus_data:
-    name: allerac_prometheus_data
+    name: ${ALLERAC_UNIT:-allerac}_prometheus_data
   grafana_data:
-    name: allerac_grafana_data
+    name: ${ALLERAC_UNIT:-allerac}_grafana_data
   loki_data:
-    name: allerac_loki_data
+    name: ${ALLERAC_UNIT:-allerac}_loki_data
   portainer_data:
-    name: allerac_portainer_data
+    name: ${ALLERAC_UNIT:-allerac}_portainer_data
   n8n_data:
-    name: allerac_n8n_data
+    name: ${ALLERAC_UNIT:-allerac}_n8n_data
+  # Unit terminal: CLI logins and the Allerac API connection (credentials —
+  # back up as secrets), and the shared terminal workspace.
+  terminal_claude_home:
+    name: ${ALLERAC_UNIT:-allerac}_terminal_claude_home
+  terminal_codex_home:
+    name: ${ALLERAC_UNIT:-allerac}_terminal_codex_home
+  terminal_workspace:
+    name: ${ALLERAC_UNIT:-allerac}_terminal_workspace
+
+networks:
+  default:
+  # One network per terminal provider, shared only with the app (see x-unit-terminal).
+  terminal_claude:
+    name: ${ALLERAC_UNIT:-allerac}_terminal_claude
+  terminal_codex:
+    name: ${ALLERAC_UNIT:-allerac}_terminal_codex

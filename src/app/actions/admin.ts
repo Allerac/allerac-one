@@ -3,8 +3,17 @@
 import crypto from 'crypto';
 import pool from '@/app/clients/db';
 import { AuthService } from '@/app/services/auth/auth.service';
-import { SystemSettingsService } from '@/app/services/system/system-settings.service';
-import type { SystemSettings } from '@/app/services/system/system-settings.service';
+import {
+  SystemSettingsService,
+  isSystemSettingKey,
+  toPublicSystemSettings,
+  SECRET_SYSTEM_SETTING_KEYS,
+} from '@/app/services/system/system-settings.service';
+import type {
+  PublicSystemSettings,
+  SystemSettingKey,
+} from '@/app/services/system/system-settings.service';
+import { validateApiKey, type ApiKeyProvider } from '@/app/actions/api-keys';
 import { requireCurrentAdmin } from '@/app/lib/auth-session';
 import {
   CreditService,
@@ -12,6 +21,8 @@ import {
   type OperationPricing,
 } from '@/app/services/credits/credit.service';
 import { apiKeyService } from '@/app/services/api-keys/api-key.service';
+import { unknownScopes } from '@/app/services/api-keys/api-key-scopes';
+import { filterEnabledDomainSlugs, isModuleEnabled } from '@/modules/registry';
 
 const authService = new AuthService();
 const systemSettingsService = new SystemSettingsService();
@@ -20,6 +31,19 @@ const creditService = new CreditService();
 async function assertAdmin() {
   return requireCurrentAdmin();
 }
+
+/** Drops domains owned by modules that are off in this Unit (ALLERAC_PROFILE / ALLERAC_MODULES). */
+function onlyEnabledDomains<T extends { slug: string }>(rows: T[]): T[] {
+  const enabled = new Set(filterEnabledDomainSlugs(rows.map((r) => r.slug)));
+  return rows.filter((r) => enabled.has(r.slug));
+}
+
+/** Instagram and TikTok accounts belong to the social module. */
+function socialEnabled(): boolean {
+  return isModuleEnabled('social');
+}
+
+const SOCIAL_DISABLED = { success: false as const, error: 'Social module is not enabled in this Unit' };
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_DOMAIN_ASSIGNMENTS = 100;
@@ -51,6 +75,7 @@ export interface AdminUser {
   credit_blocked: boolean;
   credit_plan_slug: string | null;
   credit_plan_name: string | null;
+  terminal_access: boolean;
 }
 
 export interface AdminDomain {
@@ -71,12 +96,14 @@ export async function listUsers(): Promise<AdminUser[]> {
            COALESCE(ca.blocked, false) AS credit_blocked,
            cp.slug AS credit_plan_slug,
            cp.name AS credit_plan_name,
-           COALESCE(array_agg(d.slug ORDER BY d.slug) FILTER (WHERE d.slug IS NOT NULL), '{}') AS domains
+           COALESCE(array_agg(d.slug ORDER BY d.slug) FILTER (WHERE d.slug IS NOT NULL), '{}') AS domains,
+           EXISTS (SELECT 1 FROM user_terminal_access ta WHERE ta.user_id = u.id) AS terminal_access
     FROM users u
     LEFT JOIN credit_accounts ca ON ca.user_id = u.id
     LEFT JOIN credit_plans cp ON cp.id = ca.plan_id
     LEFT JOIN user_domain_access uda ON u.id = uda.user_id
     LEFT JOIN domains d ON uda.domain_id = d.id
+    WHERE u.is_service_account = false
     GROUP BY u.id, ca.balance_microusd, ca.reserved_microusd, ca.unlimited, ca.blocked, cp.slug, cp.name
     ORDER BY u.created_at ASC
   `);
@@ -88,7 +115,7 @@ export async function listActiveDomains(): Promise<AdminDomain[]> {
   const result = await pool.query(
     `SELECT id, slug, display_name, is_active, sort_order FROM domains WHERE is_active = true ORDER BY sort_order ASC`
   );
-  return result.rows;
+  return onlyEnabledDomains(result.rows);
 }
 
 export async function listAllDomains(): Promise<AdminDomain[]> {
@@ -96,7 +123,7 @@ export async function listAllDomains(): Promise<AdminDomain[]> {
   const result = await pool.query(
     `SELECT id, slug, display_name, is_active, sort_order FROM domains ORDER BY sort_order ASC`
   );
-  return result.rows;
+  return onlyEnabledDomains(result.rows);
 }
 
 export async function reorderDomains(orderedIds: string[]): Promise<void> {
@@ -131,6 +158,9 @@ export async function createDomainUser(
 > {
   await assertAdmin();
 
+  if (issueApiKeyScopes && issueApiKeyScopes.length > 0 && unknownScopes(issueApiKeyScopes).length > 0) {
+    return { success: false, error: 'Unknown API key scope' };
+  }
   if (!email || email.length > 254 || !email.includes('@')) return { success: false, error: 'Invalid email' };
   if (!password || password.length < 8) return { success: false, error: 'Password must be at least 8 characters' };
   if (!validIds(domainIds)) return { success: false, error: 'Invalid domain selection' };
@@ -240,6 +270,27 @@ export async function updateUserDomains(
   }
 }
 
+/** Grants or revokes the shared Unit terminal. Admins need an explicit grant too. */
+export async function updateUserTerminalAccess(
+  userId: string,
+  enabled: boolean
+): Promise<{ success: true } | { success: false; error: string }> {
+  const currentUser = await assertAdmin();
+  if (!isUuid(userId) || typeof enabled !== 'boolean') return { success: false, error: 'Invalid user ID' };
+  if (enabled) {
+    const user = await pool.query('SELECT 1 FROM users WHERE id = $1 AND is_service_account = false', [userId]);
+    if (user.rowCount === 0) return { success: false, error: 'User not found' };
+    await pool.query(
+      `INSERT INTO user_terminal_access (user_id, granted_by) VALUES ($1, $2)
+       ON CONFLICT (user_id) DO NOTHING`,
+      [userId, currentUser.id]
+    );
+  } else {
+    await pool.query('DELETE FROM user_terminal_access WHERE user_id = $1', [userId]);
+  }
+  return { success: true };
+}
+
 export async function toggleUserActive(
   userId: string,
   isActive: boolean
@@ -260,7 +311,8 @@ export async function updateUserRole(
   if (!isUuid(userId)) return { success: false, error: 'Invalid user ID' };
   if (currentUser.id === userId) return { success: false, error: 'Cannot change your own role' };
 
-  await pool.query('UPDATE users SET is_admin = $1 WHERE id = $2', [makeAdmin, userId]);
+  const updated = await pool.query('UPDATE users SET is_admin = $1 WHERE id = $2 AND is_service_account = false', [makeAdmin, userId]);
+  if (updated.rowCount === 0) return { success: false, error: 'User not found' };
   try {
     await creditService.assignPlan(userId, makeAdmin ? 'pro' : 'free', currentUser.id);
     return { success: true };
@@ -286,7 +338,7 @@ export async function resetUserPassword(
 
   const result = await pool.query(
     `UPDATE users SET password_hash = $1, password_hash_version = 2
-     WHERE id = $2 AND is_admin = false`,
+     WHERE id = $2 AND is_admin = false AND is_service_account = false`,
     [bcryptHash, userId]
   );
 
@@ -406,21 +458,84 @@ export async function setUserUnlimitedCredits(
 
 // ─── System Settings ──────────────────────────────────────────────────────────
 
-export async function getSystemSettings(): Promise<SystemSettings> {
+export async function getSystemSettings(): Promise<PublicSystemSettings> {
   await assertAdmin();
-  return systemSettingsService.loadAll();
+  return toPublicSystemSettings(await systemSettingsService.loadAll());
+}
+
+export interface SystemSettingsUpdate {
+  /**
+   * New values. A blank value for a secret leaves the stored value unchanged;
+   * a blank sender address clears it.
+   */
+  values?: Partial<Record<SystemSettingKey, string>>;
+  /** Settings to remove. */
+  clear?: SystemSettingKey[];
+}
+
+const SECRET_KEY_SET = new Set<string>(SECRET_SYSTEM_SETTING_KEYS);
+const MAX_SYSTEM_SETTING_LENGTH = 10_000;
+
+function normalizeSystemSettingsUpdate(
+  update: SystemSettingsUpdate,
+): Partial<Record<SystemSettingKey, string>> | null {
+  if (!update || typeof update !== 'object') return null;
+  const changes: Partial<Record<SystemSettingKey, string>> = {};
+
+  const clear = update.clear ?? [];
+  if (!Array.isArray(clear)) return null;
+  for (const key of clear) {
+    if (typeof key !== 'string' || !isSystemSettingKey(key)) return null;
+    changes[key] = '';
+  }
+
+  const values = update.values ?? {};
+  if (typeof values !== 'object' || Array.isArray(values)) return null;
+  for (const [key, value] of Object.entries(values)) {
+    if (!isSystemSettingKey(key)) return null;
+    if (value === undefined) continue;
+    if (typeof value !== 'string' || value.length > MAX_SYSTEM_SETTING_LENGTH) return null;
+    const trimmed = value.trim();
+    if (!trimmed && SECRET_KEY_SET.has(key)) continue;
+    changes[key] = trimmed;
+  }
+  return changes;
 }
 
 export async function saveSystemSettings(
-  settings: Partial<SystemSettings>
-): Promise<{ success: true } | { success: false; error: string }> {
+  update: SystemSettingsUpdate,
+): Promise<{ success: true; settings: PublicSystemSettings } | { success: false; error: string }> {
   const admin = await assertAdmin();
+  const changes = normalizeSystemSettingsUpdate(update);
+  if (!changes) return { success: false, error: 'Invalid settings' };
   try {
-    await systemSettingsService.saveAll(settings, admin.id);
-    return { success: true };
+    await systemSettingsService.saveAll(changes, admin.id);
+    return { success: true, settings: toPublicSystemSettings(await systemSettingsService.loadAll()) };
   } catch {
     return { success: false, error: 'Failed to save settings' };
   }
+}
+
+const STORED_KEY_BY_PROVIDER: Record<ApiKeyProvider, SystemSettingKey> = {
+  github: 'github_token',
+  'github-repo': 'github_repo_token',
+  anthropic: 'anthropic_api_key',
+  google: 'google_api_key',
+  openai: 'openai_api_key',
+  tavily: 'tavily_api_key',
+};
+
+/** Checks the stored system key for a provider without sending it to the client. */
+export async function testStoredSystemKey(
+  provider: ApiKeyProvider,
+): Promise<{ valid: boolean; error?: string }> {
+  await assertAdmin();
+  if (!Object.prototype.hasOwnProperty.call(STORED_KEY_BY_PROVIDER, provider)) {
+    return { valid: false, error: 'Unknown provider' };
+  }
+  const stored = await systemSettingsService.get(STORED_KEY_BY_PROVIDER[provider]);
+  if (!stored) return { valid: false, error: 'No key stored' };
+  return validateApiKey(provider, stored);
 }
 
 export interface ApiKeyAuditEntry {
@@ -460,6 +575,7 @@ export interface InstagramAccountEntry {
 
 export async function listInstagramAccounts(): Promise<InstagramAccountEntry[]> {
   await assertAdmin();
+  if (!socialEnabled()) return [];
   const result = await pool.query(`
     SELECT
       ia.id,
@@ -488,6 +604,7 @@ export async function registerInstagramAccount(
   label: string
 ): Promise<{ success: true; id: string } | { success: false; error: string }> {
   await assertAdmin();
+  if (!socialEnabled()) return SOCIAL_DISABLED;
   if (!isUuid(ownerUserId)) return { success: false, error: 'Invalid owner ID' };
   if (!label.trim() || label.trim().length > 100) return { success: false, error: 'Invalid label' };
 
@@ -509,6 +626,7 @@ export async function deleteInstagramAccount(
   accountId: string
 ): Promise<{ success: true } | { success: false; error: string }> {
   await assertAdmin();
+  if (!socialEnabled()) return SOCIAL_DISABLED;
   if (!isUuid(accountId)) return { success: false, error: 'Invalid account ID' };
   await pool.query('DELETE FROM instagram_accounts WHERE id = $1', [accountId]);
   return { success: true };
@@ -519,6 +637,7 @@ export async function assignInstagramAccount(
   accountId: string
 ): Promise<{ success: true } | { success: false; error: string }> {
   await assertAdmin();
+  if (!socialEnabled()) return SOCIAL_DISABLED;
   if (!isUuid(userId) || !isUuid(accountId)) {
     return { success: false, error: 'Invalid user or account ID' };
   }
@@ -535,6 +654,7 @@ export async function unassignInstagramAccount(
   userId: string
 ): Promise<{ success: true } | { success: false; error: string }> {
   await assertAdmin();
+  if (!socialEnabled()) return SOCIAL_DISABLED;
   if (!isUuid(userId)) return { success: false, error: 'Invalid user ID' };
   await pool.query('DELETE FROM user_instagram_account WHERE user_id = $1', [userId]);
   return { success: true };
@@ -543,6 +663,7 @@ export async function unassignInstagramAccount(
 // Returns admin users who have an active Instagram connection (candidates for registering an account)
 export async function listInstagramConnectedAdmins(): Promise<Array<{ id: string; email: string; username: string }>> {
   await assertAdmin();
+  if (!socialEnabled()) return [];
   const result = await pool.query(`
     SELECT u.id, u.email, ic.username
     FROM users u
@@ -567,6 +688,7 @@ export interface TikTokAccountEntry {
 
 export async function listTikTokAccounts(): Promise<TikTokAccountEntry[]> {
   await assertAdmin();
+  if (!socialEnabled()) return [];
   const result = await pool.query(`
     SELECT
       ta.id,
@@ -595,6 +717,7 @@ export async function registerTikTokAccount(
   label: string,
 ): Promise<{ success: true; id: string } | { success: false; error: string }> {
   await assertAdmin();
+  if (!socialEnabled()) return SOCIAL_DISABLED;
   if (!isUuid(ownerUserId)) return { success: false, error: 'Invalid owner ID' };
   if (!label.trim() || label.trim().length > 100) {
     return { success: false, error: 'Invalid label' };
@@ -625,6 +748,7 @@ export async function deleteTikTokAccount(
   accountId: string,
 ): Promise<{ success: true } | { success: false; error: string }> {
   await assertAdmin();
+  if (!socialEnabled()) return SOCIAL_DISABLED;
   if (!isUuid(accountId)) return { success: false, error: 'Invalid account ID' };
   await pool.query('DELETE FROM tiktok_accounts WHERE id = $1', [accountId]);
   return { success: true };
@@ -635,6 +759,7 @@ export async function assignTikTokAccount(
   accountId: string,
 ): Promise<{ success: true } | { success: false; error: string }> {
   await assertAdmin();
+  if (!socialEnabled()) return SOCIAL_DISABLED;
   if (!isUuid(userId) || !isUuid(accountId)) {
     return { success: false, error: 'Invalid user or account ID' };
   }
@@ -653,6 +778,7 @@ export async function unassignTikTokAccount(
   userId: string,
 ): Promise<{ success: true } | { success: false; error: string }> {
   await assertAdmin();
+  if (!socialEnabled()) return SOCIAL_DISABLED;
   if (!isUuid(userId)) return { success: false, error: 'Invalid user ID' };
   await pool.query('DELETE FROM user_tiktok_account WHERE user_id = $1', [userId]);
   return { success: true };
@@ -664,6 +790,7 @@ export async function listTikTokConnectedAdmins(): Promise<Array<{
   display_name: string;
 }>> {
   await assertAdmin();
+  if (!socialEnabled()) return [];
   const result = await pool.query(`
     SELECT u.id, u.email, tc.display_name
     FROM users u

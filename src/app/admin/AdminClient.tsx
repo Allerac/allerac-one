@@ -14,27 +14,35 @@ import type {
   ApiKeyAuditEntry,
 } from '@/app/actions/admin';
 import type { CreditPlan, OperationPricing } from '@/app/services/credits/credit.service';
-import type { SystemSettings } from '@/app/services/system/system-settings.service';
+import type {
+  PublicSystemSettings,
+  SecretSystemSettingKey,
+} from '@/app/services/system/system-settings.service';
 import ApiKeyField from '@/app/components/settings/ApiKeyField';
+import TerminalAccessControl from './TerminalAccessControl';
+import type { ApiKeyProvider } from '@/app/actions/api-keys';
+import type { AdminIntegration } from './integrations';
 
 interface AdminClientProps {
   initialUsers: AdminUser[];
   initialDomains: AdminDomain[];
   initialAllDomains: AdminDomain[];
-  initialSystemSettings: SystemSettings;
+  initialSystemSettings: PublicSystemSettings;
   initialInstagramAccounts: InstagramAccountEntry[];
   initialConnectedAdmins: Array<{ id: string; email: string; username: string }>;
   initialTikTokAccounts: TikTokAccountEntry[];
   initialTikTokConnectedAdmins: Array<{ id: string; email: string; display_name: string }>;
   initialCreditPlans: CreditPlan[];
   initialOperationPricing: OperationPricing[];
+  /** Integrations whose module is enabled in this Unit; the tab is hidden when empty. */
+  integrations: AdminIntegration[];
 }
 
 export default function AdminClient({
   initialUsers, initialDomains, initialAllDomains,
   initialSystemSettings, initialInstagramAccounts, initialConnectedAdmins,
   initialTikTokAccounts, initialTikTokConnectedAdmins,
-  initialCreditPlans, initialOperationPricing,
+  initialCreditPlans, initialOperationPricing, integrations,
 }: AdminClientProps) {
   const { isDark: isDarkMode, toggleDark } = useTheme();
   const [users, setUsers] = useState<AdminUser[]>(initialUsers);
@@ -59,7 +67,10 @@ export default function AdminClient({
   const [domainTogglingId, setDomainTogglingId] = useState<string | null>(null);
 
   // System settings state
-  const [sysSettings, setSysSettings] = useState<SystemSettings>(initialSystemSettings);
+  const [sysSettings, setSysSettings] = useState<PublicSystemSettings>(initialSystemSettings);
+  const [secretDrafts, setSecretDrafts] = useState<Partial<Record<SecretSystemSettingKey, string>>>({});
+  const [pendingClears, setPendingClears] = useState<SecretSystemSettingKey[]>([]);
+  const [fromEmailDraft, setFromEmailDraft] = useState<string>(initialSystemSettings.resend_from_email ?? '');
   const [sysSettingsPending, setSysSettingsPending] = useState(false);
   const [sysSettingsMsg, setSysSettingsMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -115,6 +126,7 @@ export default function AdminClient({
 
   // Role toggle state
   const [roleChangingId, setRoleChangingId] = useState<string | null>(null);
+  const [terminalChangingId, setTerminalChangingId] = useState<string | null>(null);
 
   // Active toggle state
   const [activeChangingId, setActiveChangingId] = useState<string | null>(null);
@@ -274,6 +286,14 @@ export default function AdminClient({
     else setUserActionError(result.error);
   };
 
+  const handleTerminalAccess = async (userId: string, enabled: boolean) => {
+    setTerminalChangingId(userId);
+    const result = await adminActions.updateUserTerminalAccess(userId, enabled);
+    setTerminalChangingId(null);
+    if (result.success) refreshUsers();
+    else setUserActionError(result.error);
+  };
+
   const handleRoleChange = async (userId: string, makeAdmin: boolean) => {
     setRoleChangingId(userId);
     const result = await adminActions.updateUserRole(userId, makeAdmin);
@@ -298,10 +318,34 @@ export default function AdminClient({
   const handleSaveSystemSettings = async () => {
     setSysSettingsPending(true);
     setSysSettingsMsg(null);
-    const result = await adminActions.saveSystemSettings(sysSettings);
+    const result = await adminActions.saveSystemSettings({
+      values: { ...secretDrafts, resend_from_email: fromEmailDraft },
+      clear: pendingClears.filter(key => !secretDrafts[key]?.trim()),
+    });
     setSysSettingsPending(false);
-    setSysSettingsMsg(result.success ? { ok: true, text: 'Saved.' } : { ok: false, text: result.error });
+    if (result.success) {
+      setSysSettings(result.settings);
+      setSecretDrafts({});
+      setPendingClears([]);
+      setFromEmailDraft(result.settings.resend_from_email ?? '');
+      setSysSettingsMsg({ ok: true, text: 'Saved.' });
+    } else {
+      setSysSettingsMsg({ ok: false, text: result.error });
+    }
   };
+
+  const secretFieldProps = (key: SecretSystemSettingKey, provider?: ApiKeyProvider) => ({
+    hasStoredValue: sysSettings[key].configured,
+    storedHint: sysSettings[key].hint,
+    value: secretDrafts[key] ?? '',
+    onChange: (v: string) => {
+      setSecretDrafts(prev => ({ ...prev, [key]: v }));
+      if (v) setPendingClears(prev => prev.filter(k => k !== key));
+    },
+    onClear: () => setPendingClears(prev => (prev.includes(key) ? prev : [...prev, key])),
+    clearPending: pendingClears.includes(key),
+    onTestStored: provider ? () => adminActions.testStoredSystemKey(provider) : undefined,
+  });
 
   const refreshIgAccounts = async () => {
     const updated = await adminActions.listInstagramAccounts();
@@ -470,7 +514,7 @@ export default function AdminClient({
     { id: 'credits' as const, label: 'Credits' },
     { id: 'domains' as const, label: 'Domains', count: allDomains.length },
     { id: 'apikeys' as const, label: 'API Keys' },
-    { id: 'integrations' as const, label: 'Integrations' },
+    ...(integrations.length > 0 ? [{ id: 'integrations' as const, label: 'Integrations' }] : []),
   ];
 
   return (
@@ -493,6 +537,10 @@ export default function AdminClient({
                   <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" /></svg>
                 )}
               </button>
+              <Link href="/admin/control-tower" className={`flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-md transition-colors ${d ? 'text-gray-400 hover:bg-gray-700' : 'text-gray-500 hover:bg-gray-100'}`}>
+                <span aria-hidden>🛰️</span>
+                <span className="hidden sm:inline">Control Tower</span>
+              </Link>
               <Link href="/" className={`flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-md transition-colors ${d ? 'text-gray-400 hover:bg-gray-700' : 'text-gray-500 hover:bg-gray-100'}`}>
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" /></svg>
                 <span className="hidden sm:inline">Desktop</span>
@@ -846,9 +894,7 @@ export default function AdminClient({
                   description="(GPT-4o, Ministral, embeddings)"
                   placeholder="ghp_... or similar"
                   provider="github"
-                  hasStoredValue={!!sysSettings.github_token}
-                  value={sysSettings.github_token ?? ''}
-                  onChange={v => setSysSettings(prev => ({ ...prev, github_token: v }))}
+                  {...secretFieldProps('github_token', 'github')}
                   isDarkMode={isDarkMode}
                   helpText="Used for GitHub API and legacy GitHub-hosted chat models. Embeddings run locally."
                 />
@@ -857,9 +903,7 @@ export default function AdminClient({
                   description="(Claude models)"
                   placeholder="sk-ant-..."
                   provider="anthropic"
-                  hasStoredValue={!!sysSettings.anthropic_api_key}
-                  value={sysSettings.anthropic_api_key ?? ''}
-                  onChange={v => setSysSettings(prev => ({ ...prev, anthropic_api_key: v }))}
+                  {...secretFieldProps('anthropic_api_key', 'anthropic')}
                   isDarkMode={isDarkMode}
                   helpText="Default key for Claude (Haiku, Sonnet, Opus)."
                 />
@@ -868,9 +912,7 @@ export default function AdminClient({
                   description="(Gemini models)"
                   placeholder="AIza..."
                   provider="google"
-                  hasStoredValue={!!sysSettings.google_api_key}
-                  value={sysSettings.google_api_key ?? ''}
-                  onChange={v => setSysSettings(prev => ({ ...prev, google_api_key: v }))}
+                  {...secretFieldProps('google_api_key', 'google')}
                   isDarkMode={isDarkMode}
                   helpText="Default key for Gemini chat and Gemini Image editing."
                 />
@@ -879,9 +921,7 @@ export default function AdminClient({
                   description="(speech / TTS)"
                   placeholder="sk-..."
                   provider="openai"
-                  hasStoredValue={!!sysSettings.openai_api_key}
-                  value={sysSettings.openai_api_key ?? ''}
-                  onChange={v => setSysSettings(prev => ({ ...prev, openai_api_key: v }))}
+                  {...secretFieldProps('openai_api_key', 'openai')}
                   isDarkMode={isDarkMode}
                   helpText="Default key for cloud text-to-speech."
                 />
@@ -897,9 +937,7 @@ export default function AdminClient({
                   description="(tickets agent — create branches & PRs)"
                   placeholder="ghp_..."
                   provider="github-repo"
-                  hasStoredValue={!!sysSettings.github_repo_token}
-                  value={sysSettings.github_repo_token ?? ''}
-                  onChange={v => setSysSettings(prev => ({ ...prev, github_repo_token: v }))}
+                  {...secretFieldProps('github_repo_token', 'github-repo')}
                   isDarkMode={isDarkMode}
                   helpText="Personal Access Token with 'repo' scope. Used by ticket agents to create branches and pull requests."
                 />
@@ -915,9 +953,7 @@ export default function AdminClient({
                   description="(web search)"
                   placeholder="tvly-..."
                   provider="tavily"
-                  hasStoredValue={!!sysSettings.tavily_api_key}
-                  value={sysSettings.tavily_api_key ?? ''}
-                  onChange={v => setSysSettings(prev => ({ ...prev, tavily_api_key: v }))}
+                  {...secretFieldProps('tavily_api_key', 'tavily')}
                   isDarkMode={isDarkMode}
                   helpText="Default key for web search tool."
                 />
@@ -925,9 +961,7 @@ export default function AdminClient({
                   label="Resend API Key"
                   description="(email sending)"
                   placeholder="re_..."
-                  hasStoredValue={!!sysSettings.resend_api_key}
-                  value={sysSettings.resend_api_key ?? ''}
-                  onChange={v => setSysSettings(prev => ({ ...prev, resend_api_key: v }))}
+                  {...secretFieldProps('resend_api_key')}
                   isDarkMode={isDarkMode}
                   helpText="Used to send transactional emails."
                 />
@@ -936,8 +970,8 @@ export default function AdminClient({
                   description="(sender address)"
                   placeholder="noreply@yourdomain.com"
                   hasStoredValue={!!sysSettings.resend_from_email}
-                  value={sysSettings.resend_from_email ?? ''}
-                  onChange={v => setSysSettings(prev => ({ ...prev, resend_from_email: v }))}
+                  value={fromEmailDraft}
+                  onChange={setFromEmailDraft}
                   isDarkMode={isDarkMode}
                   inputType="email"
                   helpText="The sender address for outgoing emails."
@@ -960,7 +994,8 @@ export default function AdminClient({
         }
 
         {/* ── Integrations tab ── */}
-        {activeTab === 'integrations' && <section>
+        {activeTab === 'integrations' && integrations.length > 0 && <section>
+          {integrations.includes('instagram') && <>
           <h2 className={`text-sm font-semibold uppercase tracking-wider mb-4 ${textMuted}`}>Instagram Accounts</h2>
           <div className={`border rounded-lg overflow-hidden ${cardBg}`}>
             {/* Registered accounts */}
@@ -1047,7 +1082,9 @@ export default function AdminClient({
               {igRegisterError && <p className="text-sm text-red-400 mt-2">{igRegisterError}</p>}
             </div>
           </div>
+          </>}
 
+          {integrations.includes('tiktok') && <>
           <h2 className={`text-sm font-semibold uppercase tracking-wider mt-8 mb-4 ${textMuted}`}>TikTok Accounts</h2>
           <div className={`border rounded-lg overflow-hidden ${cardBg}`}>
             {tiktokAccounts.length > 0 && (
@@ -1150,6 +1187,7 @@ export default function AdminClient({
               {tiktokRegisterError && <p className="text-sm text-red-400 mt-2">{tiktokRegisterError}</p>}
             </div>
           </div>
+          </>}
         </section>
         }
 
@@ -1585,6 +1623,14 @@ export default function AdminClient({
                   </div>
                 </div>
               )}
+
+              {/* Unit terminal: an explicit grant for every user, admins included */}
+              <TerminalAccessControl
+                enabled={selectedUser.terminal_access}
+                busy={terminalChangingId === selectedUser.id}
+                isDark={d}
+                onToggle={() => handleTerminalAccess(selectedUser.id, !selectedUser.terminal_access)}
+              />
 
               {/* Credits */}
               <div className={`pt-5 border-t ${d ? 'border-gray-700' : 'border-gray-200'}`}>

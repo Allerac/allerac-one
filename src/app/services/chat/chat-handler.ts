@@ -5,10 +5,13 @@
  * so it can be reused by both the web UI and the Telegram bot.
  */
 
+import { acquireConversationLock, isPrimaryConversation, loadPrimaryPromptHistory, scheduleCompaction } from './primary-conversation';
+import { makeSegmentSummarizer } from './segment-summarizer';
+import { EMPTY_REPLY_MESSAGE } from './empty-reply';
 import { LLMService } from '../llm/llm.service';
 import { ConversationMemoryService } from '../memory/conversation-memory.service';
-import { VectorSearchService } from '../rag/vector-search.service';
-import { EmbeddingService } from '../rag/embedding.service';
+import { loadChatKnowledgeContext } from '../knowledge/chat-knowledge-context';
+import { PUBLIC_DOMAINS } from './chat-tool-registry';
 import { SearchWebTool } from '../../tools/search-web.tool';
 import { ShellTool } from '../../tools/shell.tool';
 import { ChatService } from '../database/chat.service';
@@ -17,16 +20,19 @@ import { TOOLS } from '../../tools/tools';
 import { buildNotesTools } from '../../tools/notes.tool';
 import { buildEmailTools } from '../../tools/email.tool';
 import { buildMemoryTools } from '../../tools/memory.tool';
-import { CREATE_MEMORY_TOOL_DEFINITION, MEMORY_DOMAIN_TOOL_DEFINITIONS, RECALL_MEMORY_TOOL_DEFINITION } from '../../tools/memory.tool.definitions';
+import { CREATE_MEMORY_TOOL_DEFINITION, MEMORY_DOMAIN_TOOL_DEFINITIONS, RECALL_MEMORY_TOOL_DEFINITION, SEARCH_KNOWLEDGE_TOOL_DEFINITION } from '../../tools/memory.tool.definitions';
 import { buildJobsTools } from '../../tools/jobs.tool';
 import { SCHEDULE_TASK_TOOL_DEFINITION } from '../../tools/jobs.tool.definitions';
 import { buildInstructionTools } from '../../tools/instructions.tool';
 import { LEARN_INSTRUCTION_TOOL_DEFINITION } from '../../tools/instructions.tool.definitions';
 import { HealthTool } from '../../tools/health.tool';
+import { loadUserTimeZone } from '@/app/lib/user-timezone';
 import { buildSoul } from '@/app/config/allerac-soul';
+import { loadSoulIdentity } from '@/federation/unit-profile.repository';
 import pool from '@/app/clients/db';
 import { normalizeWorkspaceReferences, resolveShellCwd } from '@/app/lib/workspace-paths';
 import { instructionDistillerService } from '@/app/services/memory/instruction-distiller.service';
+import { canUserIdUseShell, shellAccessDeniedMessage, withoutShellTools } from '@/app/lib/shell-policy';
 
 export interface ChatHandlerConfig {
   userId: string;
@@ -72,6 +78,36 @@ export async function handleChatMessage(
   conversationId: string | null,
   config: ChatHandlerConfig,
   imageAttachments?: ChatImageAttachment[]
+): Promise<ChatHandlerResult> {
+  if (!conversationId || !(await isPrimaryConversation(conversationId))) {
+    return handleChatTurn(message, conversationId, config, imageAttachments, false);
+  }
+  // Phase 4a: serialize writes to the primary conversation across channels.
+  const release = await acquireConversationLock(conversationId);
+  let result: ChatHandlerResult;
+  try {
+    result = await handleChatTurn(message, conversationId, config, imageAttachments, true);
+  } finally {
+    await release();
+  }
+  scheduleCompaction(conversationId, makeSegmentSummarizer({
+    provider: config.modelProvider,
+    baseUrl: config.modelBaseUrl,
+    modelId: config.selectedModel,
+    githubToken: config.githubToken,
+    geminiToken: config.geminiToken,
+    anthropicToken: config.anthropicToken,
+    openaiToken: config.openaiToken,
+  }));
+  return result;
+}
+
+async function handleChatTurn(
+  message: string,
+  conversationId: string | null,
+  config: ChatHandlerConfig,
+  imageAttachments: ChatImageAttachment[] | undefined,
+  isPrimary: boolean,
 ): Promise<ChatHandlerResult> {
   const { userId, githubToken, geminiToken, anthropicToken, openaiToken, tavilyApiKey, selectedModel, modelProvider, modelBaseUrl, systemMessage, botId, domainSlug, language } = config;
 
@@ -137,13 +173,21 @@ export async function handleChatMessage(
     }
   }
   activeTools = [
-    ...activeTools.filter(tool => !['recall_memory', 'create_memory'].includes(tool.function.name)),
+    ...activeTools.filter(tool => !['recall_memory', 'create_memory', 'search_knowledge'].includes(tool.function.name)),
     RECALL_MEMORY_TOOL_DEFINITION,
+    SEARCH_KNOWLEDGE_TOOL_DEFINITION,
     CREATE_MEMORY_TOOL_DEFINITION,
     SCHEDULE_TASK_TOOL_DEFINITION,
     LEARN_INSTRUCTION_TOOL_DEFINITION,
     ...(domainSlug === 'memory' ? MEMORY_DOMAIN_TOOL_DEFINITIONS : []),
   ];
+
+  // Shell access is admin-only by default. This path (Telegram, scheduled
+  // jobs) only knows the user id, so the role is looked up; fails closed.
+  const shellAllowed = await canUserIdUseShell(userId);
+  if (!shellAllowed) {
+    activeTools = withoutShellTools(activeTools);
+  }
 
   // Save user message (with image indicator if present)
   const messageToSave = imageAttachments && imageAttachments.length > 0
@@ -154,16 +198,19 @@ export async function handleChatMessage(
   // 3. Load RAG context
   let relevantContext = '';
   try {
-    const embeddingService = new EmbeddingService();
-    const vectorService = new VectorSearchService(embeddingService);
-    relevantContext = await vectorService.getRelevantContext(message, userId, { domainSlug: domainSlug ?? null });
+    relevantContext = await loadChatKnowledgeContext({
+      userId,
+      query: message,
+      domainSlug: domainSlug ?? null,
+      publicDomain: PUBLIC_DOMAINS.includes(domainSlug ?? ''),
+    });
   } catch (error) {
     console.log('[ChatHandler] No documents or RAG search failed:', error);
   }
 
   // 4. Build system message with context
   const isCustomSoul = systemMessage && systemMessage !== 'You are a helpful AI assistant.';
-  let enrichedSystemMessage = buildSoul(domainSlug);
+  let enrichedSystemMessage = buildSoul(domainSlug, await loadSoulIdentity(domainSlug));
 
   // Inject current date and time
   const now = new Date();
@@ -219,7 +266,9 @@ export async function handleChatMessage(
   }
 
   // Load conversation history
-  const history = await chatService.loadMessages(convId);
+  const history = isPrimary
+    ? await loadPrimaryPromptHistory(convId)
+    : await chatService.loadMessages(convId);
   const conversationMessages: Array<{
     role: string;
     content: string | any[];
@@ -261,7 +310,10 @@ export async function handleChatMessage(
   // If the active skill forces a specific tool, use it on the first call.
   // Otherwise, auto-force search_web for real-time queries (weather, news, prices)
   // when Tavily is available — unreliable models ignore tool_choice:'auto' for these.
-  const forceTool = activeSkill?.force_tool ?? null;
+  const skillForceTool = activeSkill?.force_tool ?? null;
+  const forceTool = skillForceTool && activeTools.some(t => t.function.name === skillForceTool)
+    ? skillForceTool
+    : null;
   const REALTIME_KEYWORDS = [
     'weather', 'forecast', 'temperature', 'rain', 'snow', 'wind', 'humidity', 'storm',
     'news', 'latest', 'current', 'today', 'tonight', 'right now', 'price', 'stock',
@@ -315,11 +367,11 @@ export async function handleChatMessage(
         let toolResult: any;
         if (toolName === 'get_today_info') {
           const { TodayTool } = await import('@/app/tools/today.tool');
-          toolResult = new TodayTool().execute();
+          toolResult = new TodayTool().execute(await loadUserTimeZone(userId));
         } else if (toolName === 'search_web' && tavilyApiKey) {
           const searchTool = new SearchWebTool(tavilyApiKey);
           toolResult = await searchTool.execute(toolArgs.query);
-        } else if (['save_note', 'query_vault', 'list_notes', 'delete_note', 'update_note'].includes(toolName)) {
+        } else if (['save_note', 'query_vault', 'list_notes', 'delete_note', 'update_note', 'get_note', 'list_children'].includes(toolName)) {
           const noteHandlers = buildNotesTools({ id: userId, githubToken });
           const handler = noteHandlers[toolName as keyof typeof noteHandlers];
           toolResult = await handler(toolArgs);
@@ -327,7 +379,7 @@ export async function handleChatMessage(
           const emailHandlers = buildEmailTools(userId);
           const handler = emailHandlers[toolName as keyof typeof emailHandlers];
           toolResult = await handler(toolArgs as any);
-        } else if (['recall_memory', 'search_memory', 'create_memory', 'delete_memory'].includes(toolName)) {
+        } else if (['recall_memory', 'search_memory', 'create_memory', 'delete_memory', 'search_knowledge'].includes(toolName)) {
           const userResult = await pool.query(
             'SELECT id, email, name, is_admin, created_at FROM users WHERE id = $1',
             [userId],
@@ -353,7 +405,7 @@ export async function handleChatMessage(
             const healthTool = new HealthTool();
             const healthUser = { id: u.id, email: u.email, name: u.name || u.email };
             if (toolName === 'get_health_summary') {
-              toolResult = await healthTool.getSummary(healthUser, toolArgs.period || 'week');
+              toolResult = await healthTool.getSummary(healthUser, toolArgs.period || 'week', await loadUserTimeZone(u.id));
             } else if (toolName === 'get_health_metrics') {
               toolResult = await healthTool.getMetrics(healthUser, toolArgs.start_date, toolArgs.end_date);
             } else if (toolName === 'get_daily_snapshot') {
@@ -367,12 +419,14 @@ export async function handleChatMessage(
             }
           }
         } else if (toolName === 'execute_shell') {
-          const shellTool = new ShellTool();
           const safeCwd = resolveShellCwd(userId, toolArgs.cwd);
-          if (!safeCwd) {
+          if (!shellAllowed) {
+            toolResult = { error: shellAccessDeniedMessage() };
+          } else if (!safeCwd) {
             toolResult = { error: 'Invalid cwd. Shell commands must run inside your workspace.' };
           } else {
             const scopedCommand = normalizeWorkspaceReferences(userId, String(toolArgs.command || ''));
+            const shellTool = new ShellTool();
             toolResult = await shellTool.execute(scopedCommand, safeCwd, toolArgs.timeout);
           }
         } else {
@@ -407,8 +461,15 @@ export async function handleChatMessage(
     assistantMessage = data.choices[0].message;
   }
 
-  // 7. Save assistant response
-  await chatService.saveMessage(convId, 'assistant', assistantMessage.content);
+  // 7. Save assistant response. Never save or send a blank reply (same
+  // fallback as the web chat pipeline).
+  const replyText = typeof assistantMessage.content === 'string' && assistantMessage.content.trim()
+    ? assistantMessage.content
+    : EMPTY_REPLY_MESSAGE;
+  if (replyText === EMPTY_REPLY_MESSAGE) {
+    console.warn(`[ChatHandler] Empty reply from model for conversation ${convId}`);
+  }
+  await chatService.saveMessage(convId, 'assistant', replyText);
 
   // Track skill usage completion
   if (activeSkill) {
@@ -426,7 +487,7 @@ export async function handleChatMessage(
 
   return {
     conversationId: convId,
-    response: assistantMessage.content,
+    response: replyText,
   };
 }
 

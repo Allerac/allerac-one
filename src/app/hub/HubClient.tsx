@@ -6,28 +6,22 @@ import HubTour from '@/app/components/hub/HubTour';
 import AlleracTaskbar from '@/app/components/layout/AlleracTaskbar';
 import ClippyAssistant from '@/app/jobs/ClippyAssistant';
 import * as authActions from '@/app/actions/auth';
+import { AGENT_HOME_PATH, CHAT_ONLY_DOMAINS } from '@/lib/legacy-domains';
 
 type ShutdownPhase = 'running' | 'shutting-down' | 'safe-to-turn-off';
 
 const DOMAINS_ALL = [
   { id: 'chat',    label: 'Chat',    icon: '💬', path: '/chat',     desc: 'General assistant' },
   { id: 'code',    label: 'Code',    icon: '💻', path: '/code',     desc: 'Programmer mode' },
-  { id: 'recipes', label: 'Recipes', icon: '🍳', path: '/recipes',  desc: 'Chef & nutrition' },
-  { id: 'finance', label: 'Finance', icon: '💰', path: '/finance',  desc: 'Financial advisor' },
   { id: 'health',  label: 'Health',  icon: '❤️', path: '/health',   desc: 'Health & wellness' },
   { id: 'music',   label: 'Music',   icon: '🎵', path: '/music',    desc: 'Spotify-based music recommendations' },
-  { id: 'write',   label: 'Content', icon: '✍️', path: '/write',    desc: 'Content creator' },
   { id: 'social',  label: 'Social',  icon: '📸', path: '/social',   desc: 'Instagram manager' },
   { id: 'tickets', label: 'Tickets', icon: '🎫', path: '/tickets',  desc: 'Bug tracker & tasks' },
-  { id: 'design',  label: 'Design',  icon: '🎨', path: '/design',   desc: 'Design system assistant' },
   { id: 'search',  label: 'Search',  icon: '🔍', path: '/search',   desc: 'Web search' },
   { id: 'email',   label: 'Email',   icon: '✉️', path: '/email',    desc: 'Email inbox & AI' },
   { id: 'notes',   label: 'Notes',   icon: '📝', path: '/notes',    desc: 'Personal knowledge base' },
   { id: 'jobs',    label: 'Jobs',    icon: '⏰', path: '/jobs',     desc: 'Scheduled tasks & automation' },
   { id: 'memory',  label: 'Knowledge', icon: '🗂️', path: '/memory', desc: 'Your personal knowledge graph' },
-  { id: 'space',   label: 'Space',   icon: '🛰️', path: '/space',   desc: '3D satellite orbit simulator' },
-  { id: 'learn',   label: 'Learn',   icon: '🧠', path: '/learn',   desc: 'Interactive model learning lab' },
-  { id: 'robot-assistant', label: 'Robot', icon: 'R', path: '/robot-assistant', desc: 'Physical robot assistant' },
   { id: 'benchmark', label: 'Benchmark', icon: 'Q', path: '/benchmark', desc: 'Model quality & performance' },
   { id: 'channels', label: 'Channels', icon: '📡', path: '/channels', desc: 'Messaging channels & bots' },
 ];
@@ -40,14 +34,30 @@ const DOCS_SHORTCUT = {
   desc: 'Allerac documentation',
 };
 
+const AGENT_SHORTCUT = { id: 'agent', label: 'Agent', icon: '💬', path: AGENT_HOME_PATH, desc: 'Talk to your agent' };
+
+/**
+ * Tiles shown on the hub: every visible domain. Without legacy domains the
+ * chat-only domains (chat, search) collapse into one tile for the agent.
+ */
+export function hubTiles(visible: string[], legacyDomains: boolean) {
+  const tiles = visible
+    .map(slug => DOMAINS_ALL.find(d => d.id === slug))
+    .filter((d): d is typeof DOMAINS_ALL[number] => Boolean(d));
+  if (legacyDomains) return [...tiles, DOCS_SHORTCUT];
+  const others = tiles.filter(t => !CHAT_ONLY_DOMAINS.includes(t.id));
+  return [AGENT_SHORTCUT, ...others, DOCS_SHORTCUT];
+}
+
 function getDocsUrl(): string {
   const configuredUrl = process.env.NEXT_PUBLIC_DOCS_URL?.trim();
   if (configuredUrl) return configuredUrl;
-  if (typeof window === 'undefined') return 'http://localhost:8000';
-  return `http://${window.location.hostname}:8000`;
+  // Bundled docs served by the app itself (src/app/docs), so the link works on
+  // every Unit hostname behind Cloudflare Tunnel.
+  return '/docs/index.html';
 }
 
-export default function HubClient({ userName, userEmail, userId, completedHubTour, allowedDomains }: { userName: string; userEmail: string; userId: string; completedHubTour: boolean; allowedDomains: string[] }) {
+export default function HubClient({ userName, userEmail, userId, completedHubTour, allowedDomains, grampeadorBubblesEnabled = true, legacyDomains = false }: { userName: string; userEmail: string; userId: string; completedHubTour: boolean; allowedDomains: string[]; grampeadorBubblesEnabled?: boolean; legacyDomains?: boolean }) {
   const router = useRouter();
   const [domains, setDomains] = useState<typeof DOMAINS_ALL>([]);
   const [booting, setBooting] = useState(() => {
@@ -80,13 +90,10 @@ export default function HubClient({ userName, userEmail, userId, completedHubTou
     fetch('/api/domains')
       .then(r => r.json())
       .then(data => {
-        const filtered = data.visible
-          .map((slug: string) => DOMAINS_ALL.find(d => d.id === slug))
-          .filter(Boolean);
-        setDomains([...filtered, DOCS_SHORTCUT]);
+        setDomains(hubTiles(Array.isArray(data.visible) ? data.visible : [], legacyDomains));
       })
-      .catch(() => setDomains([...DOMAINS_ALL, DOCS_SHORTCUT])); // Fallback to all
-  }, []);
+      .catch(() => setDomains(hubTiles(allowedDomains, legacyDomains)));
+  }, [legacyDomains, allowedDomains]);
 
   useEffect(() => {
     let i = 0;
@@ -248,6 +255,7 @@ export default function HubClient({ userName, userEmail, userId, completedHubTou
             isAdmin={true}
             allowedDomains={allowedDomains}
             onLogout={handleShutDown}
+            legacyDomains={legacyDomains}
           />
         )}
       </div>
@@ -258,6 +266,7 @@ export default function HubClient({ userName, userEmail, userId, completedHubTou
         githubToken={githubToken}
         domain="hub"
         bottomOffset={60}
+        bubblesEnabled={grampeadorBubblesEnabled}
       />
 
       {showTour && (

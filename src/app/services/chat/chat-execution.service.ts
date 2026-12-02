@@ -1,10 +1,19 @@
+import { resolveTimeZone } from '@/app/lib/timezone';
+import { acquireConversationLock, loadPrimaryPromptHistory, scheduleCompaction, type Summarize } from './primary-conversation';
+import { makeSegmentSummarizer } from './segment-summarizer';
+import { botMemoryScope, memoryReadDomain } from '@/app/services/memory/memory-scope';
 import type { User } from '@/app/services/auth/auth.service';
 import { ChatService } from '@/app/services/database/chat.service';
-import { VectorSearchService } from '@/app/services/rag/vector-search.service';
-import { EmbeddingService } from '@/app/services/rag/embedding.service';
+import { loadChatKnowledgeContext } from '@/app/services/knowledge/chat-knowledge-context';
+import { loadChatSoulIdentity, loadUnitProfile } from '@/federation/unit-profile.repository';
+import type { UnitAgent } from '@/app/services/agent/unit-agents';
+import { botSoulIdentity, explicitBotToolSettings } from '@/app/services/agent/bot-runtime';
+import { listUnitAgents } from '@/app/services/agent/unit-agents.repository';
 import { skillsService } from '@/app/services/skills/skills.service';
 import { buildChatSystemPrompt } from '@/app/services/chat/prompt-builder';
-import { PUBLIC_DOMAINS, resolveChatTools } from '@/app/services/chat/chat-tool-registry';
+import { PUBLIC_DOMAINS, canUseFederationTools, resolveChatTools, type ChatToolPolicy } from '@/app/services/chat/chat-tool-registry';
+import { hasActivePeers, listActivePeerLabels } from '@/federation/peer-presence';
+import { isShellAllowedFor } from '@/app/lib/shell-policy';
 import { resolveActiveChatSkill } from '@/app/services/chat/chat-skill-resolver';
 import { runChatPipeline } from '@/app/services/chat/chat-pipeline';
 import { loadChatRuntimeContext } from '@/app/services/chat/chat-runtime-context';
@@ -27,6 +36,19 @@ export interface ChatExecutionInput {
   postContext?: string;
   emit?: (event: Record<string, any>) => void;
   keepalive?: () => void;
+  /** 'federated' when answering a paired Unit (federation P3); 'consult' when the Manager consults a bot (multi-bot PR 7). */
+  toolPolicy?: ChatToolPolicy;
+  /**
+   * Run the turn as this non-default bot (multi-bot PR 7): its soul, explicit
+   * tools, memory scope and skills. `domain` must be the bot's slug and the
+   * caller already resolved the bot's model. Never shell, federation or Manager tools.
+   */
+  bot?: UnitAgent;
+  /**
+   * IANA timezone for dates in the prompt and tools. Overrides the user's
+   * setting, e.g. when a home Unit forwards its user's timezone.
+   */
+  timeZone?: string;
 }
 
 export interface ChatExecutionResult {
@@ -50,7 +72,33 @@ export class ChatMessagePersistenceError extends Error {
 }
 
 export async function executeChatMessage(input: ChatExecutionInput): Promise<ChatExecutionResult> {
+  const conversation = await chatService.getConversationForUser(input.conversationId, input.user.id);
+  if (!conversation || conversation.domain_slug !== input.domain) {
+    throw new ChatConversationNotFoundError();
+  }
+  if (conversation.is_primary !== true) return executeChatTurn(input, false);
+  // Phase 4a: one writer at a time on the primary conversation (web, Telegram, federation).
+  const release = await acquireConversationLock(input.conversationId);
+  let result: ChatExecutionResult;
+  let summarizer = null as Summarize | null;
+  try {
+    result = await executeChatTurn(input, true, s => { summarizer = s; });
+  } finally {
+    await release();
+  }
+  if (summarizer) scheduleCompaction(input.conversationId, summarizer);
+  return result;
+}
+
+async function executeChatTurn(
+  input: ChatExecutionInput,
+  isPrimary: boolean,
+  onSummarizer?: (summarize: Summarize) => void,
+): Promise<ChatExecutionResult> {
   const events: Array<Record<string, any>> = [];
+  const bot = input.bot ?? null;
+  if (bot && bot.slug !== input.domain) throw new Error('A bot turn runs in the domain of that bot');
+  const botToolSettings = bot ? explicitBotToolSettings(bot.toolSettings) : undefined;
   const emit = (event: Record<string, any>) => {
     events.push(event);
     input.emit?.(event);
@@ -61,8 +109,12 @@ export async function executeChatMessage(input: ChatExecutionInput): Promise<Cha
     throw new ChatConversationNotFoundError();
   }
 
-  const history = await chatService.loadMessages(input.conversationId, input.user.id);
-  const isNewConversation = history.length === 0;
+  const history = isPrimary
+    ? await loadPrimaryPromptHistory(input.conversationId)
+    : await chatService.loadMessages(input.conversationId, input.user.id);
+  const isNewConversation = isPrimary
+    ? (await chatService.countMessages(input.conversationId)) === 0
+    : history.length === 0;
   const isPublicDomain = PUBLIC_DOMAINS.includes(input.domain);
   const processedImages = await processChatImages(input.imageAttachments);
   const runtimeContext = await loadChatRuntimeContext(input.user.id, input.domain, input.provider);
@@ -76,6 +128,7 @@ export async function executeChatMessage(input: ChatExecutionInput): Promise<Cha
     userInstructions,
     modelBaseUrl,
   } = runtimeContext;
+  const timeZone = resolveTimeZone(input.timeZone ?? runtimeContext.timezone);
 
   const activeSkill = await resolveActiveChatSkill({
     conversationId: input.conversationId,
@@ -86,6 +139,7 @@ export async function executeChatMessage(input: ChatExecutionInput): Promise<Cha
     preSelectedSkillId: input.preSelectedSkillId,
     defaultSkillName: input.defaultSkillName,
     publicDomain: isPublicDomain,
+    agentToolSettings: botToolSettings,
     emit,
   });
 
@@ -106,9 +160,16 @@ export async function executeChatMessage(input: ChatExecutionInput): Promise<Cha
   let relevantContext = '';
   if (!isPublicDomain) {
     try {
-      const embeddingService = new EmbeddingService();
-      const vectorService = new VectorSearchService(embeddingService);
-      relevantContext = await vectorService.getRelevantContext(input.message, input.user.id, { domainSlug: input.domain });
+      // A bot reads by its memory mode (multi-bot PR 3).
+      const scope = bot ? botMemoryScope(bot) : null;
+      relevantContext = await loadChatKnowledgeContext({
+        userId: input.user.id,
+        isAdmin: input.user.is_admin === true,
+        query: input.message,
+        // One memory for the chat agent; paired Units keep the domain-scoped reach.
+        domainSlug: scope ? scope.domainSlug : memoryReadDomain(input.domain, { federated: input.toolPolicy === 'federated' }),
+        ...(scope && { includeShared: scope.includeShared, includeNotes: scope.includeNotes, memories: scope.memories }),
+      });
     } catch (error) {
       console.log('[ChatExecution] RAG search failed:', error);
     }
@@ -127,20 +188,32 @@ export async function executeChatMessage(input: ChatExecutionInput): Promise<Cha
     }
   }
 
+  const federationOffered = !bot && canUseFederationTools({
+    isAdmin: input.user.is_admin === true,
+    domain: input.domain,
+    policy: input.toolPolicy,
+  }) && await hasActivePeers();
+
   const enrichedSystemMessage = buildChatSystemPrompt({
     user: isPublicDomain ? { ...input.user, name: '' } : input.user,
     locale: input.locale,
     domain: input.domain,
     userLocation: isPublicDomain ? null : userLocation,
+    timezone: timeZone,
     tavilyConfigured: Boolean(tavilyApiKey),
     userInstructions: isPublicDomain ? '' : userInstructions,
     postContext: isPublicDomain ? undefined : input.postContext,
     activeSkill,
     skillContent,
     relevantContext,
+    unitIdentity: bot
+      ? botSoulIdentity(bot, await loadUnitProfile(), await listUnitAgents())
+      : await loadChatSoulIdentity(input.domain, federationOffered, listActivePeerLabels),
   });
 
-  const activeTools = await resolveChatTools(activeSkill?.id, input.domain);
+  const activeTools = await resolveChatTools(activeSkill?.id, input.domain, bot
+    ? { allowShell: false, allowFederation: false, bot: true, agentToolSettings: botToolSettings, toolPolicy: input.toolPolicy }
+    : { allowShell: isShellAllowedFor(input.user), toolPolicy: input.toolPolicy, allowFederation: federationOffered });
   const conversationMessages: Array<{
     role: string;
     content: string | any[];
@@ -184,6 +257,8 @@ export async function executeChatMessage(input: ChatExecutionInput): Promise<Cha
     messages: conversationMessages,
     emit,
     keepalive: input.keepalive ?? (() => undefined),
+    toolPolicy: input.toolPolicy,
+    timeZone,
   });
 
   const savedAssistantMessage = await chatService.saveMessage(input.conversationId, 'assistant', content, { userId: input.user.id });
@@ -198,6 +273,16 @@ export async function executeChatMessage(input: ChatExecutionInput): Promise<Cha
       console.error('[ChatExecution] Skill usage tracking failed:', error);
     }
   }
+
+  onSummarizer?.(makeSegmentSummarizer({
+    provider: input.provider,
+    baseUrl: modelBaseUrl,
+    modelId: input.modelId,
+    githubToken,
+    geminiToken: googleApiKey,
+    anthropicToken: anthropicApiKey,
+    openaiToken: openaiApiKey,
+  }));
 
   return {
     conversationId: input.conversationId,

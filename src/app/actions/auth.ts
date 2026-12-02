@@ -1,5 +1,6 @@
 'use server';
 
+import { homePathFor } from '@/app/lib/home-path';
 import { cookies } from 'next/headers';
 import { AuthService, User } from '@/app/services/auth/auth.service';
 import { SystemSettingsService } from '@/app/services/system/system-settings.service';
@@ -8,11 +9,31 @@ import fs from 'fs';
 import path from 'path';
 import { requireCurrentUser } from '@/app/lib/auth-session';
 import { validateInviteToken } from '@/app/actions/invites';
+import { isOpenRegistrationEnabled } from '@/app/lib/registration-policy';
+import { isPrehashedPassword } from '@/app/lib/password-prehash';
 
 const authService = new AuthService();
 const sysSettings = new SystemSettingsService();
 
 const SESSION_COOKIE_NAME = 'session_token';
+// Set when the first admin is created by the setup wizard and cleared by
+// markSetupComplete(). While present, /login keeps rendering the wizard for
+// that admin instead of redirecting away mid-setup (see login/page.tsx).
+const SETUP_IN_PROGRESS_COOKIE = 'setup_in_progress';
+
+/**
+ * Every password-bearing action receives the client pre-hash produced by
+ * prehashPassword() (see src/app/lib/password-prehash.ts). Anything else means
+ * a form skipped the shared helper; storing it would create a credential the
+ * login form can never match, so refuse it loudly instead.
+ */
+const PASSWORD_FORMAT_ERROR = 'Unsupported password format. Please reload the page and try again.';
+
+function rejectsPasswordFormat(action: string, value: string): boolean {
+  if (isPrehashedPassword(value)) return false;
+  console.warn(`[auth] ${action}: rejected a password that was not pre-hashed by the client`);
+  return true;
+}
 
 /**
  * Register a new user
@@ -30,6 +51,9 @@ export async function register(
   if (!password || password.length < 8) {
     return { success: false, error: 'Password must be at least 8 characters' };
   }
+  if (rejectsPasswordFormat('register', password)) {
+    return { success: false, error: PASSWORD_FORMAT_ERROR };
+  }
 
   const result = await authService.register(email, password, name);
 
@@ -46,6 +70,18 @@ export async function register(
     expires: result.session.expiresAt,
     path: '/',
   });
+
+  // Only the first real user is created as admin by register(); that is the
+  // setup wizard's account creation step.
+  if (result.user.is_admin) {
+    cookieStore.set(SETUP_IN_PROGRESS_COOKIE, '1', {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      maxAge: 60 * 60 * 24,
+      path: '/',
+    });
+  }
 
   return { success: true, user: result.user };
 }
@@ -69,6 +105,9 @@ export async function registerWithInvite(
   if (!password || password.length < 8) {
     return { success: false, error: 'Password must be at least 8 characters' };
   }
+  if (rejectsPasswordFormat('registerWithInvite', password)) {
+    return { success: false, error: PASSWORD_FORMAT_ERROR };
+  }
 
   // Validate token before attempting registration
   const validation = await validateInviteToken(inviteToken);
@@ -81,7 +120,9 @@ export async function registerWithInvite(
 
   // Register without the default 'chat' grant — consumeInviteToken below
   // grants exactly the domain the admin invited this user to.
-  const result = await authService.register(email, password, name, true);
+  // The invite was validated above (token + email), so this registration is
+  // allowed even when public sign-up is closed.
+  const result = await authService.register(email, password, name, true, { invited: true });
   if (!result.success) {
     return { success: false, error: result.error };
   }
@@ -120,6 +161,9 @@ export async function login(
   if (!email || !password) {
     return { success: false, error: 'Email and password are required' };
   }
+  if (rejectsPasswordFormat('login', password)) {
+    return { success: false, error: PASSWORD_FORMAT_ERROR };
+  }
 
   const result = await authService.login(email, password);
 
@@ -150,6 +194,9 @@ export async function migratePassword(
 ): Promise<{ success: true; user: User } | { success: false; error: string }> {
   if (!email || !hashedPassword) {
     return { success: false, error: 'Email and password are required' };
+  }
+  if (rejectsPasswordFormat('migratePassword', hashedPassword)) {
+    return { success: false, error: PASSWORD_FORMAT_ERROR };
   }
 
   const result = await authService.migratePassword(email, hashedPassword);
@@ -221,20 +268,22 @@ export async function getCurrentUser(): Promise<User | null> {
 /**
  * Returns the URL the user should be redirected to after login.
  * Admins go to the desktop (/). Domain users go to their first assigned domain.
- * If no domain is assigned, falls back to /.
+ * With no accessible domain: the login page's "no access" notice.
  */
 export async function getLoginRedirect(): Promise<string> {
   const user = await requireCurrentUser();
-  if (user.is_admin) return '/';
-  const slug = await authService.getFirstDomainSlug(user.id);
-  return slug ? `/${slug}` : '/login?error=no-access';
+  if (user.is_admin) return homePathFor(true, null);
+  return homePathFor(false, await authService.getFirstDomainSlug(user.id));
 }
 
 /**
  * Check if this is the first run (no users exist)
  * Used to show setup wizard on initial installation
  */
-export async function checkFirstRun(): Promise<{ isFirstRun: boolean; userCount: number }> {
+export async function checkFirstRun(): Promise<{ isFirstRun: boolean; userCount: number; registrationOpen: boolean }> {
+  // Only drives UI (hiding "Create account"); the server enforces the policy
+  // in AuthService.register / loginWithGoogle.
+  const registrationOpen = isOpenRegistrationEnabled();
   try {
     const pool = (await import('@/app/clients/db')).default;
     const result = await pool.query(
@@ -243,10 +292,10 @@ export async function checkFirstRun(): Promise<{ isFirstRun: boolean; userCount:
        WHERE email <> 'dev@local.host'`
     );
     const userCount = parseInt(result.rows[0].count, 10);
-    return { isFirstRun: userCount === 0, userCount };
+    return { isFirstRun: userCount === 0, userCount, registrationOpen };
   } catch (error) {
     console.error('Error checking first run:', error);
-    return { isFirstRun: true, userCount: 0 };
+    return { isFirstRun: true, userCount: 0, registrationOpen };
   }
 }
 
@@ -288,7 +337,7 @@ export async function requestPasswordReset(
 
     const appUrl = process.env.APP_URL ?? 'http://localhost:8080';
     const resetUrl = `${appUrl}/reset-password?token=${token}`;
-    const fromEmail = settings.resend_from_email ?? 'noreply@allerac.ai';
+    const fromEmail = settings.resend_from_email || 'noreply@allerac.ai';
 
     // Inline logo as base64 so it renders in Outlook and offline clients
     let logoSrc = '';
@@ -345,6 +394,9 @@ export async function resetPassword(
   token: string,
   newPasswordHash: string
 ): Promise<{ success: boolean; error?: string }> {
+  if (rejectsPasswordFormat('resetPassword', newPasswordHash)) {
+    return { success: false, error: PASSWORD_FORMAT_ERROR };
+  }
   try {
     const pool = (await import('@/app/clients/db')).default;
 

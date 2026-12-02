@@ -1,4 +1,15 @@
-FROM node:20-alpine AS base
+FROM node:22.23.4-alpine3.24 AS base
+RUN apk add --no-cache 'ca-certificates>=20261020-r0'
+
+# Static documentation site served by the app at /docs (src/app/docs).
+# Same mkdocs-material version as the `docs` compose service.
+FROM squidfunk/mkdocs-material:9.6.14 AS docs
+RUN apk add --no-cache 'ca-certificates>=20261020-r0' \
+    && python -m pip install --no-cache-dir --upgrade 'pip>=26.2.2' 'certifi>=2026.10.19'
+WORKDIR /docs
+COPY mkdocs.yml mkdocs.app.yml ./
+COPY docs ./docs
+RUN mkdocs build --strict -f mkdocs.app.yml -d /site
 
 # Install dependencies only when needed
 FROM base AS deps
@@ -60,6 +71,7 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 COPY --from=builder --chown=nextjs:nodejs /app/build-info.json ./build-info.json
 COPY --from=builder --chown=nextjs:nodejs /app/skills ./skills
+COPY --from=docs --chown=nextjs:nodejs /site ./docs-site
 
 # Set the correct permission for prerender cache
 RUN mkdir -p .next && chown nextjs:nodejs .next

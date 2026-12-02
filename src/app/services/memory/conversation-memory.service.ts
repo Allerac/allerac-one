@@ -11,6 +11,8 @@
  * - Efficient retrieval of recent/important memories
  */
 
+import { memorySourceSql, notFederatedSummarySql } from './federated-memory-filter';
+import { resolveMemoryScope } from './memory-scope';
 import pool from '@/app/clients/db';
 
 export interface ConversationSummary {
@@ -47,6 +49,8 @@ export interface ManualMemoryInput {
   keyTopics?: string[];
   importanceScore?: number;
   emotion?: -1 | 0 | 1 | null;
+  /** Visible to every bot of the Unit. Defaults to the writer's scope (multi-bot PR 3). */
+  shared?: boolean;
 }
 
 export class ConversationMemoryService {
@@ -87,6 +91,7 @@ export class ConversationMemoryService {
          FROM chat_messages cm
          INNER JOIN chat_conversations cc ON cc.id = cm.conversation_id
          WHERE cm.conversation_id = $1 AND cc.user_id = $2
+           AND ${memorySourceSql('cc')}
          ORDER BY cm.created_at ASC`,
         [conversationId, userId]
       );
@@ -177,11 +182,12 @@ ${conversationText}`;
         summaryData.emotion = options.emotion === null ? null : String(options.emotion);
       }
 
-      // Step 5: Save summary to database (upsert so re-saving a conversation updates it)
+      // Step 5: Save summary to database (upsert so re-saving a conversation updates it).
+      // `shared` is set on insert only: a later re-summary never changes it.
       const saveRes = await pool.query(
         `INSERT INTO conversation_summaries
-         (conversation_id, user_id, summary, key_topics, importance_score, message_count, emotion, domain_slug)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         (conversation_id, user_id, summary, key_topics, importance_score, message_count, emotion, domain_slug, shared)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (conversation_id) DO UPDATE SET
            summary = EXCLUDED.summary,
            key_topics = EXCLUDED.key_topics,
@@ -199,6 +205,7 @@ ${conversationText}`;
           messages.length,
           summaryData.emotion || null,
           this.domainSlug || null,
+          await this.writeShared(),
         ]
       );
 
@@ -228,12 +235,14 @@ ${conversationText}`;
         ? await pool.query(
             `SELECT * FROM conversation_summaries
              WHERE user_id = $1 AND importance_score >= $2 AND domain_slug = $4
+               AND ${notFederatedSummarySql('conversation_summaries')}
              ORDER BY created_at DESC LIMIT $3`,
             [userId, minImportance, limit, this.domainSlug]
           )
         : await pool.query(
             `SELECT * FROM conversation_summaries
              WHERE user_id = $1 AND importance_score >= $2
+               AND ${notFederatedSummarySql('conversation_summaries')}
              ORDER BY created_at DESC LIMIT $3`,
             [userId, minImportance, limit]
           );
@@ -258,6 +267,7 @@ ${conversationText}`;
            WHERE user_id = $1
              AND importance_score >= $2
              AND domain_slug = $3
+             AND ${notFederatedSummarySql('conversation_summaries')}
              AND (summary ILIKE $4 OR array_to_string(key_topics, ' ') ILIKE $4)
            ORDER BY importance_score DESC, created_at DESC
            LIMIT $5`,
@@ -267,6 +277,7 @@ ${conversationText}`;
           `SELECT * FROM conversation_summaries
            WHERE user_id = $1
              AND importance_score >= $2
+             AND ${notFederatedSummarySql('conversation_summaries')}
              AND (summary ILIKE $3 OR array_to_string(key_topics, ' ') ILIKE $3)
            ORDER BY importance_score DESC, created_at DESC
            LIMIT $4`,
@@ -278,8 +289,8 @@ ${conversationText}`;
   async createManualMemory(userId: string, input: ManualMemoryInput): Promise<ConversationSummary> {
     const res = await pool.query(
       `INSERT INTO conversation_summaries
-         (conversation_id, user_id, summary, key_topics, importance_score, message_count, emotion, domain_slug)
-       VALUES (NULL, $1, $2, $3, $4, 1, $5, $6)
+         (conversation_id, user_id, summary, key_topics, importance_score, message_count, emotion, domain_slug, shared)
+       VALUES (NULL, $1, $2, $3, $4, 1, $5, $6, $7)
        RETURNING *`,
       [
         userId,
@@ -288,9 +299,19 @@ ${conversationText}`;
         input.importanceScore ?? 7,
         input.emotion == null ? null : String(input.emotion),
         this.domainSlug,
+        input.shared ?? await this.writeShared(),
       ],
     );
     return res.rows[0] as ConversationSummary;
+  }
+
+  /**
+   * `shared` for rows this service writes: false for a bot that keeps its
+   * memories private, true for the default agent, legacy domains and
+   * Telegram (as before migration 159).
+   */
+  private async writeShared(): Promise<boolean> {
+    return (await resolveMemoryScope(this.domainSlug)).writeShared;
   }
 
   /**
@@ -349,7 +370,8 @@ ${memoryItems.join('\n\n')}
         `SELECT COUNT(*)
          FROM chat_messages cm
          INNER JOIN chat_conversations cc ON cc.id = cm.conversation_id
-         WHERE cm.conversation_id = $1 AND cc.user_id = $2`,
+         WHERE cm.conversation_id = $1 AND cc.user_id = $2
+           AND ${memorySourceSql('cc')}`,
         [conversationId, userId]
       );
 
@@ -373,6 +395,11 @@ ${memoryItems.join('\n\n')}
       await pool.query(
         'DELETE FROM conversation_summaries WHERE id = $1 AND user_id = $2',
         [summaryId, userId]
+      );
+      // Drop note -> memory links (e.g. derived_from after "Promote to page").
+      await pool.query(
+        `DELETE FROM knowledge_links WHERE user_id = $1 AND to_type = 'memory' AND to_id = $2`,
+        [userId, summaryId],
       );
     } catch (error: unknown) {
       throw new Error(`Failed to delete summary: ${error instanceof Error ? error.message : 'Unknown error'}`);

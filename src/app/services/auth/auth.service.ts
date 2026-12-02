@@ -1,9 +1,11 @@
 // Auth service for user authentication
+import { getDisabledDomainSlugs, isDomainEnabled } from '@/modules/registry';
 
 import bcrypt from 'bcrypt';
 import crypto from 'crypto';
 import pool from '@/app/clients/db';
 import { apiKeyService } from '@/app/services/api-keys/api-key.service';
+import { isOpenRegistrationEnabled, REGISTRATION_CLOSED_MESSAGE } from '@/app/lib/registration-policy';
 
 const BCRYPT_COST_FACTOR = 12;
 const SESSION_EXPIRY_DAYS = 7;
@@ -28,7 +30,7 @@ export interface Session {
 export class AuthService {
   private async isFirstRealUser(): Promise<boolean> {
     const result = await pool.query(
-      'SELECT COUNT(*) FROM users WHERE email <> $1',
+      'SELECT COUNT(*) FROM users WHERE email <> $1 AND is_service_account = false',
       [BOOTSTRAP_USER_EMAIL]
     );
     return parseInt(result.rows[0].count, 10) === 0;
@@ -80,6 +82,7 @@ export class AuthService {
     password: string,
     name?: string,
     skipDefaultDomain: boolean = false,
+    options: { invited?: boolean } = {},
   ): Promise<{ success: true; user: User; session: { token: string; expiresAt: Date } } | { success: false; error: string }> {
     try {
       // Check if user already exists
@@ -98,6 +101,12 @@ export class AuthService {
       // First real user becomes admin automatically. Ignore the seeded dev user
       // created by init.sql so first-run setup works on fresh Docker installs.
       const isFirstUser = await this.isFirstRealUser();
+
+      // Public sign-up is closed by default (ALLOW_REGISTRATION). The first
+      // user (setup) and holders of a validated invite can still register.
+      if (!isFirstUser && !options.invited && !isOpenRegistrationEnabled()) {
+        return { success: false, error: REGISTRATION_CLOSED_MESSAGE };
+      }
 
       // Create user
       const result = await pool.query(
@@ -253,7 +262,8 @@ export class AuthService {
         `SELECT u.id, u.email, u.name, u.is_admin, u.created_at
          FROM user_sessions s
          JOIN users u ON s.user_id = u.id
-         WHERE s.token = $1 AND s.expires_at > NOW() AND u.is_active = true`,
+         WHERE s.token = $1 AND s.expires_at > NOW() AND u.is_active = true
+           AND u.is_service_account = false`,
         [token]
       );
 
@@ -266,6 +276,34 @@ export class AuthService {
       console.error('Session validation error:', error);
       return null;
     }
+  }
+
+  /**
+   * Re-check the signed-in user's password (SHA-256 pre-hashed by the client,
+   * exactly as for login) without creating a new session. Used to confirm the
+   * user is present before sensitive operations.
+   */
+  async verifyUserPassword(userId: string, password: string): Promise<'valid' | 'invalid' | 'no_password'> {
+    const result = await pool.query(
+      'SELECT password_hash, password_hash_version FROM users WHERE id = $1 AND is_active = true',
+      [userId]
+    );
+    const row = result.rows[0];
+    if (!row) return 'invalid';
+    if (!row.password_hash || row.password_hash_version === 1) return 'no_password';
+    return (await this.verifyPassword(password, row.password_hash)) ? 'valid' : 'invalid';
+  }
+
+  /**
+   * When the session identified by `token` was created, or null if it is not
+   * a live session of `userId`.
+   */
+  async getSessionCreatedAt(token: string, userId: string): Promise<Date | null> {
+    const result = await pool.query(
+      'SELECT created_at FROM user_sessions WHERE token = $1 AND user_id = $2 AND expires_at > NOW()',
+      [token, userId]
+    );
+    return result.rows[0]?.created_at ? new Date(result.rows[0].created_at) : null;
   }
 
   /**
@@ -301,15 +339,26 @@ export class AuthService {
    */
   async getFirstDomainSlug(userId: string): Promise<string | null> {
     try {
-      const result = await pool.query(
-        `SELECT d.slug
-         FROM user_domain_access uda
-         JOIN domains d ON uda.domain_id = d.id
-         WHERE uda.user_id = $1 AND d.is_active = true
-         ORDER BY d.created_at ASC
-         LIMIT 1`,
-        [userId]
-      );
+      const disabled = getDisabledDomainSlugs();
+      const result = disabled.length === 0
+        ? await pool.query(
+          `SELECT d.slug
+           FROM user_domain_access uda
+           JOIN domains d ON uda.domain_id = d.id
+           WHERE uda.user_id = $1 AND d.is_active = true
+           ORDER BY d.created_at ASC
+           LIMIT 1`,
+          [userId]
+        )
+        : await pool.query(
+          `SELECT d.slug
+           FROM user_domain_access uda
+           JOIN domains d ON uda.domain_id = d.id
+           WHERE uda.user_id = $1 AND d.is_active = true AND NOT (d.slug = ANY($2::text[]))
+           ORDER BY d.created_at ASC
+           LIMIT 1`,
+          [userId, disabled]
+        );
       return result.rows[0]?.slug ?? null;
     } catch (error) {
       console.error('getFirstDomainSlug error:', error);
@@ -332,6 +381,7 @@ export class AuthService {
     email: string,
     name: string | null,
     skipDefaultDomain: boolean = false,
+    options: { invited?: boolean } = {},
   ): Promise<
     { success: true; user: User; session: { token: string; expiresAt: Date } } |
     { success: false; error: string }
@@ -363,6 +413,12 @@ export class AuthService {
         } else {
           // Brand-new user via Google
           const isFirstUser = await this.isFirstRealUser();
+
+          // Same policy as register(): no new accounts unless first user,
+          // validated invite, or ALLOW_REGISTRATION=true.
+          if (!isFirstUser && !options.invited && !isOpenRegistrationEnabled()) {
+            return { success: false, error: REGISTRATION_CLOSED_MESSAGE };
+          }
 
           const created = await pool.query(
             `INSERT INTO users (email, name, is_admin, google_id)
@@ -457,6 +513,7 @@ export class AuthService {
   }
 
   async canAccessDomain(userId: string, isAdmin: boolean, slug: string): Promise<boolean> {
+    if (!isDomainEnabled(slug)) return false;
     if (isAdmin) return true;
     try {
       const result = await pool.query(

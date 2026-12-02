@@ -3,6 +3,7 @@
 import { SearchWebTool } from '@/app/tools/search-web.tool';
 import { requireCurrentUser } from '@/app/lib/auth-session';
 import { normalizeWorkspaceReferences, resolveShellCwd } from '@/app/lib/workspace-paths';
+import { isShellAllowedFor, shellAccessDeniedMessage } from '@/app/lib/shell-access';
 
 export async function executeWebSearch(query: string, tavilyApiKey: string) {
     const tool = new SearchWebTool(tavilyApiKey);
@@ -11,6 +12,16 @@ export async function executeWebSearch(query: string, tavilyApiKey: string) {
 
 export async function executeShellCommand(command: string, cwd?: string, timeout?: number) {
     const user = await requireCurrentUser();
+    if (!isShellAllowedFor(user)) {
+        return {
+            stdout: '',
+            stderr: shellAccessDeniedMessage(),
+            exitCode: 1,
+            success: false,
+            command,
+            duration_ms: 0,
+        };
+    }
     const safeCwd = resolveShellCwd(user.id, cwd);
     if (!safeCwd) {
         return {

@@ -5,6 +5,7 @@ import { JOBS_TOOL_DEFINITIONS } from './jobs.tool.definitions';
 import { TICKETS_TOOL_DEFINITIONS } from './tickets.tool.definitions';
 import { GITHUB_TOOL_DEFINITIONS } from './github.tool.definitions';
 import { LOGS_TOOL_DEFINITIONS } from './logs.tool.definitions';
+import { filterEnabledTools } from '@/modules/registry';
 
 export { JOBS_TOOL_DEFINITIONS };
 export { TICKETS_TOOL_DEFINITIONS };
@@ -35,13 +36,14 @@ export const TOOL_REGISTRY: Array<{ name: string; label: string; description: st
   { name: 'instagram_publish_post',     label: 'Publish Post',        description: 'Publish a post to Instagram',                    group: 'Instagram' },
   { name: 'instagram_get_profile',      label: 'Get Profile',         description: 'Fetch Instagram account profile info',           group: 'Instagram' },
   { name: 'instagram_get_recent_posts', label: 'Recent Posts',        description: 'Get recent posts from Instagram account',        group: 'Instagram' },
-  { name: 'draw_canvas',               label: 'Draw Canvas',         description: 'Draw or update elements on the design canvas',   group: 'Design'    },
   { name: 'edit_file',                 label: 'Edit File',           description: 'Propose a file edit — user reviews and accepts', group: 'Dev'       },
   { name: 'save_note',                 label: 'Save Note',           description: 'Save a note to the personal vault',             group: 'Notes'     },
   { name: 'query_vault',              label: 'Query Vault',         description: 'Search notes with natural language',            group: 'Notes'     },
   { name: 'list_notes',               label: 'List Notes',          description: 'List recent notes from the vault',              group: 'Notes'     },
   { name: 'delete_note',              label: 'Delete Note',         description: 'Delete a note from the vault',                  group: 'Notes'     },
   { name: 'update_note',              label: 'Update Note',         description: 'Edit the content, title, or tags of a note',    group: 'Notes'     },
+  { name: 'get_note',                 label: 'Get Note',            description: 'Read a note with its path and sub-pages',        group: 'Notes'     },
+  { name: 'list_children',            label: 'List Sub-pages',      description: 'List the sub-pages of a note',                   group: 'Notes'     },
   { name: 'list_emails',              label: 'List Emails',         description: 'List messages from the inbox',                   group: 'Email'     },
   { name: 'read_email',               label: 'Read Email',          description: 'Read the full content of an email',              group: 'Email'     },
   { name: 'send_email',               label: 'Send Email',          description: 'Send or reply to an email',                      group: 'Email'     },
@@ -53,6 +55,7 @@ export const TOOL_REGISTRY: Array<{ name: string; label: string; description: st
   { name: 'schedule_task',            label: 'Schedule Task',       description: 'Schedule a recurring task for the current domain', group: 'Jobs'     },
   { name: 'learn_instruction',        label: 'Learn Instruction',   description: 'Learn a durable instruction for the current domain', group: 'Memory'  },
   { name: 'recall_memory',            label: 'Recall Memory',       description: 'Search relevant durable conversation memories',  group: 'Memory'    },
+  { name: 'search_knowledge',         label: 'Search Knowledge',    description: 'Search notes, documents and memories by meaning', group: 'Memory'    },
   { name: 'search_memory',            label: 'Search Memory',       description: 'Search memories across accessible domains',      group: 'Memory'    },
   { name: 'create_memory',            label: 'Create Memory',       description: 'Create a durable conversation memory',           group: 'Memory'    },
   { name: 'delete_memory',            label: 'Delete Memory',       description: 'Delete a durable conversation memory',           group: 'Memory'    },
@@ -94,7 +97,7 @@ const HEALTH_TOOLS = process.env.HEALTH_WORKER_SECRET ? [
     type: 'function',
     function: {
       name: 'get_health_metrics',
-      description: 'Get detailed health metrics (steps, heart rate, sleep, body battery) for a date range. Use this when the user wants to see specific data for a period or when building a training plan.',
+      description: 'Get detailed health metrics (steps, heart rate, sleep, body battery) for a date range. Use this when the user wants to see specific data for a period or when building a training plan. Sleep rows are dated on the wake-up day (the night from D-1 to D is under date D).',
       parameters: {
         type: 'object',
         properties: {
@@ -115,7 +118,7 @@ const HEALTH_TOOLS = process.env.HEALTH_WORKER_SECRET ? [
     type: 'function',
     function: {
       name: 'get_daily_snapshot',
-      description: 'Get all health metrics for a single specific day. Use this when the user asks about a particular day: "how was my sleep last night?", "how many steps did I take yesterday?", "what was my body battery today?"',
+      description: 'Get all health metrics for a single specific day. Use this when the user asks about a particular day: "how was my sleep last night?", "how many steps did I take yesterday?", "what was my body battery today?". Sleep is dated on the day the user woke up: for "last night" or "how did I sleep yesterday" (the most recent night), pass TODAY\'s date, not yesterday\'s. When the date has no data the result lists the nearest dates that do.',
       parameters: {
         type: 'object',
         properties: {
@@ -330,7 +333,8 @@ const MUSIC_TOOLS = process.env.SPOTIFY_CLIENT_ID ? [
   },
 ] : [];
 
-export const TOOLS = [
+// Tools owned by modules disabled in this Unit (ALLERAC_MODULES / ALLERAC_PROFILE) are never offered.
+export const TOOLS = filterEnabledTools([
   {
     type: 'function',
     function: {
@@ -484,53 +488,6 @@ export const TOOLS = [
   {
     type: 'function',
     function: {
-      name: 'draw_canvas',
-      description: 'Draw or update elements on the design canvas. Call this whenever the user asks you to draw, design, wireframe, or visualize anything. Canvas dimensions are provided in context — use them to position and center elements correctly. You can call this multiple times to build the drawing incrementally.',
-      parameters: {
-        type: 'object',
-        properties: {
-          elements: {
-            type: 'array',
-            description: 'Array of canvas elements to render.',
-            items: {
-              type: 'object',
-              properties: {
-                type:        { type: 'string', enum: ['rect', 'circle', 'diamond', 'arrow', 'line', 'text'] },
-                x:           { type: 'number' },
-                y:           { type: 'number' },
-                width:       { type: 'number' },
-                height:      { type: 'number' },
-                cx:          { type: 'number' },
-                cy:          { type: 'number' },
-                r:           { type: 'number' },
-                x1:          { type: 'number' },
-                y1:          { type: 'number' },
-                x2:          { type: 'number' },
-                y2:          { type: 'number' },
-                label:       { type: 'string' },
-                fill:        { type: 'string' },
-                stroke:      { type: 'string' },
-                strokeWidth: { type: 'number' },
-                fontSize:    { type: 'number' },
-                bold:        { type: 'boolean' },
-                color:       { type: 'string' },
-              },
-              required: ['type'],
-            },
-          },
-          mode: {
-            type: 'string',
-            enum: ['replace', 'append'],
-            description: '"replace" clears the canvas and redraws (default). "append" adds to the existing drawing.',
-          },
-        },
-        required: ['elements'],
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
       name: 'edit_file',
       description: 'Propose changes to an existing file in the workspace. The user will see a diff and can accept or reject before anything is saved. Use this instead of execute_shell when modifying files the user already has open.',
       parameters: {
@@ -563,4 +520,4 @@ export const TOOLS = [
   },
   ...GITHUB_TOOL_DEFINITIONS,
   ...LOGS_TOOL_DEFINITIONS,
-];
+]);

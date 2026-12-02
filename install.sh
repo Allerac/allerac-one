@@ -598,6 +598,15 @@ EXECUTOR_SECRET=${EXEC_SECRET}
 HEALTH_WORKER_SECRET=${HEALTH_WORKER_SECRET}
 
 # --------------------------------------------
+# Optional modules (docs/operations/modules-and-profiles.md)
+# all (default) | personal | openworld | alleracweb; install.sh, update.sh and
+# allerac start derive COMPOSE_PROFILES (e.g. health) from it.
+# --------------------------------------------
+# ALLERAC_PROFILE=all
+${ALLERAC_PROFILE:+ALLERAC_PROFILE=${ALLERAC_PROFILE}}
+${ALLERAC_MODULES:+ALLERAC_MODULES=${ALLERAC_MODULES}}
+
+# --------------------------------------------
 # Ollama models for this hardware tier
 # lite/home/pro: qwen2.5:3b | custom = user-defined
 # --------------------------------------------
@@ -619,9 +628,25 @@ POSTGRES_DB=allerac
 APP_PORT=8080
 OLLAMA_PORT=11434
 
-# Working directory exposed to the AI agent (your home directory by default)
-# Change this to restrict the agent's file system access, e.g. /home/user/workspace
-HOST_WORKSPACE=/home
+# --------------------------------------------
+# Access control
+# --------------------------------------------
+# Public sign-up. false = only the first (admin) account and users invited by
+# an admin can create accounts. Set to true only if you really want open sign-up.
+ALLOW_REGISTRATION=false
+
+# Shell / workspace (executor) access is admin-only. To allow specific
+# non-admin users, list their user IDs (UUIDs), comma-separated.
+SHELL_ALLOWED_USER_IDS=
+
+# The AI shell works in a dedicated Docker volume (${ALLERAC_UNIT:-allerac}_executor_workspace),
+# not in your home directory. Optional: a host folder instead, owned by uid 10001
+# (never /home or this install folder), e.g. /srv/allerac-workspace
+# EXECUTOR_WORKSPACE=
+
+# Optional: fine-grained GitHub token for git/curl inside the AI shell
+# (Contents + Pull requests on specific repos only). Seen by commands as GH_TOKEN.
+# EXECUTOR_GITHUB_TOKEN=
 
 # --------------------------------------------
 # GPU acceleration (auto-detected by install.sh)
@@ -724,13 +749,43 @@ start_services() {
     export BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
     export OLLAMA_RUNTIME
 
+    # Module services (e.g. health-worker): derive their Compose profiles from
+    # ALLERAC_PROFILE / ALLERAC_MODULES (shell or .env) unless COMPOSE_PROFILES
+    # is set in the shell. See docs/operations/modules-and-profiles.md.
+    if [ -z "${COMPOSE_PROFILES+x}" ] && [ -f scripts/lib/compose-profiles.sh ]; then
+        # shellcheck source=scripts/lib/compose-profiles.sh
+        . scripts/lib/compose-profiles.sh
+        _env_value() { { grep -E "^$1=" .env 2>/dev/null || true; } | tail -n 1 | cut -d= -f2- | sed -e 's/^["'\'']//' -e 's/["'\'']$//'; }
+        COMPOSE_PROFILES="$(allerac_effective_compose_profiles 0 "" \
+            "$(_env_value COMPOSE_PROFILES)" \
+            "${ALLERAC_PROFILE-$(_env_value ALLERAC_PROFILE)}" \
+            "${ALLERAC_MODULES-$(_env_value ALLERAC_MODULES)}")"
+        export COMPOSE_PROFILES
+        log_info "Compose profiles: ${COMPOSE_PROFILES:-none}"
+    fi
+
+    # The Unit terminal is for private Units only (scripts/lib/unit-terminal-guard.sh).
+    if [ -f scripts/lib/unit-terminal-guard.sh ]; then
+        # shellcheck source=scripts/lib/unit-terminal-guard.sh
+        . scripts/lib/unit-terminal-guard.sh
+        _guard_env_value() { { grep -E "^$1=" .env 2>/dev/null || true; } | tail -n 1 | cut -d= -f2- | sed -e 's/^["'\'']//' -e 's/["'\'']$//'; }
+        local terminal_guard_error
+        if ! terminal_guard_error="$(allerac_terminal_profile_check \
+            "${COMPOSE_PROFILES-$(_guard_env_value COMPOSE_PROFILES)}" \
+            "${UNIT_PUBLIC:-$(_guard_env_value UNIT_PUBLIC)}" \
+            "${COMPOSE_FILE:-$(_guard_env_value COMPOSE_FILE)}")"; then
+            log_error "$terminal_guard_error"
+            exit 1
+        fi
+    fi
+
     log_info "Pulling base images..."
     # WSL2 can crash docker compose (SIGBUS) during large concurrent pulls due
     # to mmap issues.  Retry up to 3 times — Docker caches completed layers so
     # subsequent attempts are fast.  Drop --quiet so output is not buffered.
     local pull_ok=false
     for attempt in 1 2 3; do
-        if $USE_SUDO docker compose pull; then
+        if $USE_SUDO docker compose pull --ignore-buildable; then
             pull_ok=true
             break
         fi
@@ -743,7 +798,8 @@ start_services() {
     fi
 
     log_info "Building application..."
-    $USE_SUDO docker compose build app health-worker
+    # Includes the corrected CA wrappers; Compose profiles select the services.
+    $USE_SUDO docker compose build --pull
 
     log_info "Starting containers..."
     $USE_SUDO docker compose up -d
@@ -753,7 +809,7 @@ start_services() {
     # If Ollama container exited due to port conflict, try restarting once
     sleep 3
     local ollama_status
-    ollama_status=$($USE_SUDO docker inspect allerac-ollama --format='{{.State.Status}}' 2>/dev/null || echo "missing")
+    ollama_status=$($USE_SUDO docker inspect ${ALLERAC_UNIT:-allerac}-ollama --format='{{.State.Status}}' 2>/dev/null || echo "missing")
     if [ "$ollama_status" = "exited" ]; then
         log_warn "Ollama container exited — attempting restart (possible port conflict resolved)..."
         $USE_SUDO docker compose up -d ollama
@@ -765,6 +821,11 @@ start_services() {
 # Follow model download in real time
 # ============================================
 follow_model_download() {
+    # Units without a local Ollama (docker-compose.no-ollama.yml) download nothing.
+    if ! $USE_SUDO docker compose config --services 2>/dev/null | grep -qx "ollama-setup"; then
+        log_info "Ollama is disabled for this Unit; skipping model download."
+        return
+    fi
     log_step "Downloading AI models..."
     echo -e "  ${YELLOW}${OLLAMA_MODELS}${NC}"
     echo -e "  This may take several minutes depending on your connection."
@@ -772,10 +833,10 @@ follow_model_download() {
 
     # Wait for the setup container to appear (up to 60s, Ollama healthcheck takes ~30s)
     local waited=0
-    while ! docker ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^allerac-ollama-setup$"; do
+    while ! docker ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^${ALLERAC_UNIT:-allerac}-ollama-setup$"; do
         if [ $waited -ge 60 ]; then
             log_warn "ollama-setup container not found. Models may still be downloading."
-            log_info "Check progress: docker logs -f allerac-ollama-setup"
+            log_info "Check progress: docker logs -f ${ALLERAC_UNIT:-allerac}-ollama-setup"
             return
         fi
         sleep 1
@@ -783,15 +844,15 @@ follow_model_download() {
     done
 
     # Follow logs — exits automatically when the container stops
-    docker logs -f allerac-ollama-setup 2>/dev/null || true
+    docker logs -f ${ALLERAC_UNIT:-allerac}-ollama-setup 2>/dev/null || true
     echo ""
 
     local exit_code
-    exit_code=$(docker inspect allerac-ollama-setup --format='{{.State.ExitCode}}' 2>/dev/null || echo "0")
+    exit_code=$(docker inspect ${ALLERAC_UNIT:-allerac}-ollama-setup --format='{{.State.ExitCode}}' 2>/dev/null || echo "0")
     if [ "$exit_code" = "0" ]; then
         log_success "Models ready"
     else
-        log_warn "Model download may have failed (exit $exit_code). Check: docker logs allerac-ollama-setup"
+        log_warn "Model download may have failed (exit $exit_code). Check: docker logs ${ALLERAC_UNIT:-allerac}-ollama-setup"
     fi
 }
 

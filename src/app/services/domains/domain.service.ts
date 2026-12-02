@@ -1,4 +1,5 @@
 import pool from '@/app/clients/db';
+import { isDomainEnabled } from '@/modules/registry';
 
 export interface DomainDefaultSkill {
   id: string;
@@ -38,7 +39,7 @@ export interface DomainOwner {
 export class DomainService {
   /**
    * The single non-admin service account granted access to this domain — used by
-   * public-facing "external agent" domains (sales, openworld) where exactly one
+   * public-facing "external agent" domains (alleracweb, openworld) where exactly one
    * dedicated bot account exists per domain (see docs/domains/expose-agent-to-website.md).
    * Settings keyed by user_id (model config, rate-limit usage) are only meaningful
    * against this account, not whichever admin happens to be viewing the page — see
@@ -93,7 +94,7 @@ export class DomainService {
       input.isAdmin ? [] : [input.userId],
     );
 
-    return result.rows.map(rowToDomain);
+    return result.rows.map(rowToDomain).filter((d) => isDomainEnabled(d.slug));
   }
 }
 

@@ -7,8 +7,10 @@ import { buildLogsTool } from '../../tools/logs.tool';
 import { LOGS_TOOL_NAMES } from '../../tools/logs.tool.definitions';
 import { TOOLS } from '../../tools/tools';
 import { WorkerSpec } from './orchestrator.service';
-import { ALLERAC_SOUL } from '@/app/config/allerac-soul';
+import { ALLERAC_SOUL, buildSoul } from '@/app/config/allerac-soul';
+import { loadSoulIdentity } from '@/federation/unit-profile.repository';
 import { getUserWorkspaceRoot, normalizeWorkspaceReferences, resolveShellCwd } from '@/app/lib/workspace-paths';
+import { isShellAllowedFor, shellAccessDeniedMessage, withoutShellTools } from '@/app/lib/shell-policy';
 
 export interface WorkerExecutionConfig {
   userId: string;
@@ -22,6 +24,17 @@ export interface WorkerExecutionConfig {
   modelBaseUrl: string;
   systemMessage: string;
   isAdmin: boolean;
+  /** Domain of the agent run; picks the soul (e.g. code shell addendum). */
+  domainSlug?: string | null;
+}
+
+/** Soul with this Unit's identity; the plain soul if the profile cannot be loaded. */
+async function workerSoul(domainSlug: string | null): Promise<string> {
+  try {
+    return buildSoul(domainSlug, await loadSoulIdentity(domainSlug));
+  } catch {
+    return ALLERAC_SOUL;
+  }
 }
 
 export interface WorkerResult {
@@ -49,7 +62,7 @@ export class WorkerService {
       const llmService = new LLMService(modelProvider, modelBaseUrl, { githubToken, geminiToken, anthropicToken, openaiToken });
 
       // Build worker-specific system message
-      let enrichedSystemMessage = ALLERAC_SOUL;
+      let enrichedSystemMessage = await workerSoul(config.domainSlug ?? null);
       if (systemMessage && systemMessage !== 'You are a helpful AI assistant.') {
         enrichedSystemMessage += `\n\n## About the user\n${systemMessage}`;
       }
@@ -66,6 +79,18 @@ export class WorkerService {
       let availableTools = spec.tools.length > 0 ? TOOLS.filter((t) => spec.tools.includes(t.function.name)) : TOOLS;
       if (!config.isAdmin) {
         availableTools = availableTools.filter((t) => !LOGS_TOOL_NAMES.includes(t.function.name));
+      }
+      // Shell is admin-only by default (SHELL_ALLOWED_USER_IDS can extend it).
+      const shellAllowed = isShellAllowedFor({ id: userId, is_admin: config.isAdmin });
+      if (!shellAllowed) {
+        availableTools = withoutShellTools(availableTools);
+      }
+      // GitHub tools act on the repository with the system-wide repo token
+      // (github_repo_token). They back the tickets -> PR flow, which is
+      // admin-only: non-admin (or unknown-role) runs neither see nor run them.
+      const githubAllowed = config.isAdmin === true;
+      if (!githubAllowed) {
+        availableTools = availableTools.filter((t) => !GITHUB_TOOL_NAMES.includes(t.function.name));
       }
 
       // Initial message: just the worker task
@@ -143,16 +168,20 @@ export class WorkerService {
               const searchTool = new SearchWebTool(tavilyApiKey);
               toolResult = await searchTool.execute(toolArgs.query);
             } else if (toolName === 'execute_shell') {
-              const shellTool = new ShellTool();
               const safeCwd = resolveShellCwd(userId, toolArgs.cwd);
-              if (!safeCwd) {
+              if (!shellAllowed) {
+                toolResult = { error: shellAccessDeniedMessage() };
+              } else if (!safeCwd) {
                 toolResult = { error: 'Invalid cwd. Shell commands must run inside your workspace.' };
               } else {
                 const scopedCommand = normalizeWorkspaceReferences(userId, String(toolArgs.command || ''));
+                const shellTool = new ShellTool();
                 toolResult = await shellTool.execute(scopedCommand, safeCwd, toolArgs.timeout);
               }
             } else if (GITHUB_TOOL_NAMES.includes(toolName)) {
-              if (!githubToken) {
+              if (!githubAllowed) {
+                toolResult = { error: 'GitHub tools are restricted to administrators on this instance.' };
+              } else if (!githubToken) {
                 toolResult = { error: 'GitHub token not configured.' };
               } else {
                 const githubHandlers = buildGithubTools(githubToken);

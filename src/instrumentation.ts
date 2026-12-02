@@ -25,6 +25,26 @@ export async function register() {
     if (!workersDisabled) {
       // Poll job_executions and emit to log buffer so scheduler activity appears in /logs
       startSchedulerLogger();
+
+      // Re-embed notes whose semantic index is missing or stale, slowly and in the background.
+      const { startNoteReindexSweep } = await import('./app/services/notes/note-reindex-sweep');
+      startNoteReindexSweep();
+
+      // Parse [[Page]] links of notes written before link tracking existed.
+      const { startNoteLinksBackfill } = await import('./app/services/notes/note-links-backfill');
+      startNoteLinksBackfill();
+
+      // Embed new or changed memories for semantic recall, slowly and in the background.
+      const { startMemoryIndexSweep } = await import('./app/services/knowledge/memory-index-sweep');
+      startMemoryIndexSweep();
+
+      // Pick up late replies from paired Units (unified inbox, federation P4c).
+      const { startInboxPollSweep } = await import('./federation/inbox-poller');
+      void startInboxPollSweep();
+
+      // Control Tower heartbeat: liveness and status of paired Units (federation P4d).
+      const { startControlTowerHeartbeat } = await import('./federation/control-tower.heartbeat');
+      void startControlTowerHeartbeat();
     }
   }
 }
