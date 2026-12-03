@@ -436,6 +436,11 @@ export default function HealthDashboard({ isOpen, onClose, isDarkMode, userId, i
                 </>
               )}
 
+              {/* Multi-day charts — 3, 7, or 30 days */}
+              {metrics.length > 0 && !isSingleDay && (
+                <HealthMultiDayCharts metrics={metrics} isDarkMode={isDarkMode} />
+              )}
+
               {/* Daily breakdown table — multi-day only */}
               {metrics.length > 0 && !isSingleDay && (
                 <div className={`rounded-xl border ${border} overflow-hidden`}>
