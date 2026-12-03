@@ -61,3 +61,4 @@ See `docs/` for detailed guides:
 - `docs/local-setup.md` - Installation and setup guide
 - `docs/local-installation-plan.md` - Roadmap (Phase 1-3)
 - `docs/database-backup-restore.md` - Backup and restore procedures
+- `docs/operations/move-to-another-machine.md` - Moving a running install to a new host

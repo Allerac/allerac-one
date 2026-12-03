@@ -104,6 +104,28 @@ ever included, only which `.env` keys were set. See
 [Database Backup and Restore](../database-backup-restore.md) for the full
 step-by-step recovery workflow.
 
+### Moving to another machine
+
+```bash
+allerac migrate-check snapshot          # On the old host, before stopping it
+allerac migrate-check compare <file>    # On the new host, after the restore
+allerac migrate-check live              # The live checks alone, any time
+```
+
+`snapshot` records the row count of every table, the applied migrations, how
+many encrypted values each column holds (and how many decrypt), the names of
+the `.env` keys that are set and the Ollama models. It never records a value.
+
+`compare` checks the new host against that file, plus these live checks:
+
+- the app is healthy;
+- every secret decrypts with this host's keys;
+- the embedding model answers;
+- which ports are published on every interface.
+
+It exits 1 when data is missing or a secret no longer decrypts. See
+[Moving an install to another machine](../operations/move-to-another-machine.md).
+
 ### Models (Ollama)
 
 ```bash

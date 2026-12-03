@@ -7,6 +7,8 @@ Two related but distinct capabilities:
 
 Disaster recovery is what makes it safe to run Allerac One on a single home machine: if that machine is lost, a package created ahead of time can rebuild the install elsewhere.
 
+To move a running install to a new host on purpose (the old one still works), follow [Moving an install to another machine](operations/move-to-another-machine.md).
+
 ## What's in a recovery package
 
 Running `allerac disaster-backup` produces one file, `allerac-recovery-<timestamp>.tar.gz`, in `backups/`:
