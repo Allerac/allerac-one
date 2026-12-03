@@ -15,7 +15,7 @@
 //   ... | docker exec -i -e ALLERAC_MIGRATE_CHECK_RUN=1 <unit>-app node -e "$(cat migrate-check-decrypt.cjs)"
 'use strict';
 
-const crypto = require('crypto');
+const crypto = require('crypto'); // eslint-disable-line @typescript-eslint/no-require-imports
 
 // Same derivation as getEncryptionKey() in encryption.service.ts.
 function gcmKey(raw) {

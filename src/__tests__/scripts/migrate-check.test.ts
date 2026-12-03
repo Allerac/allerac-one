@@ -120,7 +120,7 @@ test('run as allerac.sh runs it, it prints counts and never a value', () => {
   // allerac.sh: docker exec -i -e ALLERAC_MIGRATE_CHECK_RUN=1 <unit>-app node -e "$(cat …)"
   const result = spawnSync(process.execPath, ['-e', fs.readFileSync(CHECKER, 'utf8')], {
     input: `system_settings.value|gcm|${value}\n`,
-    env: { PATH: process.env.PATH, ALLERAC_MIGRATE_CHECK_RUN: '1', ENCRYPTION_KEY: 'ab'.repeat(32), TELEGRAM_TOKEN_ENCRYPTION_KEY: TELEGRAM_KEY },
+    env: { NODE_ENV: 'test', PATH: process.env.PATH, ALLERAC_MIGRATE_CHECK_RUN: '1', ENCRYPTION_KEY: 'ab'.repeat(32), TELEGRAM_TOKEN_ENCRYPTION_KEY: TELEGRAM_KEY },
     encoding: 'utf8',
   });
   expect(result.status).toBe(0);
