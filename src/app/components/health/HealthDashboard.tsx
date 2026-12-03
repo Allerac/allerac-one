@@ -12,6 +12,7 @@ import RecentActivity, { ActivityChatContext } from './RecentActivity';
 import DailyHealthMetrics from './DailyHealthMetrics';
 import HealthTodayCharts from './HealthTodayCharts';
 import ActivitiesList from './ActivitiesList';
+import HealthMultiDayCharts from './HealthMultiDayCharts';
 
 interface HealthDashboardProps {
   isOpen: boolean;
