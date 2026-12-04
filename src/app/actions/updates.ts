@@ -4,8 +4,10 @@ import fs from 'fs/promises';
 import path from 'path';
 import { requireCurrentAdmin } from '@/app/lib/auth-session';
 import { readBuildInfo } from '@/app/lib/build-info';
+import { ALLERAC_GITHUB_REPO } from '@/app/lib/allerac-repo';
+import { listRecentUpdates, type SystemUpdate } from '@/app/services/system/update-history';
 
-const GITHUB_REPO = 'Allerac/allerac-one';
+const GITHUB_REPO = ALLERAC_GITHUB_REPO;
 const GITHUB_API = 'https://api.github.com';
 
 export interface CommitInfo {
@@ -131,6 +133,15 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
       error: error.message,
     };
   }
+}
+
+/**
+ * The latest updates of this install (recorded by update.sh), newest first.
+ * Admins only.
+ */
+export async function getUpdateHistory(): Promise<SystemUpdate[]> {
+  await requireCurrentAdmin();
+  return listRecentUpdates(10);
 }
 
 /**

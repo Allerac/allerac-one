@@ -367,6 +367,22 @@ actually runs (a lean Unit has no executor), and skips the `allerac.home`
 hostname setup for non-primary Units. Note that `update.sh` also runs
 `git pull`, so the second run usually finds nothing new to pull.
 
+### Update history
+
+Each run of `update.sh`, successful or not, is recorded in the Unit's database
+(`system_updates`, migration 162). Admins see the latest ten in
+**System → Recent updates**: when it ran, from which commit to which, the PRs
+it brought (first-parent commits, linked to GitHub) and, for a failed run, the
+phase that failed and the pre-update backup.
+
+- A scheduler can set `ALLERAC_UPDATE_TRIGGER` (e.g. `nightly`) so the list
+  says how the update started. Without it a run reads `manual`, or `webhook`
+  for a self-triggered deploy.
+- Recording is best effort: it never changes the outcome of an update.
+- Only runs after migration 162 appear. A run that fails before its
+  migrations have created the table is not recorded.
+- Restoring a database backup also restores the history of that time.
+
 ## Resource limits
 
 Optional, per Unit, in its env file:

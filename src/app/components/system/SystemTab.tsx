@@ -5,6 +5,7 @@ import { useTranslations } from 'next-intl';
 import * as systemActions from '@/app/actions/system';
 import * as updateActions from '@/app/actions/updates';
 import * as backupActions from '@/app/actions/backup';
+import UpdateHistory from './UpdateHistory';
 
 interface SystemData {
   system: {
@@ -133,6 +134,7 @@ export default function SystemTab({ isDarkMode, userId }: SystemTabProps) {
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   const [updateMessage, setUpdateMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [historyRefresh, setHistoryRefresh] = useState(0);
   const [backups, setBackups] = useState<BackupInfo[]>([]);
   const [isCreatingBackup, setIsCreatingBackup] = useState(false);
   const [isImportingBackup, setIsImportingBackup] = useState(false);
@@ -428,7 +430,7 @@ export default function SystemTab({ isDarkMode, userId }: SystemTabProps) {
             </div>
             <div className="flex gap-2">
               <button
-                onClick={checkUpdates}
+                onClick={() => { setHistoryRefresh((n) => n + 1); checkUpdates(); }}
                 disabled={isCheckingUpdates}
                 className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg text-xs transition-colors flex items-center justify-center gap-1 ${
                   isDarkMode
@@ -477,6 +479,7 @@ export default function SystemTab({ isDarkMode, userId }: SystemTabProps) {
             </div>
           )}
         </div>
+        <UpdateHistory isDarkMode={isDarkMode} refreshKey={historyRefresh} />
       </div>
 
       {/* Database */}
