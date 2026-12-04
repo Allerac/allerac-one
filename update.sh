@@ -28,11 +28,44 @@ PREVIOUS_BRANCH=""
 PRE_UPDATE_BACKUP=""
 MIGRATIONS_STARTED=false
 BACKUP_PATH_FILE=""
+# Update history (scripts/lib/update-history.sh): set once the update starts.
+UPDATE_STARTED_AT=""
+UPDATE_FAILED_STAGE=""
+UPDATE_RECORDED=false
 
 cleanup_update_state() {
     [ -z "$BACKUP_PATH_FILE" ] || rm -f "$BACKUP_PATH_FILE"
 }
-trap cleanup_update_state EXIT
+
+# Records this update in the system_updates table. Best effort: without a
+# running database or the table (an update that fails before migration 162
+# ran) it records nothing and returns 1.
+record_update() {
+    local status="$1" stage="${2:-}" to_commit
+    to_commit="$(git rev-parse HEAD 2>/dev/null || true)"
+    allerac_update_history_sql | docker compose $COMPOSE_ARGS $COMPOSE_FLAGS exec -T \
+        -e UH_STARTED="$UPDATE_STARTED_AT" -e UH_FROM="$PREVIOUS_COMMIT" -e UH_TO="$to_commit" \
+        -e UH_STATUS="$status" -e UH_STAGE="$stage" -e UH_RELEASE="${RELEASE_VERSION:-}" \
+        -e UH_BACKUP="${PRE_UPDATE_BACKUP##*/}" -e UH_TRIGGER="$(allerac_update_trigger)" \
+        -e UH_CHANGES="$(allerac_update_changes "$PREVIOUS_COMMIT" "$to_commit")" \
+        db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+            -v started="$UH_STARTED" -v from_commit="$UH_FROM" -v to_commit="$UH_TO" -v status="$UH_STATUS" \
+            -v stage="$UH_STAGE" -v release="$UH_RELEASE" -v backup="$UH_BACKUP" -v trigger="$UH_TRIGGER" \
+            -v changes="$UH_CHANGES"' >/dev/null 2>&1 \
+        || return 1
+    UPDATE_RECORDED=true
+}
+
+# On any exit after the update started: a failure not yet recorded is
+# recorded with the phase fail_update named (or "unexpected").
+finish_update() {
+    local rc="$1"
+    if [ "$rc" -ne 0 ] && [ -n "$UPDATE_STARTED_AT" ] && [ "$UPDATE_RECORDED" != true ]; then
+        record_update failed "${UPDATE_FAILED_STAGE:-unexpected}" || true
+    fi
+    cleanup_update_state
+}
+trap 'finish_update $?' EXIT
 
 print_rollback_instructions() {
     local phase="$1"
@@ -69,6 +102,7 @@ print_rollback_instructions() {
 fail_update() {
     local phase="$1"
     local message="$2"
+    UPDATE_FAILED_STAGE="$phase"
     echo -e "${RED}${message}${NC}"
     print_rollback_instructions "$phase"
     exit 1
@@ -157,6 +191,8 @@ if [ "$SHELL_COMPOSE_PROFILES_SET" != "1" ]; then
         "${ALLERAC_MODULES-$(unit_env_value ALLERAC_MODULES)}")"
     export COMPOSE_PROFILES
 fi
+# shellcheck source=scripts/lib/update-history.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/lib/update-history.sh"
 
 compose_profiles_without() {
     local remove_profile="$1"
@@ -248,6 +284,8 @@ fi
 
 PREVIOUS_COMMIT="$(git rev-parse HEAD)"
 PREVIOUS_BRANCH="$(git symbolic-ref --quiet --short HEAD || true)"
+# From here on, any exit is recorded in the update history (finish_update).
+UPDATE_STARTED_AT="$(date +%s)"
 
 # Step 0: Local hostname + HTTPS certs (idempotent)
 setup_local_hostname() {
@@ -479,6 +517,8 @@ until [ "$(docker inspect ${UNIT}-app --format '{{if .State.Health}}{{.State.Hea
     WAIT=$((WAIT + 2))
 done
 verify_deployment
+record_update succeeded \
+    || echo -e "${YELLOW}⚠ This update could not be recorded in the update history.${NC}"
 
 echo ""
 echo -e "${GREEN}╔════════════════════════════════════╗${NC}"
