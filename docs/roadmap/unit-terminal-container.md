@@ -207,6 +207,33 @@ The connection file moves from `.tools/allerac-api-{provider}.json` in the repo 
 Non-admin users with terminal access can use the MCP tools but cannot see or change
 their configuration.
 
+### Acting as an admin (added 2026-12-04)
+
+The service account has its own data, so personal data (health, notes,
+memories) read through the tools was always empty. In a Unit used by a single
+person this made those scope groups useless.
+
+The card now has a choice per provider, **"A API age como"**:
+- **Conta de serviço da unit**, the default. Behaviour as above.
+- **Minha conta.** The key is owned by the admin who connects
+  (`POST … { identity: "self" }`). Everyone with terminal access then acts as
+  that admin within the chosen scopes.
+
+The card warns about this and shows how many other people have terminal
+access (`otherTerminalUsers`).
+
+Rules:
+- The admin's `user_domain_access` is never changed. Only the service
+  account's domains follow its keys.
+- Managed keys are found by name, `Terminal API · <provider>`, whoever owns
+  them (`managedTerminalKeys`). Rotating or disconnecting revokes the previous
+  key as its own owner, including a key left by a former admin.
+- `GET` returns `actingAs` (service, or the owner's name and e-mail) and never
+  the token.
+
+Separate sessions per user, each acting as its own user, are the next step:
+[Per-user Unit terminal](unit-terminal-per-user.md).
+
 ## Session history (audit)
 
 Same migration `157_unit_terminal.sql`:

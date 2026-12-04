@@ -1,25 +1,33 @@
 import { z } from 'zod';
 import { requireCurrentUser, authenticationErrorResponse, ForbiddenError } from '@/app/lib/auth-session';
-import { isTerminalConfigured, terminalConfiguration } from '@/app/lib/unit-terminal';
+import { countOtherTerminalUsers, isTerminalConfigured, terminalConfiguration } from '@/app/lib/unit-terminal';
 import { requireTerminalUnlock, terminalReauthResponse } from '@/app/lib/terminal-unlock';
 import { isTerminalProvider } from '@/app/terminal/providers';
 import { apiKeyService } from '@/app/services/api-keys/api-key.service';
 import { terminalApiKeyName, terminalApiPolicy } from '@/app/services/terminal/terminal-api-policy';
-import { ensureTerminalServiceAccount, findTerminalServiceAccount, syncTerminalServiceAccountDomains } from '@/app/services/terminal/terminal-service-account';
+import { ensureTerminalServiceAccount, findTerminalServiceAccount, managedTerminalKeys, syncTerminalServiceAccountDomains, type ManagedTerminalKey } from '@/app/services/terminal/terminal-service-account';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 const metadata = z.object({ connected: z.boolean(), keyId: z.string().uuid().nullable(), scopes: z.array(z.string()), expiresAt: z.string().nullable() });
-const connectSchema = z.object({ scopes: z.array(z.string()).max(40).optional() }).strict();
+const connectSchema = z.object({ scopes: z.array(z.string()).max(40).optional(), identity: z.enum(['service', 'self']).optional() }).strict();
 const failure = (code: string, error: string, status: number) => Response.json({ error, code }, { status, headers: { 'Cache-Control': 'no-store' } });
-const disconnected = { connected: false, keyId: null, scopes: [], expiresAt: null };
+const disconnected = { connected: false, keyId: null, scopes: [], expiresAt: null, actingAs: null };
 // The CLI can read its own token, so treat it as exposed to the model: keep it short-lived.
 const KEY_TTL_DAYS = 7;
 
+/** Who the installed key acts as, for the admin card. Never the token. */
+function actingAs(key: ManagedTerminalKey, userId: string) {
+  if (key.serviceAccount) return { kind: 'service' as const };
+  return { kind: 'user' as const, you: key.userId === userId, name: key.ownerName, email: key.ownerEmail };
+}
+
 /**
  * The allerac_unit MCP tools of a shared terminal act as the Unit's terminal
- * service account. Only admins choose its scopes; the token goes to the
- * terminal service and never to the browser.
+ * service account by default. An admin may instead connect them as
+ * themselves (identity "self"): then everyone with terminal access acts as
+ * that admin within the chosen scopes. Only admins choose; the token goes to
+ * the terminal service and never to the browser.
  */
 async function handle(request: Request) {
   try {
@@ -41,16 +49,19 @@ async function handle(request: Request) {
       return metadata.parse(await response.json());
     };
     const name = terminalApiKeyName(provider);
-    const managedKeys = async (serviceUserId: string | null) => serviceUserId ? (await apiKeyService.list(serviceUserId)).filter(key => key.name === name && !key.revokedAt) : [];
     const noStore = { 'Cache-Control': 'no-store' };
+    // Each key is revoked as its own owner: the service account or an admin.
+    const revoke = (keys: ManagedTerminalKey[]) => Promise.all(keys.map(key => apiKeyService.revoke({ userId: key.userId, keyId: key.id })));
+    // Only the service account's domain access follows its keys; an admin's own access is never changed.
+    const syncServiceAccount = async () => {
+      const serviceUserId = await findTerminalServiceAccount();
+      if (serviceUserId) await syncTerminalServiceAccountDomains(serviceUserId);
+    };
 
     if (request.method === 'DELETE') {
-      const serviceUserId = await findTerminalServiceAccount();
       // Revoke first: access stops even if the terminal service is unavailable.
-      if (serviceUserId) {
-        await Promise.all((await managedKeys(serviceUserId)).map(key => apiKeyService.revoke({ userId: serviceUserId, keyId: key.id })));
-        await syncTerminalServiceAccountDomains(serviceUserId);
-      }
+      await revoke(await managedTerminalKeys(provider));
+      await syncServiceAccount();
       let bridgeCleared = true;
       try { await bridge('DELETE'); } catch { bridgeCleared = false; }
       return Response.json({ connection: disconnected, bridgeCleared }, { headers: noStore });
@@ -58,11 +69,16 @@ async function handle(request: Request) {
 
     const policy = await terminalApiPolicy(user);
     if (request.method === 'GET') {
-      const keys = await managedKeys(await findTerminalServiceAccount());
+      const keys = await managedTerminalKeys(provider);
       const connection = await bridge('GET');
       const key = keys.find(key => key.id === connection.keyId);
       const live = Boolean(key && (!key.expiresAt || key.expiresAt.getTime() > Date.now()));
-      return Response.json({ connection: { ...connection, connected: connection.connected && live }, options: policy.options, baseScopes: policy.baseScopes }, { headers: noStore });
+      return Response.json({
+        connection: { ...connection, connected: connection.connected && live, actingAs: live && key ? actingAs(key, user.id) : null },
+        options: policy.options,
+        baseScopes: policy.baseScopes,
+        otherTerminalUsers: await countOtherTerminalUsers(user.id),
+      }, { headers: noStore });
     }
 
     const reader = request.body?.getReader();
@@ -80,19 +96,22 @@ async function handle(request: Request) {
     const scopes = [...new Set([...policy.baseScopes, ...(body.data.scopes || [])])];
     if (scopes.some(scope => !policy.allowedScopes.includes(scope))) return failure('scope_not_allowed', 'Access not allowed on this unit', 403);
 
-    const serviceUserId = await ensureTerminalServiceAccount();
-    const previous = await managedKeys(serviceUserId);
-    const created = await apiKeyService.create({ userId: serviceUserId, name, scopes, expiresAt: new Date(Date.now() + KEY_TTL_DAYS * 86400_000) });
+    const self = body.data.identity === 'self';
+    const ownerId = self ? user.id : await ensureTerminalServiceAccount();
+    const previous = await managedTerminalKeys(provider);
+    const created = await apiKeyService.create({ userId: ownerId, name, scopes, expiresAt: new Date(Date.now() + KEY_TTL_DAYS * 86400_000) });
     let connection;
     try { connection = await bridge('POST', { keyId: created.apiKey.id, token: created.secret, scopes, expiresAt: created.apiKey.expiresAt!.toISOString() }); }
     catch {
-      await apiKeyService.revoke({ userId: serviceUserId, keyId: created.apiKey.id });
+      await apiKeyService.revoke({ userId: ownerId, keyId: created.apiKey.id });
       return failure('install_failed', 'Unable to install the connection on the terminal. The new key was revoked.', 503);
     }
-    // Rotate only this provider's managed keys, then match the account's domain access to all active keys.
-    await Promise.all(previous.map(key => apiKeyService.revoke({ userId: serviceUserId, keyId: key.id })));
-    await syncTerminalServiceAccountDomains(serviceUserId);
-    return Response.json({ connection }, { status: 201, headers: noStore });
+    // Rotate only this provider's managed keys, whoever owned them, then match
+    // the service account's domain access to its remaining active keys.
+    await revoke(previous);
+    await syncServiceAccount();
+    const owner = self ? { kind: 'user' as const, you: true, name: user.name ?? null, email: user.email } : { kind: 'service' as const };
+    return Response.json({ connection: { ...connection, actingAs: owner } }, { status: 201, headers: noStore });
   } catch (error) {
     return terminalReauthResponse(error) || authenticationErrorResponse(error) || failure('connection_unavailable', 'Unable to reach the API connection. Check the terminal service.', 503);
   }

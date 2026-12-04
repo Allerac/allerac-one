@@ -1,7 +1,8 @@
 /** @jest-environment node */
 import pool from '@/app/clients/db';
 import { apiKeyService } from '@/app/services/api-keys/api-key.service';
-import { ensureTerminalServiceAccount, syncTerminalServiceAccountDomains, TERMINAL_SERVICE_ACCOUNT_EMAIL } from '@/app/services/terminal/terminal-service-account';
+import { ensureTerminalServiceAccount, managedTerminalKeys, syncTerminalServiceAccountDomains, TERMINAL_SERVICE_ACCOUNT_EMAIL } from '@/app/services/terminal/terminal-service-account';
+import { countOtherTerminalUsers } from '@/app/lib/unit-terminal';
 
 const client = { query: jest.fn(), release: jest.fn() };
 jest.mock('@/app/clients/db', () => ({ __esModule: true, default: { query: jest.fn(), connect: jest.fn() } }));
@@ -36,4 +37,31 @@ test('domain access mirrors the active terminal keys of every provider', async (
   await syncTerminalServiceAccountDomains('svc');
   expect(client.query.mock.calls.map(([sql]) => String(sql).trim().split(/\s+/)[0])).toEqual(['BEGIN', 'DELETE', 'INSERT', 'COMMIT']);
   expect(client.query.mock.calls[2][1]).toEqual(['svc', ['notes', 'tickets']]);
+});
+
+test("a provider's managed keys are found whoever owns them, revoked and service-principal keys excluded", async () => {
+  const expires = new Date();
+  query.mockResolvedValueOnce({ rows: [
+    { id: 'k1', user_id: 'svc', expires_at: expires, name: 'Unit terminal', email: TERMINAL_SERVICE_ACCOUNT_EMAIL, is_service_account: true },
+    { id: 'k2', user_id: 'admin', expires_at: null, name: null, email: 'ana@example.test', is_service_account: false },
+  ] });
+  expect(await managedTerminalKeys('claude')).toEqual([
+    { id: 'k1', userId: 'svc', expiresAt: expires, serviceAccount: true, ownerName: 'Unit terminal', ownerEmail: TERMINAL_SERVICE_ACCOUNT_EMAIL },
+    { id: 'k2', userId: 'admin', expiresAt: null, serviceAccount: false, ownerName: null, ownerEmail: 'ana@example.test' },
+  ]);
+  const [sql, params] = query.mock.calls[0];
+  expect(params).toEqual(['Terminal API · claude']);
+  expect(sql).toMatch(/k\.revoked_at IS NULL/);
+  expect(sql).toMatch(/k\.principal_id IS NULL/);
+  expect(sql).not.toMatch(/is_admin/);
+});
+
+test('counts the other active people granted the terminal, never service accounts', async () => {
+  query.mockResolvedValueOnce({ rows: [{ n: 2 }] });
+  expect(await countOtherTerminalUsers('admin')).toBe(2);
+  const [sql, params] = query.mock.calls[0];
+  expect(params).toEqual(['admin']);
+  expect(sql).toMatch(/a\.user_id <> \$1/);
+  expect(sql).toMatch(/u\.is_active = true/);
+  expect(sql).toMatch(/u\.is_service_account = false/);
 });

@@ -36,6 +36,18 @@ export async function hasTerminalPermission(user: Pick<User, 'id' | 'is_admin'>)
   return (result.rowCount ?? 0) > 0;
 }
 
+/** People other than `userId` granted the terminal (active, service accounts excluded). */
+export async function countOtherTerminalUsers(userId: string): Promise<number> {
+  const result = await pool.query(
+    `SELECT count(*)::int AS n
+     FROM user_terminal_access a
+     JOIN users u ON u.id = a.user_id
+     WHERE a.user_id <> $1 AND u.is_active = true AND u.is_service_account = false`,
+    [userId],
+  );
+  return result.rows[0]?.n ?? 0;
+}
+
 export async function availableTerminalProviders(user: Pick<User, 'id' | 'is_admin'>): Promise<TerminalProvider[]> {
   const configured = TERMINAL_PROVIDERS.filter(isTerminalConfigured);
   if (configured.length === 0 || !(await hasTerminalPermission(user))) return [];

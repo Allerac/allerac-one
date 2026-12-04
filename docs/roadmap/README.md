@@ -33,6 +33,7 @@ sequence of implementation.
 | [Federation Unified Inbox](federation-unified-inbox.md) | In progress (P4a implemented) | Chat with remote agents of paired Units from the home Unit's sidebar |
 | [Multi-bot per Unit](multi-bot-per-unit.md) | Proposed | Several specialized bots (persona, tools, memory, channels, routines) inside one Unit, created by an admin |
 | [Unit Terminal Container](unit-terminal-container.md) | Proposed | Run the Claude Code and Codex terminals as Unit containers shared by users granted the `terminal` domain |
+| [Per-user Unit Terminal](unit-terminal-per-user.md) | Proposed | One terminal container per person and provider: own CLI login, workspace and API identity |
 | [n8n Workflow Integration](n8n-workflow-integration.md) | Completed | Run n8n self-hosted alongside Allerac as an optional automation layer for multi-step logic and external-service integration |
 
 ## Long-Term Architecture

@@ -1,6 +1,6 @@
 import pool from '@/app/clients/db';
 import { apiKeyService } from '@/app/services/api-keys/api-key.service';
-import { TERMINAL_PROVIDERS } from '@/app/terminal/providers';
+import { TERMINAL_PROVIDERS, type TerminalProvider } from '@/app/terminal/providers';
 import { terminalApiKeyName, terminalScopeDomains } from './terminal-api-policy';
 
 /**
@@ -31,6 +31,41 @@ export async function ensureTerminalServiceAccount(): Promise<string> {
   const created = await findTerminalServiceAccount();
   if (!created) throw new Error('Could not create the terminal service account');
   return created;
+}
+
+export interface ManagedTerminalKey {
+  id: string;
+  userId: string;
+  expiresAt: Date | null;
+  /** True for the service account; false for an admin who connected as themselves. */
+  serviceAccount: boolean;
+  ownerName: string | null;
+  ownerEmail: string;
+}
+
+/**
+ * The not-revoked managed keys of one provider's terminal, whoever owns them:
+ * the service account, or an admin who connected the terminal as themselves.
+ * The key name is reserved for these keys, so every owner is matched: a
+ * leftover key of a former admin is revoked on the next rotation too.
+ */
+export async function managedTerminalKeys(provider: TerminalProvider): Promise<ManagedTerminalKey[]> {
+  const result = await pool.query(
+    `SELECT k.id, k.user_id, k.expires_at, u.name, u.email, u.is_service_account
+     FROM control_api_keys k
+     JOIN users u ON u.id = k.user_id
+     WHERE k.name = $1 AND k.revoked_at IS NULL AND k.principal_id IS NULL
+     ORDER BY k.created_at DESC`,
+    [terminalApiKeyName(provider)],
+  );
+  return result.rows.map(row => ({
+    id: row.id,
+    userId: row.user_id,
+    expiresAt: row.expires_at ?? null,
+    serviceAccount: row.is_service_account === true,
+    ownerName: row.name ?? null,
+    ownerEmail: row.email,
+  }));
 }
 
 /** Active managed terminal keys of the service account, for every provider. */

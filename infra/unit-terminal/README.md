@@ -126,18 +126,30 @@ These are host changes; make them deliberately, Unit by Unit.
 ## Allerac API tools (allerac_unit MCP)
 
 Each new CLI session gets an `allerac_unit` MCP server (`allerac_help`,
-`allerac_status`, `allerac_request`). In a shared session the tools act as the
-Unit's **terminal service account** (`terminal@service.allerac.invalid`: no
-password, no sessions, not admin, hidden from user management), never as the
-user who typed.
+`allerac_status`, `allerac_request`). The tools act as one account, chosen by
+an admin per provider, never as the user who typed:
 
-In `/connections`, only an admin can **Conectar API** for a provider: choose the
-scope groups, and the app creates a 7-day key for the service account,
-installs it on that terminal service and grants the account exactly the domains
-those scopes need. The browser receives only metadata. **Desconectar API**
+- **The Unit's terminal service account** (the default):
+  `terminal@service.allerac.invalid`, with no password, no sessions, not
+  admin, hidden from user management. It has its own data, so notes, memories
+  and health read through the tools are the account's own, empty at first.
+- **The admin's own account** ("Minha conta"): the tools read and change that
+  admin's data within the chosen scopes, for everyone with terminal access.
+  Meant for a Unit where that admin is the only terminal user; the card shows
+  how many other people have access. The admin's own domain access is never
+  changed.
+
+In `/connections`, only an admin can **Conectar API** for a provider: choose
+the account and the scope groups. The app then:
+- creates a 7-day key owned by that account;
+- installs it on that terminal service;
+- for the service account only, grants exactly the domains those scopes need.
+
+The browser receives only metadata, including which account the key acts as. **Desconectar API**
 revokes the keys before clearing the file, so revocation works even when the
-terminal is down. Reconnecting rotates (renews) the key; a failed installation
-revokes the new key.
+terminal is down. Reconnecting rotates (renews) the key, and revokes the
+previous one whichever account owned it. A failed installation revokes the new
+key. The key name `Terminal API · <provider>` is reserved for these keys.
 
 The token is stored in `/home/terminal/.config/allerac/terminal/allerac-api-<provider>.json` (mode 0600)
 on the provider's home volume, not in the shared workspace. Treat the home
@@ -163,8 +175,9 @@ the hardening drops on purpose. What that buys it:
   to exfiltrate the token (the CLIs have internet access) and use it elsewhere
   until it expires. Treat the token as exposed to the model: grant only the
   scope groups you need, keep the 7-day expiry, and **Desconectar API** to revoke
-  it at once. The service account is its own user, so the token never reaches
-  the data of the people who use the terminal.
+  it at once. With the service account, the token never reaches the data of
+  the people who use the terminal. With an admin's own account, it reaches
+  that admin's data within the chosen scopes until it expires or is revoked.
 
 ## Behaviour details
 
