@@ -2,14 +2,13 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTranslations } from 'next-intl';
-import { MODELS } from '@/app/services/llm/models';
 import type { Message } from '@/app/types';
 import type { ChatMessage } from '@/app/hooks/useConversations';
 import { useDomainContext } from '@/app/context/DomainContext';
 import { AlleracIcon } from '@/app/components/ui/AlleracIcon';
 import ChatMessages from '@/app/components/chat/ChatMessages';
 import ChatInput from '@/app/components/chat/ChatInput';
-import { saveSelectedModel } from '@/app/actions/user';
+import { withModelEvent } from '@/app/lib/chat-model-events';
 
 interface Props {
   userId: string;
@@ -36,18 +35,12 @@ export default function DomainChatPanel({
 
   const [input, setInput]         = useState('');
   const [sending, setSending]     = useState(false);
-  const [selectedModel, setModel] = useState('gemini-2.5-flash');
   const [convId, setConvId]       = useState<string | null>(currentConvId);
   const [isAgentMode, setIsAgentMode] = useState(false);
   const messagesEndRef            = useRef<HTMLDivElement>(null);
   const sendingRef                = useRef(false);
   const queueRef                  = useRef<string[]>([]);
   const abortRef                  = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    const saved = localStorage.getItem('selected_model');
-    if (saved) setModel(saved);
-  }, []);
 
   useEffect(() => { setConvId(currentConvId); }, [currentConvId]);
 
@@ -77,8 +70,7 @@ export default function DomainChatPanel({
         body: JSON.stringify({
           message: text,
           conversationId: convId,
-          model: selectedModel,
-          provider: MODELS.find(m => m.id === selectedModel)?.provider || 'ollama',
+          // The server picks the model (Settings, Domains, the Unit's default).
           defaultSkillName,
           domain: domainSlug,
           ...(postContext ? { postContext } : {}),
@@ -103,7 +95,9 @@ export default function DomainChatPanel({
           let event: any;
           try { event = JSON.parse(line.slice(6)); } catch { continue; }
 
-          if (event.type === 'token') {
+          if (event.type === 'model' || event.type === 'model_fallback') {
+            setMessages(prev => withModelEvent(prev, event));
+          } else if (event.type === 'token') {
             setMessages(prev => {
               const msgs = [...prev];
               const last = msgs[msgs.length - 1];
@@ -158,7 +152,7 @@ export default function DomainChatPanel({
         setSending(false);
       }
     }
-  }, [convId, selectedModel, domainSlug, defaultSkillName, postContext, setLastToolCall, onConversationCreated, setMessages, t]);
+  }, [convId, domainSlug, defaultSkillName, postContext, setLastToolCall, onConversationCreated, setMessages, t]);
 
   const stop = useCallback(() => {
     abortRef.current?.abort();
@@ -225,15 +219,6 @@ export default function DomainChatPanel({
           </button>
         )}
         <div className="flex-1" />
-        <select
-          value={selectedModel}
-          onChange={e => { setModel(e.target.value); localStorage.setItem('selected_model', e.target.value); saveSelectedModel(e.target.value); }}
-          className={`text-xs rounded-md px-2 py-1 border outline-none cursor-pointer ${d ? 'bg-gray-800 text-gray-400 border-gray-700' : 'bg-gray-100 text-gray-600 border-gray-200'}`}
-        >
-          {MODELS.map(m => (
-            <option key={m.id} value={m.id}>{m.name}</option>
-          ))}
-        </select>
       </div>
 
       {/* Messages or empty state */}
@@ -260,13 +245,6 @@ export default function DomainChatPanel({
               githubToken=""
               isDarkMode={d}
               setIsDocumentModalOpen={() => {}}
-              selectedModel={selectedModel}
-              setSelectedModel={(m) => { setModel(m); localStorage.setItem('selected_model', m); saveSelectedModel(m); }}
-              MODELS={MODELS}
-              githubConfigured={true}
-              googleConfigured={true}
-              anthropicConfigured={true}
-              ollamaConnected={true}
               isAgentMode={isAgentMode}
               onToggleAgentMode={() => setIsAgentMode(v => !v)}
               onStop={stop}
@@ -279,8 +257,6 @@ export default function DomainChatPanel({
             <ChatMessages
               messages={messages as unknown as Message[]}
               isSending={sending}
-              selectedModel={selectedModel}
-              MODELS={MODELS}
               isDarkMode={d}
               currentConversationId={convId}
               userId={userId}
@@ -300,13 +276,6 @@ export default function DomainChatPanel({
                 githubToken=""
                 isDarkMode={d}
                 setIsDocumentModalOpen={() => {}}
-                selectedModel={selectedModel}
-                setSelectedModel={(m) => { setModel(m); localStorage.setItem('selected_model', m); saveSelectedModel(m); }}
-                MODELS={MODELS}
-                githubConfigured={true}
-                googleConfigured={true}
-                anthropicConfigured={true}
-                ollamaConnected={true}
                 isAgentMode={isAgentMode}
                 onToggleAgentMode={() => setIsAgentMode(v => !v)}
               />

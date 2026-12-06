@@ -10,6 +10,9 @@ const KEYS = [
   'openai_api_key',
   'resend_api_key',
   'resend_from_email',
+  // The Unit's default chat model: used by anyone without a model of their own,
+  // and as the fallback when a model fails (see services/llm/chat-model-resolver.ts).
+  'default_chat_model',
 ] as const;
 const KEY_SET = new Set<string>(KEYS);
 export type SystemSettingKey = typeof KEYS[number];
@@ -23,6 +26,7 @@ export interface SystemSettings {
   openai_api_key: string | null;
   resend_api_key: string | null;
   resend_from_email: string | null;
+  default_chat_model: string | null;
 }
 
 /** Keys whose values are credentials and must never be sent to a browser. */
@@ -50,6 +54,7 @@ export interface SecretSettingStatus {
 /** Client-safe view of the system settings: secrets are reduced to a status. */
 export type PublicSystemSettings = Record<SecretSystemSettingKey, SecretSettingStatus> & {
   resend_from_email: string | null;
+  default_chat_model: string | null;
 };
 
 const HINT_MIN_LENGTH = 20;
@@ -65,7 +70,10 @@ export function secretSettingStatus(value: string | null | undefined): SecretSet
 }
 
 export function toPublicSystemSettings(settings: SystemSettings): PublicSystemSettings {
-  const result = { resend_from_email: settings.resend_from_email ?? null } as PublicSystemSettings;
+  const result = {
+    resend_from_email: settings.resend_from_email ?? null,
+    default_chat_model: settings.default_chat_model ?? null,
+  } as PublicSystemSettings;
   for (const key of SECRET_SYSTEM_SETTING_KEYS) {
     result[key] = secretSettingStatus(settings[key]);
   }
@@ -88,6 +96,7 @@ export class SystemSettingsService {
       openai_api_key: map['openai_api_key'] ?? null,
       resend_api_key: map['resend_api_key'] ?? null,
       resend_from_email: map['resend_from_email'] ?? null,
+      default_chat_model: map['default_chat_model'] ?? null,
     };
   }
 

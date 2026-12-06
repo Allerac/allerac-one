@@ -2,15 +2,11 @@
 
 import { useState } from 'react';
 import { useLocale } from 'next-intl';
-import ModelSelector from '../chat/ModelSelector';
 import LanguageSelector from '@/app/components/LanguageSelector';
-import { Model } from '@/app/types';
+import MainModelSetting from './MainModelSetting';
 
 interface PreferencesTabProps {
   isDarkMode: boolean;
-  MODELS: Model[];
-  selectedModel: string;
-  setSelectedModel: (modelId: string) => void;
   locationInput: string;
   setLocationInput: (v: string) => void;
   timezoneInput: string;
@@ -24,9 +20,6 @@ interface PreferencesTabProps {
 
 export default function PreferencesTab({
   isDarkMode,
-  MODELS,
-  selectedModel,
-  setSelectedModel,
   locationInput,
   setLocationInput,
   timezoneInput,
@@ -165,22 +158,7 @@ export default function PreferencesTab({
         </p>
       </div>
 
-      <div>
-        <label className={`block text-sm font-medium mb-2 ${isDarkMode ? 'text-gray-300' : 'text-gray-700'}`}>
-          AI Model
-        </label>
-        <ModelSelector
-          selectedModel={selectedModel}
-          onModelChange={(modelId) => {
-            setSelectedModel(modelId);
-            localStorage.setItem('selected_model', modelId);
-          }}
-          isDarkMode={isDarkMode}
-        />
-        <p className={`text-xs mt-1.5 ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>
-          Choose the AI model used in your conversations. For Ollama models, you can download them directly here.
-        </p>
-      </div>
+      <MainModelSetting isDarkMode={isDarkMode} />
 
       <div>
         <label className={`block text-sm font-medium mb-2 ${isDarkMode ? 'text-gray-300' : 'text-gray-700'}`}>

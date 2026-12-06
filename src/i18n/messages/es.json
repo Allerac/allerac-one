@@ -137,7 +137,21 @@
     "googleNotConfigured": "Clave de API de Google no configurada. Añádela en Configuración.",
     "githubNotConfigured": "Token de GitHub no configurado. Añádelo en Configuración.",
     "anthropicNotConfigured": "Clave de API de Anthropic no configurada. Añádela en Configuración.",
-    "stoppedByUser": "Generación cancelada por el usuario."
+    "stoppedByUser": "Generación cancelada por el usuario.",
+    "model": {
+      "answeredBy": "{name} · {where}",
+      "local": "local",
+      "cloud": "nube",
+      "fallbackFrom": "⚠ {failed} falló; este modelo tomó el relevo",
+      "fallback": "⚠ respondió el modelo de respaldo",
+      "skipped": "omitidos: {list}",
+      "reasons": {
+        "unknown_model": "ya no está disponible",
+        "missing_key": "sin clave de API",
+        "not_installed": "no descargado en Ollama",
+        "local_only": "nube no permitida en este dominio"
+      }
+    }
   },
   "home": {
     "greeting": "¡Hola, {name}!",
@@ -917,5 +931,21 @@
       "connected": "Conectado",
       "notConnected": "No conectado"
     }
+  },
+  "chatModelSettings": {
+    "title": "Modelo principal",
+    "loading": "Cargando…",
+    "loadFailed": "No se pudo cargar el modelo.",
+    "hint": "Se usa en todas tus conversaciones (web, Clippy, paneles, Telegram), salvo en los dominios con modelo propio. Se guarda al elegir.",
+    "notSetUnit": "Ninguno elegido: tus conversaciones usan el predeterminado de la Unit, {model}.",
+    "notSetNoUnit": "Ninguno elegido y la Unit no tiene modelo predeterminado: elige uno para que el chat responda.",
+    "useUnitDefault": "Usar el predeterminado de la Unit ({model})",
+    "clear": "Borrar",
+    "saved": "Guardado.",
+    "saveFailed": "No se pudo guardar.",
+    "domainsTitle": "Dominios con modelo propio:",
+    "useMainModel": "usar el modelo principal",
+    "localOnly": "(solo local: cámbialo en Dominios)",
+    "openDomains": "Abrir Dominios"
   }
 }

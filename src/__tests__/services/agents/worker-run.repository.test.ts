@@ -245,6 +245,7 @@ describe('WorkerRunRepository', () => {
         openai_api_key: null,
         resend_api_key: null,
         resend_from_email: null,
+        default_chat_model: null,
       });
       mockQuery.mockResolvedValueOnce({ rows: [{ is_admin: true }] });
 
@@ -273,6 +274,7 @@ describe('WorkerRunRepository', () => {
         openai_api_key: null,
         resend_api_key: null,
         resend_from_email: null,
+        default_chat_model: null,
       });
       mockQuery.mockResolvedValueOnce({ rows: [] });
 

@@ -76,6 +76,22 @@ export class DomainModelSettingsService {
     );
   }
 
+  /** The user's own per-domain model rows (Settings lists them). */
+  async listForUser(userId: string): Promise<Array<{ domainSlug: string; modelId: string | null; localOnly: boolean }>> {
+    const result = await pool.query(
+      `SELECT domain_slug, model_id, local_only
+       FROM user_domain_model_settings
+       WHERE user_id = $1
+       ORDER BY domain_slug`,
+      [userId],
+    );
+    return result.rows.map((row) => ({
+      domainSlug: row.domain_slug,
+      modelId: row.model_id ?? null,
+      localOnly: row.local_only === true,
+    }));
+  }
+
   /**
    * Resolves model+provider purely from the domain's configured setting, with no
    * caller-supplied fallback — used by callers (like the public Control API) that

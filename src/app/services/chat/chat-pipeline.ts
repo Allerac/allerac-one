@@ -15,6 +15,7 @@ function continueLink(result: unknown): { href: string; label: string } | null {
 import type { ChatToolPolicy } from './chat-tool-registry';
 import type { ChatProvider } from './chat-request-parser';
 import { MODELS } from '@/app/services/llm/models';
+import { providerBaseUrl } from '@/app/services/llm/provider-credentials';
 import { EMPTY_REPLY_MESSAGE } from './empty-reply';
 
 /** Tool-call rounds per turn before the model is made to answer with what it has. */
@@ -125,10 +126,13 @@ export async function runChatPipeline(input: RunChatPipelineInput): Promise<stri
       : null;
     if (!fallback || fallbackActivated) return false;
     fallbackActivated = true;
+    const failedModelId = activeModelId;
     activeModelId = fallback.id;
     llmService = new LLMService(
       fallback.provider as ChatProvider,
-      fallback.baseUrl ?? '',
+      // The server's address for the provider: a catalog baseUrl can be the
+      // browser's /api/ollama proxy.
+      providerBaseUrl(fallback.provider as ChatProvider),
       {
         githubToken: input.githubToken,
         geminiToken: input.googleApiKey,
@@ -136,7 +140,15 @@ export async function runChatPipeline(input: RunChatPipelineInput): Promise<stri
         openaiToken: input.openaiApiKey,
       },
     );
-    input.emit({ type: 'model_fallback', model: fallback.id, provider: fallback.provider });
+    logChatEvent('model_fallback', { from: failedModelId, to: fallback.id, provider: fallback.provider });
+    input.emit({
+      type: 'model_fallback',
+      model: fallback.id,
+      name: fallback.name,
+      provider: fallback.provider,
+      local: fallback.provider === 'ollama',
+      failedModel: failedModelId,
+    });
     return true;
   };
   const complete = async (request: Parameters<LLMService['chatCompletion']>[0]) => {

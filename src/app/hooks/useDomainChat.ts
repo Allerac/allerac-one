@@ -2,12 +2,12 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useTranslations } from 'next-intl';
-import { MODELS } from '@/app/services/llm/models';
 import type { ChatMessage } from '@/app/hooks/useConversations';
-import { saveSelectedModel } from '@/app/actions/user';
+import { withModelEvent } from '@/app/lib/chat-model-events';
 import type { ToolCallEvent } from '@/app/context/DomainContext';
 
 interface UseDomainChatOptions {
+  /** Unused since the server picks the model; kept so callers need no change. */
   userId: string;
   domain: string;
   defaultSkillName?: string;
@@ -22,7 +22,6 @@ interface UseDomainChatOptions {
 }
 
 export function useDomainChat({
-  userId,
   domain,
   defaultSkillName,
   currentConvId,
@@ -36,7 +35,6 @@ export function useDomainChat({
   const t = useTranslations('chat');
   const [input, setInput]             = useState('');
   const [sending, setSending]         = useState(false);
-  const [selectedModel, setModelState] = useState('gemini-2.5-flash');
   const [convId, setConvId]           = useState<string | null>(currentConvId);
   const [isAgentMode, setAgentMode]   = useState(false);
   const [githubToken, setGithubToken] = useState('');
@@ -64,18 +62,11 @@ export function useDomainChat({
     convIdRef.current = convId;
   }, [convId]);
 
-  // Load model and token from localStorage on mount
+  // Load the token from localStorage on mount. The model is the server's
+  // choice (Settings, Domains, the Unit's default).
   useEffect(() => {
-    const saved = localStorage.getItem('selected_model');
-    if (saved) setModelState(saved);
     setGithubToken(localStorage.getItem('github_token') || '');
   }, []);
-
-  const setSelectedModel = useCallback((m: string) => {
-    setModelState(m);
-    localStorage.setItem('selected_model', m);
-    saveSelectedModel(m);
-  }, [userId]);
 
   const toggleAgentMode = useCallback(() => {
     setAgentMode(v => !v);
@@ -103,8 +94,6 @@ export function useDomainChat({
         body: JSON.stringify({
           message: text,
           conversationId: convIdRef.current,
-          model: selectedModel,
-          provider: MODELS.find(m => m.id === selectedModel)?.provider || 'ollama',
           defaultSkillName,
           domain,
           ...(postContext ? { postContext } : {}),
@@ -129,7 +118,9 @@ export function useDomainChat({
           let event: any;
           try { event = JSON.parse(line.slice(6)); } catch { continue; }
 
-          if (event.type === 'token') {
+          if (event.type === 'model' || event.type === 'model_fallback') {
+            setMessages(prev => withModelEvent(prev, event));
+          } else if (event.type === 'token') {
             setMessages(prev => {
               const m = [...prev];
               const l = m[m.length - 1];
@@ -188,7 +179,7 @@ export function useDomainChat({
         setSending(false);
       }
     }
-  }, [selectedModel, defaultSkillName, domain, getPostContext, onToolCall, onStreamEvent, onConversationCreated, setMessages, t]);
+  }, [defaultSkillName, domain, getPostContext, onToolCall, onStreamEvent, onConversationCreated, setMessages, t]);
 
   const stop = useCallback(() => {
     abortRef.current?.abort();
@@ -214,8 +205,6 @@ export function useDomainChat({
     input,
     setInput,
     sending,
-    selectedModel,
-    setSelectedModel,
     convId,
     isAgentMode,
     toggleAgentMode,

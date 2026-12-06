@@ -6,11 +6,14 @@ export interface ChatImageAttachment {
   url: string;
 }
 
+/**
+ * The model is not part of a request: the server picks it (Settings, the
+ * Domains page and the Unit's default; see services/llm/chat-model-resolver.ts).
+ * A `model`/`provider` sent by an older page is ignored.
+ */
 export interface ChatRequestInput {
   message: string;
   conversationId: string | null;
-  model: string;
-  provider: ChatProvider;
   imageAttachments?: ChatImageAttachment[];
   preSelectedSkillId?: string;
   defaultSkillName?: string;
@@ -20,9 +23,7 @@ export interface ChatRequestInput {
   surface?: 'agent';
 }
 
-const ALLOWED_PROVIDERS = new Set<string>(CHAT_PROVIDERS);
 const DOMAIN_PATTERN = /^[a-z0-9][a-z0-9_-]{0,49}$/;
-const MODEL_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_MESSAGE_LENGTH = 100_000;
 const MAX_POST_CONTEXT_LENGTH = 20_000;
@@ -47,8 +48,6 @@ export function parseChatRequestBody(body: unknown): ChatRequestInput {
 
   const input = body as Record<string, unknown>;
   const message = input.message;
-  const model = input.model;
-  const provider = input.provider;
   const conversationId = input.conversationId;
   const imageAttachments = input.imageAttachments;
   const preSelectedSkillId = optionalString(input.preSelectedSkillId);
@@ -72,10 +71,6 @@ export function parseChatRequestBody(body: unknown): ChatRequestInput {
   if (
     typeof message !== 'string'
     || message.length > MAX_MESSAGE_LENGTH
-    || typeof model !== 'string'
-    || !MODEL_ID_PATTERN.test(model)
-    || typeof provider !== 'string'
-    || !ALLOWED_PROVIDERS.has(provider)
     || !DOMAIN_PATTERN.test(domain)
     || (conversationId != null && (typeof conversationId !== 'string' || !UUID_PATTERN.test(conversationId)))
     || (preSelectedSkillId != null && !UUID_PATTERN.test(preSelectedSkillId))
@@ -90,8 +85,6 @@ export function parseChatRequestBody(body: unknown): ChatRequestInput {
   return {
     message,
     conversationId: conversationId == null ? null : conversationId as string,
-    model,
-    provider: provider as ChatProvider,
     imageAttachments: imageAttachments as ChatImageAttachment[] | undefined,
     preSelectedSkillId,
     defaultSkillName,

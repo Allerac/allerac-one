@@ -4,7 +4,10 @@ import SidebarMobile from '@/app/components/layout/SidebarMobile';
 
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn(), refresh: jest.fn() }) }));
 jest.mock('next-intl', () => ({ useLocale: () => 'en', useTranslations: () => (k: string) => k }));
-jest.mock('@/app/actions/user', () => ({ updateLanguage: jest.fn() }));
+jest.mock('@/app/actions/user', () => ({
+  updateLanguage: jest.fn(),
+  getChatModelOverview: jest.fn(async () => ({ mainModelId: null, unitModelId: null, domainModels: [] })),
+}));
 jest.mock('@/app/components/credits/UserCreditBalance', () => () => null);
 jest.mock('@/app/components/layout/UnitConnectionsLinks', () => () => null);
 jest.mock('@/app/components/layout/SidebarContent', () => {

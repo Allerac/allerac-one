@@ -2,7 +2,7 @@ import pool from '@/app/clients/db';
 import { PUBLIC_DOMAINS } from '@/app/services/chat/chat-tool-registry';
 import { filterEnabledDomainSlugs } from '@/modules/registry';
 import { domainService } from '@/app/services/domains/domain.service';
-import { domainModelSettingsService } from '@/app/services/domains/domain-model-settings.service';
+import { resolveChatModel } from '@/app/services/llm/chat-model-resolver';
 import { domainRateLimitSettingsService } from '@/app/services/domains/domain-rate-limit-settings.service';
 
 export interface PublicAgentCostStats {
@@ -126,11 +126,10 @@ export class ExternalAgentMetricsService {
     let usage: PublicAgentSummary['usage'] = null;
 
     if (owner) {
-      const modelSettings = await domainModelSettingsService.get(owner.id, domainSlug);
-      modelId = modelSettings.modelId;
-      // domain-model-settings.service.ts's `get()` only returns modelId, not provider —
-      // resolveDomainDefault cross-checks it against the known MODELS list and derives it.
-      const resolved = await domainModelSettingsService.resolveDomainDefault(owner.id, domainSlug);
+      // The model the bot account's chats use (domain model → main model → the
+      // Unit's default); null when none can run.
+      const resolved = await resolveChatModel({ userId: owner.id, domainSlug }).catch(() => null);
+      modelId = resolved?.modelId ?? null;
       provider = resolved?.provider ?? null;
 
       const usageStats = domainRateLimitSettingsService.usageFromSettings(rateLimitSettings, owner.id);

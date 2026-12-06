@@ -2,7 +2,7 @@
 
 import { useTheme } from '@/app/context/ThemeContext';
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { MODELS } from '@/app/services/llm/models';
+import { withModelEvent } from '@/app/lib/chat-model-events';
 import type { Message, Conversation } from '@/app/types';
 import { DomainProvider, type ToolCallEvent } from '@/app/context/DomainContext';
 import { useConversations } from '@/app/hooks/useConversations';
@@ -57,7 +57,6 @@ export default function SearchClient({ userId, userName, userEmail, isAdmin, def
   // — chat state —
   const [input, setInput]             = useState('');
   const [sending, setSending]         = useState(false);
-  const [selectedModel, setModel]     = useState('gemini-2.5-flash');
   const [convId, setConvId]           = useState<string | null>(currentConvId);
   const [isAgentMode, setAgentMode]   = useState(false);
   const [githubToken, setGithubToken] = useState('');
@@ -70,8 +69,6 @@ export default function SearchClient({ userId, userName, userEmail, isAdmin, def
   }, [messages]);
 
   useEffect(() => {
-    const saved = localStorage.getItem('selected_model');
-    if (saved) setModel(saved);
     setGithubToken(localStorage.getItem('github_token') || '');
   }, []);
 
@@ -144,7 +141,9 @@ export default function SearchClient({ userId, userName, userEmail, isAdmin, def
       for (const line of lines) {
         if (!line.startsWith('data: ')) continue;
         let event: any; try { event = JSON.parse(line.slice(6)); } catch { continue; }
-        if (event.type === 'token') {
+        if (event.type === 'model' || event.type === 'model_fallback') {
+          setMessages(prev => withModelEvent(prev, event));
+        } else if (event.type === 'token') {
           setMessages(prev => { const m = [...prev]; const l = m[m.length-1]; if (l?.role==='assistant') m[m.length-1]={...l,content:l.content+event.content}; return m; });
         } else if (event.type === 'tool_call') {
           setLastToolCall({ name: event.name, args: event.args, ts: Date.now() });
@@ -175,15 +174,13 @@ export default function SearchClient({ userId, userName, userEmail, isAdmin, def
         body: JSON.stringify({
           message: `Summarize the key findings from these search results for "${q}". Be concise and highlight what matters most. End with 2-3 suggested follow-up questions.`,
           conversationId: convIdRef.current,
-          model: selectedModel,
-          provider: MODELS.find(m => m.id === selectedModel)?.provider || 'ollama',
           defaultSkillName, domain: 'search',
           postContext: ctx,
         }),
       });
       await readStream(res, true);
     } catch { /* silent */ } finally { setSending(false); }
-  }, [selectedModel, defaultSkillName, readStream, setMessages]);
+  }, [defaultSkillName, readStream, setMessages]);
 
   // — send message (SSE stream) —
   const send = useCallback(async () => {
@@ -201,8 +198,6 @@ export default function SearchClient({ userId, userName, userEmail, isAdmin, def
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: text, conversationId: convIdRef.current,
-          model: selectedModel,
-          provider: MODELS.find(m => m.id === selectedModel)?.provider || 'ollama',
           defaultSkillName, domain: 'search',
           ...(postContextRef.current ? { postContext: postContextRef.current } : {}),
         }),
@@ -211,7 +206,7 @@ export default function SearchClient({ userId, userName, userEmail, isAdmin, def
     } catch (err: any) {
       setMessages(prev => { const m=[...prev]; m[m.length-1]={...m[m.length-1],content:`Error: ${err.message}`}; return m; });
     } finally { setSending(false); }
-  }, [input, sending, selectedModel, defaultSkillName, setMessages, readStream]);
+  }, [input, sending, defaultSkillName, setMessages, readStream]);
 
   const handleKeyPress = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
@@ -298,9 +293,7 @@ export default function SearchClient({ userId, userName, userEmail, isAdmin, def
                       </div>
                       <ChatInput inputMessage={input} setInputMessage={setInput} handleKeyPress={handleKeyPress}
                         handleSendMessage={send} isSending={sending} githubToken={githubToken} isDarkMode={d}
-                        setIsDocumentModalOpen={() => {}} selectedModel={selectedModel}
-                        setSelectedModel={(m) => { setModel(m); localStorage.setItem('selected_model', m); }}
-                        MODELS={MODELS} githubConfigured ollamaConnected googleConfigured anthropicConfigured
+                        setIsDocumentModalOpen={() => {}}
                         isAgentMode={isAgentMode} onToggleAgentMode={() => setAgentMode(v => !v)}
                       />
                     </div>
@@ -309,7 +302,7 @@ export default function SearchClient({ userId, userName, userEmail, isAdmin, def
                   <>
                     <div className={`flex-1 overflow-y-auto ${d ? 'bg-gray-900' : 'bg-white'}`}>
                       <ChatMessages messages={messages as unknown as Message[]} isSending={sending}
-                        selectedModel={selectedModel} MODELS={MODELS} isDarkMode={d}
+                        isDarkMode={d}
                         currentConversationId={convId} userId={userId} githubToken={githubToken} messagesEndRef={messagesEndRef}
                         domainSlug="search" />
                     </div>
@@ -317,9 +310,7 @@ export default function SearchClient({ userId, userName, userEmail, isAdmin, def
                       style={{ paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom, 0px))' }}>
                       <ChatInput inputMessage={input} setInputMessage={setInput} handleKeyPress={handleKeyPress}
                         handleSendMessage={send} isSending={sending} githubToken={githubToken} isDarkMode={d}
-                        setIsDocumentModalOpen={() => {}} selectedModel={selectedModel}
-                        setSelectedModel={(m) => { setModel(m); localStorage.setItem('selected_model', m); }}
-                        MODELS={MODELS} githubConfigured ollamaConnected googleConfigured anthropicConfigured
+                        setIsDocumentModalOpen={() => {}}
                         isAgentMode={isAgentMode} onToggleAgentMode={() => setAgentMode(v => !v)}
                       />
                     </div>

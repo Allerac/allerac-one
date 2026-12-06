@@ -18,7 +18,7 @@ import { ChatService } from '@/app/services/database/chat.service';
 import { WorkerRunRepository } from '@/app/services/agents/worker-run.repository';
 import pool from '@/app/clients/db';
 import { v4 as uuid } from 'uuid';
-import { domainModelSettingsService } from '@/app/services/domains/domain-model-settings.service';
+import { NoChatModelError, resolveChatModel } from '@/app/services/llm/chat-model-resolver';
 import { resolveBotRequest } from '@/app/services/agent/bot-request';
 
 const chatService = new ChatService();
@@ -29,13 +29,11 @@ export async function POST(request: Request): Promise<Response> {
     const user = await requireCurrentUser();
     const body = await request.json();
     const {
-      message, conversationId: inputConversationId, model, provider, skillName,
+      message, conversationId: inputConversationId, skillName,
       domain = 'chat', parentRunId,
     }: {
       message: string;
       conversationId: string | null;
-      model: string;
-      provider: string;
       skillName?: string;
       domain?: string;
       parentRunId?: string;
@@ -52,14 +50,20 @@ export async function POST(request: Request): Promise<Response> {
       return Response.json({ error: 'Background runs are not available for bots yet' }, { status: 400 });
     }
     await assertDomainAccess(user, domain);
-    const resolvedModel = await domainModelSettingsService.resolve({
-      userId,
-      domainSlug: domain,
-      globalModelId: model || 'qwen2.5:3b',
-      globalProvider: (provider || 'ollama') as 'github' | 'ollama' | 'gemini' | 'anthropic' | 'openai',
-    });
-    const llmModel = resolvedModel.modelId;
-    const llmProvider = resolvedModel.provider;
+    // The same rule as the chat (domain model → main model → the Unit's default);
+    // a `model`/`provider` sent by an older page is ignored.
+    let llmModel: string;
+    let llmProvider: string;
+    try {
+      const resolvedModel = await resolveChatModel({ userId, domainSlug: domain });
+      llmModel = resolvedModel.modelId;
+      llmProvider = resolvedModel.provider;
+    } catch (error) {
+      if (error instanceof NoChatModelError) {
+        return Response.json({ error: error.message }, { status: 422 });
+      }
+      throw error;
+    }
 
     const parentRun = parentRunId
       ? await repo.getRunForUser(parentRunId, userId)

@@ -1,17 +1,16 @@
 import { isSafeRelativeHref } from '@/lib/legacy-domains';
-import { Message, MessageAction, Model } from '../../types';
+import { Message, MessageAction } from '../../types';
+import { withModelEvent } from '@/app/lib/chat-model-events';
 
 interface ChatMessageServiceConfig {
   githubToken: string;
   tavilyApiKey: string;
   userId: string | null;
-  selectedModel: string;
   systemMessage: string;
   currentConversationId: string | null;
   setCurrentConversationId: (id: string | null) => void;
   messages: Message[];
   setMessages: React.Dispatch<React.SetStateAction<Message[]>>;
-  MODELS: Model[];
   TOOLS: any[];
   activeSkill?: any | null;
   preSelectedSkill?: any | null;
@@ -79,10 +78,7 @@ export class ChatMessageService {
         );
       }
 
-      // Determine provider from model config
-      const currentModel = this.config.MODELS.find(m => m.id === this.config.selectedModel);
-      const provider = currentModel?.provider || 'github';
-
+      // The server picks the model (Settings, Domains, the Unit's default).
       // 4. POST to the SSE Route Handler
       const response = await fetch('/api/chat', {
         method: 'POST',
@@ -91,8 +87,6 @@ export class ChatMessageService {
         body: JSON.stringify({
           message: messageContent,
           conversationId: this.config.currentConversationId,
-          model: this.config.selectedModel,
-          provider,
           imageAttachments: encodedImages,
           domain: this.config.domain,
           ...(this.config.surface ? { surface: this.config.surface } : {}),
@@ -134,7 +128,10 @@ export class ChatMessageService {
             event = JSON.parse(line.slice(6));
           } catch { continue; }
 
-          if (event.type === 'token') {
+          if (event.type === 'model' || event.type === 'model_fallback') {
+            // Which model answers (and any fallback): shown on the reply.
+            this.config.setMessages(prev => withModelEvent(prev, event));
+          } else if (event.type === 'token') {
             // Append token to the last (assistant placeholder) message
             this.config.setMessages(prev => {
               const msgs = [...prev];

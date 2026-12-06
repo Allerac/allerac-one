@@ -6,7 +6,6 @@ import SidebarDesktop from '@/app/components/layout/SidebarDesktop';
 import SidebarMobile from '@/app/components/layout/SidebarMobile';
 import { useConversations } from '@/app/hooks/useConversations';
 import { useDomainChat } from '@/app/hooks/useDomainChat';
-import { MODELS } from '@/app/services/llm/models';
 import type { Message, Conversation } from '@/app/types';
 import ChatMessages from '@/app/components/chat/ChatMessages';
 import ChatInput from '@/app/components/chat/ChatInput';
@@ -280,7 +279,7 @@ export default function TicketsClient({ userId, userName, userEmail, isAdmin, de
   }, []);
 
   const {
-    input, setInput, sending, selectedModel, setSelectedModel,
+    input, setInput, sending,
     convId, isAgentMode, toggleAgentMode, githubToken,
     messagesEndRef, lastToolCall, setLastToolCall,
     send, stop, handleKeyPress,
@@ -395,16 +394,13 @@ Workflow: explore → create branch "${branchPrefix}/${num}-..." → edit files 
     try {
       const skillName = TICKET_TYPE_SKILL[ticket.type];
 
-      // 1. Dispatch agent run with skill matched to ticket type
-      const provider = MODELS.find(m => m.id === selectedModel)?.provider || 'ollama';
+      // 1. Dispatch agent run with skill matched to ticket type (the server picks the model)
       const agentRes = await fetch('/api/agents', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: buildAgentPrompt(ticket),
           conversationId: null,
-          model: selectedModel,
-          provider,
           skillName,
           domain: 'tickets',
         }),
@@ -442,7 +438,6 @@ Workflow: explore → create branch "${branchPrefix}/${num}-..." → edit files 
     setActionLoading(true);
     try {
       const skillName = TICKET_TYPE_SKILL[ticket.type];
-      const provider = MODELS.find(m => m.id === selectedModel)?.provider || 'ollama';
       const prevRun = agentRuns.get(ticket.id);
       const prevBranch = prevRun?.progressLog
         ? (prevRun.progressLog.match(/ok:github_create_branch:\{"branch":"([^"]+)"/) || [])[1]
@@ -457,8 +452,6 @@ Workflow: explore → create branch "${branchPrefix}/${num}-..." → edit files 
         body: JSON.stringify({
           message: buildAgentPrompt(ticket) + continuation,
           conversationId: null,
-          model: selectedModel,
-          provider,
           skillName,
           domain: 'tickets',
         }),
@@ -502,8 +495,6 @@ Workflow: explore → create branch "${branchPrefix}/${num}-..." → edit files 
         body: JSON.stringify({
           message: followUp,
           conversationId: null,
-          model: selectedModel,
-          provider: MODELS.find(m => m.id === selectedModel)?.provider || 'ollama',
           domain: 'tickets',
           parentRunId: previous.runId,
         }),
@@ -1114,10 +1105,6 @@ Workflow: explore → create branch "${branchPrefix}/${num}-..." → edit files 
                 handleKeyPress={handleKeyPress} handleSendMessage={send}
                 isSending={sending} githubToken={githubToken} isDarkMode={isDark}
                 setIsDocumentModalOpen={() => {}}
-                selectedModel={selectedModel}
-                setSelectedModel={setSelectedModel}
-                MODELS={MODELS}
-                githubConfigured={true} googleConfigured={true} anthropicConfigured={true} ollamaConnected={true}
                 isAgentMode={isAgentMode} onToggleAgentMode={toggleAgentMode}
                 onStop={stop}
               />
@@ -1128,7 +1115,7 @@ Workflow: explore → create branch "${branchPrefix}/${num}-..." → edit files 
             <div className={`flex-1 overflow-y-auto ${isDark ? 'bg-gray-900' : 'bg-white'}`}>
               <ChatMessages
                 messages={messages as unknown as Message[]}
-                isSending={sending} selectedModel={selectedModel} MODELS={MODELS}
+                isSending={sending}
                 isDarkMode={isDark} currentConversationId={convId}
                 userId={userId} githubToken={githubToken}
                 messagesEndRef={messagesEndRef} domainSlug="tickets"
@@ -1143,10 +1130,6 @@ Workflow: explore → create branch "${branchPrefix}/${num}-..." → edit files 
                 handleKeyPress={handleKeyPress} handleSendMessage={send}
                 isSending={sending} githubToken={githubToken} isDarkMode={isDark}
                 setIsDocumentModalOpen={() => {}}
-                selectedModel={selectedModel}
-                setSelectedModel={setSelectedModel}
-                MODELS={MODELS}
-                githubConfigured={true} googleConfigured={true} anthropicConfigured={true} ollamaConnected={true}
                 isAgentMode={isAgentMode} onToggleAgentMode={toggleAgentMode}
                 onStop={stop}
               />

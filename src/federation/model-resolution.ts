@@ -1,9 +1,10 @@
 /**
  * Model resolution for federated agent asks.
  *
- * Normal chat receives model/provider from the browser on every request (the
- * chat selector lives in localStorage), so a federated ask has no request-level
- * model. We resolve server-side in this order:
+ * A federated ask uses the same rule as every chat first (domain model → main
+ * model → the Unit's default; services/llm/chat-model-resolver.ts, called from
+ * agents.instance.ts). This is the last resort when none of those is set or
+ * usable:
  *   1. the acting user's per-domain model (Settings > Domains),
  *   2. the acting user's saved global model (user_settings.selected_model),
  *   3. a unit default derived from the configured provider keys.

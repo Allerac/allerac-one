@@ -373,7 +373,14 @@ describe('runChatPipeline', () => {
     expect(emit).toHaveBeenCalledWith({
       type: 'model_fallback',
       model: 'qwen2.5:3b',
+      name: expect.any(String),
       provider: 'ollama',
+      local: true,
+      failedModel: 'gpt-4o',
     });
+    // The server talks to Ollama directly, never through the browser proxy (/api/ollama).
+    const fallbackBaseUrl = (LLMService as jest.Mock).mock.calls[1][1];
+    expect(fallbackBaseUrl.startsWith('http://') || fallbackBaseUrl.startsWith('https://')).toBe(true);
+    expect(fallbackBaseUrl).not.toContain('/api/ollama');
   });
 });

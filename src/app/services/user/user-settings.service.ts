@@ -163,7 +163,8 @@ export class UserSettingsService {
     }
   }
 
-  async saveSelectedModel(userId: string, modelId: string) {
+  /** null clears the main model (the Unit's default then applies). */
+  async saveSelectedModel(userId: string, modelId: string | null) {
     try {
       await pool.query(
         `INSERT INTO user_settings (user_id, selected_model)

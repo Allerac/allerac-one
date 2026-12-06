@@ -1,5 +1,5 @@
 import { domainService } from '@/app/services/domains/domain.service';
-import { domainModelSettingsService } from '@/app/services/domains/domain-model-settings.service';
+import { NoChatModelError, resolveChatModel } from '@/app/services/llm/chat-model-resolver';
 import { ChatService } from '@/app/services/database/chat.service';
 import { executeChatMessage } from '@/app/services/chat/chat-execution.service';
 import { MODELS } from '@/app/services/llm/models';
@@ -57,12 +57,15 @@ export async function sendDomainTestMessage(input: {
     if (!model) throw new Error(`Unknown model "${modelId}"`);
     provider = model.provider as ChatProvider;
   } else {
-    const domainDefault = await domainModelSettingsService.resolveDomainDefault(owner.id, input.domainSlug);
-    if (!domainDefault) {
-      throw new Error(`No model is configured for domain "${input.domainSlug}" — set one first`);
+    // The bot account's configured model: domain model → main model → the Unit's default.
+    try {
+      const configured = await resolveChatModel({ userId: owner.id, domainSlug: input.domainSlug });
+      modelId = configured.modelId;
+      provider = configured.provider;
+    } catch (error) {
+      if (error instanceof NoChatModelError) throw new Error(error.message);
+      throw error;
     }
-    modelId = domainDefault.modelId;
-    provider = domainDefault.provider as ChatProvider;
   }
 
   const conversationId = input.conversationId

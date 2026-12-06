@@ -272,7 +272,8 @@ describe('OnboardingWizard', () => {
           expect(saveSelectedModel).toHaveBeenCalledWith('gpt-5.6-luna');
           expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({ selectedModel: 'gpt-5.6-luna' }));
         });
-        expect(localStorage.getItem('selected_model')).toBe('gpt-5.6-luna');
+        // The server holds the main model now; the browser keeps no copy.
+        expect(localStorage.getItem('selected_model')).toBeNull();
       });
 
       it('should not touch the model when nothing is configured', async () => {

@@ -2,11 +2,10 @@
 
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
-import { MODELS } from '@/app/services/llm/models';
-import type { Message } from '@/app/types';
+import type { Message, MessageModel } from '@/app/types';
+import { withModelEvent } from '@/app/lib/chat-model-events';
 import ChatMessages from '@/app/components/chat/ChatMessages';
 import { AlleracIcon } from '@/app/components/ui/AlleracIcon';
-import { saveSelectedModel } from '@/app/actions/user';
 import { generateClippyBubble } from '@/app/actions/clippy';
 
 // ── Stapler SVG ───────────────────────────────────────────────────────────────
@@ -170,13 +169,10 @@ export default function ClippyAssistant({ userId, defaultSkillName, displayName,
   const [pressed, setPressed] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [bubble, setBubble]     = useState<string | null>(BUBBLES[Math.floor(Math.random() * BUBBLES.length)]);
-  const [messages, setMessages] = useState<Array<{ role: string; content: string; timestamp: Date; responseTime?: number }>>([]);
+  const [messages, setMessages] = useState<Array<{ role: string; content: string; timestamp: Date; responseTime?: number; model?: MessageModel }>>([]);
   const [input, setInput]       = useState('');
   const [sending, setSending]   = useState(false);
   const [convId, setConvId]     = useState<string | null>(null);
-  const [selectedModel, setSelectedModel] = useState(() =>
-    typeof window !== 'undefined' ? localStorage.getItem('selected_model') || 'gemini-2.5-flash' : 'gemini-2.5-flash'
-  );
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef       = useRef<HTMLTextAreaElement>(null);
   const windowRef      = useRef<HTMLDivElement>(null);
@@ -265,8 +261,7 @@ export default function ClippyAssistant({ userId, defaultSkillName, displayName,
         body: JSON.stringify({
           message: text,
           conversationId: convId,
-          model: selectedModel,
-          provider: MODELS.find(m => m.id === selectedModel)?.provider || 'ollama',
+          // The server picks the model (Settings, Domains, the Unit's default).
           defaultSkillName,
           domain,
         }),
@@ -290,7 +285,9 @@ export default function ClippyAssistant({ userId, defaultSkillName, displayName,
           let event: any;
           try { event = JSON.parse(line.slice(6)); } catch { continue; }
 
-          if (event.type === 'token') {
+          if (event.type === 'model' || event.type === 'model_fallback') {
+            setMessages(prev => withModelEvent(prev, event));
+          } else if (event.type === 'token') {
             setMessages(prev => {
               const msgs = [...prev];
               const last = msgs[msgs.length - 1];
@@ -325,7 +322,7 @@ export default function ClippyAssistant({ userId, defaultSkillName, displayName,
       setSending(false);
       inputRef.current?.focus();
     }
-  }, [input, sending, convId, selectedModel, defaultSkillName, domain]);
+  }, [input, sending, convId, defaultSkillName, domain]);
 
   const handleKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
@@ -413,8 +410,6 @@ export default function ClippyAssistant({ userId, defaultSkillName, displayName,
                 <ChatMessages
                   messages={messages as unknown as Message[]}
                   isSending={sending}
-                  selectedModel={selectedModel}
-                  MODELS={MODELS}
                   isDarkMode={false}
                   currentConversationId={convId}
                   userId={userId}

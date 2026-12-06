@@ -7,7 +7,6 @@ import ApiKeysTab from './ApiKeysTab';
 import ControlApiAccessTab from './ControlApiAccessTab';
 import DiscoveryTab from './DiscoveryTab';
 import PreferencesTab from './PreferencesTab';
-import { Model } from '@/app/types';
 
 interface SystemDashboardProps {
   isOpen: boolean;
@@ -16,9 +15,6 @@ interface SystemDashboardProps {
   isDarkMode: boolean;
   userId?: string;
   initialTab?: 'preferences' | 'system' | 'apiKeys' | 'apiAccess' | 'discovery';
-  MODELS?: Model[];
-  selectedModel?: string;
-  setSelectedModel: (modelId: string) => void;
   githubToken: string;
   tavilyApiKey: string;
   googleApiKey: string;
@@ -83,9 +79,6 @@ export default function SystemDashboardModal({
   timezoneInput,
   setTimezoneInput,
   onSaveToken,
-  MODELS = [],
-  selectedModel = '',
-  setSelectedModel,
   userName,
   userEmail,
   isAdmin = false,
@@ -394,9 +387,6 @@ export default function SystemDashboardModal({
             {activeTab === 'preferences' && (
               <PreferencesTab
                 isDarkMode={retroMode || isDarkMode}
-                MODELS={MODELS}
-                selectedModel={selectedModel}
-                setSelectedModel={setSelectedModel}
                 locationInput={locationInput}
                 setLocationInput={setLocationInput}
                 timezoneInput={timezoneInput}

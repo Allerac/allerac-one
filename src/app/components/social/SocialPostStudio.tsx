@@ -12,6 +12,7 @@ import {
 import type { TikTokCreatorInfo, TikTokPrivacyLevel } from '@/app/services/tiktok/tiktok-api.service';
 import ImageEditModal from '@/app/components/instagram/ImageEditModal';
 import { MODELS } from '@/app/services/llm/models';
+import { useChatModel } from '@/app/hooks/useChatModel';
 import InstagramSettings from '@/app/components/settings/InstagramSettings';
 import TikTokSettings from '@/app/components/settings/TikTokSettings';
 
@@ -123,15 +124,17 @@ export default function SocialPostStudio({
   const [copySuccess, setCopySuccess] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Captions use the configured main model (Settings), when it is one this studio supports.
+  const configuredModel = useChatModel();
   useEffect(() => {
-    const saved = localStorage.getItem('selected_model');
-    if (saved) {
-      const model = MODELS.find(m => m.id === saved);
-      if (model) {
-        setSelectedModel(saved);
-        setSelectedProvider(model.provider as 'github' | 'gemini' | 'anthropic' | 'ollama');
-      }
+    const model = MODELS.find(m => m.id === configuredModel);
+    if (model && ['github', 'gemini', 'anthropic', 'ollama'].includes(model.provider)) {
+      setSelectedModel(model.id);
+      setSelectedProvider(model.provider as 'github' | 'gemini' | 'anthropic' | 'ollama');
     }
+  }, [configuredModel]);
+
+  useEffect(() => {
     const savedInstructions = localStorage.getItem('ig_purchase_instructions');
     if (savedInstructions !== null) setPurchaseInstructions(savedInstructions);
     getInstagramRefSettings().then((r) => {

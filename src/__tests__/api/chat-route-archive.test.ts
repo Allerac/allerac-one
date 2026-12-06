@@ -11,8 +11,12 @@ jest.mock('@/app/lib/auth-session', () => ({
   assertDomainAccess: jest.fn(async () => undefined),
   authenticationErrorResponse: jest.fn(() => null),
 }));
-jest.mock('@/app/services/domains/domain-model-settings.service', () => ({
-  domainModelSettingsService: { resolve: jest.fn(async () => ({ modelId: 'gpt-4o', provider: 'github' })) },
+jest.mock('@/app/services/llm/chat-model-resolver', () => ({
+  ...jest.requireActual('@/app/services/llm/chat-model-resolver'),
+  resolveChatModel: jest.fn(async () => ({
+    modelId: 'gpt-4o', provider: 'github', source: 'user', temperature: 0.7, maxTokens: 2000,
+    fallbackModelId: null, localOnly: false, skipped: [],
+  })),
 }));
 jest.mock('@/app/lib/operation-limiter', () => ({
   acquireOperationLimit: jest.fn(() => ({ allowed: false })),
@@ -46,7 +50,7 @@ import { POST } from '@/app/api/chat/route';
 const ARCHIVED = '0f8fad5b-d9cb-469f-a165-70867728950e';
 const post = (body: Record<string, unknown>) => POST(new Request('http://x/api/chat', {
   method: 'POST',
-  body: JSON.stringify({ message: 'hi', model: 'gpt-4o', provider: 'github', domain: 'chat', ...body }),
+  body: JSON.stringify({ message: 'hi', domain: 'chat', ...body }),
 }));
 
 describe('/api/chat archive rule', () => {

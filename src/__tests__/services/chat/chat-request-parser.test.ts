@@ -29,12 +29,17 @@ describe('parseChatRequestBody', () => {
     null,
     {},
     { message: '', model: 'x', provider: 'ollama' },
-    { message: 'x', model: '../bad', provider: 'ollama' },
-    { message: 'x', model: 'valid', provider: 'unknown' },
     { message: 'x', model: 'valid', provider: 'ollama', domain: '../admin' },
     { message: 'x', model: 'valid', provider: 'ollama', imageAttachments: [{ url: 'http://private/image' }] },
   ])('rejects invalid input %#', (input) => {
     expect(() => parseChatRequestBody(input)).toThrow(InvalidChatRequestError);
+  });
+
+  test('ignores a model or provider sent by an older page (the server picks the model)', () => {
+    const parsed = parseChatRequestBody({ message: 'x', model: '../bad', provider: 'unknown' });
+    expect(parsed).toEqual(expect.objectContaining({ message: 'x', domain: 'chat' }));
+    expect(parsed).not.toHaveProperty('model');
+    expect(parsed).not.toHaveProperty('provider');
   });
 });
 

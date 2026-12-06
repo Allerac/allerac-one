@@ -19,6 +19,7 @@ import type {
   SecretSystemSettingKey,
 } from '@/app/services/system/system-settings.service';
 import ApiKeyField from '@/app/components/settings/ApiKeyField';
+import { MODELS } from '@/app/services/llm/models';
 import TerminalAccessControl from './TerminalAccessControl';
 import type { ApiKeyProvider } from '@/app/actions/api-keys';
 import type { AdminIntegration } from './integrations';
@@ -71,6 +72,7 @@ export default function AdminClient({
   const [secretDrafts, setSecretDrafts] = useState<Partial<Record<SecretSystemSettingKey, string>>>({});
   const [pendingClears, setPendingClears] = useState<SecretSystemSettingKey[]>([]);
   const [fromEmailDraft, setFromEmailDraft] = useState<string>(initialSystemSettings.resend_from_email ?? '');
+  const [chatModelDraft, setChatModelDraft] = useState<string>(initialSystemSettings.default_chat_model ?? '');
   const [sysSettingsPending, setSysSettingsPending] = useState(false);
   const [sysSettingsMsg, setSysSettingsMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -319,7 +321,7 @@ export default function AdminClient({
     setSysSettingsPending(true);
     setSysSettingsMsg(null);
     const result = await adminActions.saveSystemSettings({
-      values: { ...secretDrafts, resend_from_email: fromEmailDraft },
+      values: { ...secretDrafts, resend_from_email: fromEmailDraft, default_chat_model: chatModelDraft },
       clear: pendingClears.filter(key => !secretDrafts[key]?.trim()),
     });
     setSysSettingsPending(false);
@@ -328,6 +330,7 @@ export default function AdminClient({
       setSecretDrafts({});
       setPendingClears([]);
       setFromEmailDraft(result.settings.resend_from_email ?? '');
+      setChatModelDraft(result.settings.default_chat_model ?? '');
       setSysSettingsMsg({ ok: true, text: 'Saved.' });
     } else {
       setSysSettingsMsg({ ok: false, text: result.error });
@@ -926,6 +929,30 @@ export default function AdminClient({
                   helpText="Default key for cloud text-to-speech."
                 />
               </div>
+            </div>
+
+            {/* Default chat model */}
+            <div className={`border-t pt-5 ${d ? 'border-gray-700' : 'border-gray-200'}`}>
+              <p className={`text-xs font-semibold uppercase tracking-wider mb-4 ${textMuted}`}>Default chat model</p>
+              <select
+                value={chatModelDraft}
+                onChange={e => setChatModelDraft(e.target.value)}
+                className={`${inputCls} max-w-full sm:max-w-md`}
+                aria-label="Default chat model"
+              >
+                <option value="">None</option>
+                {(['ollama', 'anthropic', 'openai', 'gemini', 'github'] as const).map(provider => {
+                  const models = MODELS.filter(m => m.provider === provider);
+                  return models.length === 0 ? null : (
+                    <optgroup key={provider} label={provider === 'ollama' ? 'Local (Ollama)' : provider}>
+                      {models.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+                    </optgroup>
+                  );
+                })}
+              </select>
+              <p className={`text-xs mt-1.5 ${textMuted}`}>
+                Answers when a user has no main model, when theirs cannot run (no key, not downloaded), and as the fallback if a model fails mid-answer. A cloud model here can take over a local conversation; local-only domains never use it.
+              </p>
             </div>
 
             {/* Agents */}

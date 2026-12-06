@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useTransition } from 'react';
+import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { useLocale } from 'next-intl';
 import { Conversation } from '../../types';
@@ -11,6 +11,7 @@ import { AlleracLogo } from '../ui/AlleracLogo';
 import { updateLanguage } from '@/app/actions/user';
 import UserCreditBalance from '@/app/components/credits/UserCreditBalance';
 import { MODELS } from '@/app/services/llm/models';
+import { useChatModel } from '@/app/hooks/useChatModel';
 import UnitConnectionsLinks from './UnitConnectionsLinks';
 
 const LANGUAGES = [
@@ -78,17 +79,8 @@ export default function SidebarMobile({
   const btn = `w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors ${d ? 'text-gray-400 hover:bg-gray-800' : 'text-gray-500 hover:bg-gray-100'}`;
   const initials = (userName || userEmail || '?').slice(0, 2).toUpperCase();
   const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const [currentModelId, setCurrentModelId] = useState('gemini-2.5-flash');
-
-  useEffect(() => {
-    const read = () => {
-      const saved = localStorage.getItem('selected_model');
-      if (saved) setCurrentModelId(saved);
-    };
-    read();
-    window.addEventListener('storage', read);
-    return () => window.removeEventListener('storage', read);
-  }, []);
+  // The model chats here are set to use (Settings / Domains / the Unit's default).
+  const currentModelId = useChatModel(inboxDomainId);
 
   const currentModel = MODELS.find(m => m.id === currentModelId);
 

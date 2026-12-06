@@ -2,7 +2,6 @@
 
 import { useTheme } from '@/app/context/ThemeContext';
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { MODELS } from '@/app/services/llm/models';
 import type { Message, Conversation } from '@/app/types';
 import { DomainProvider } from '@/app/context/DomainContext';
 import { useConversations } from '@/app/hooks/useConversations';
@@ -60,7 +59,7 @@ export default function CodeClient({ userId, userName, userEmail, isAdmin, defau
   }, []);
 
   const {
-    input, setInput, sending, selectedModel, setSelectedModel,
+    input, setInput, sending,
     convId, isAgentMode, toggleAgentMode, githubToken,
     messagesEndRef, lastToolCall, setLastToolCall,
     send, handleKeyPress,
@@ -201,9 +200,7 @@ export default function CodeClient({ userId, userName, userEmail, isAdmin, defau
                         inputMessage={input} setInputMessage={setInput}
                         handleKeyPress={handleKeyPress} handleSendMessage={send}
                         isSending={sending} githubToken={githubToken} isDarkMode={d}
-                        setIsDocumentModalOpen={() => {}} selectedModel={selectedModel}
-                        setSelectedModel={setSelectedModel}
-                        MODELS={MODELS} githubConfigured ollamaConnected googleConfigured anthropicConfigured
+                        setIsDocumentModalOpen={() => {}}
                         isAgentMode={isAgentMode} onToggleAgentMode={toggleAgentMode}
                       />
                     </div>
@@ -213,7 +210,7 @@ export default function CodeClient({ userId, userName, userEmail, isAdmin, defau
                     <div className={`flex-1 overflow-y-auto ${d ? 'bg-gray-900' : 'bg-white'}`}>
                       <ChatMessages
                         messages={messages as unknown as Message[]} isSending={sending}
-                        selectedModel={selectedModel} MODELS={MODELS} isDarkMode={d}
+                        isDarkMode={d}
                         currentConversationId={convId} userId={userId} githubToken={githubToken}
                         messagesEndRef={messagesEndRef} domainSlug="code"
                       />
@@ -238,9 +235,7 @@ export default function CodeClient({ userId, userName, userEmail, isAdmin, defau
                         inputMessage={input} setInputMessage={setInput}
                         handleKeyPress={handleKeyPress} handleSendMessage={send}
                         isSending={sending} githubToken={githubToken} isDarkMode={d}
-                        setIsDocumentModalOpen={() => {}} selectedModel={selectedModel}
-                        setSelectedModel={setSelectedModel}
-                        MODELS={MODELS} githubConfigured ollamaConnected googleConfigured anthropicConfigured
+                        setIsDocumentModalOpen={() => {}}
                         isAgentMode={isAgentMode} onToggleAgentMode={toggleAgentMode}
                       />
                     </div>

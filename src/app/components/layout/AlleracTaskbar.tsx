@@ -10,6 +10,7 @@ import { updateLanguage } from '@/app/actions/user';
 import { getMyCreditBalance } from '@/app/actions/credits';
 import type { CreditBalance } from '@/app/services/credits/credit.service';
 import { MODELS } from '@/app/services/llm/models';
+import { useChatModel } from '@/app/hooks/useChatModel';
 
 const LANGUAGES = [
   { code: 'en', label: 'English'   },
@@ -55,7 +56,8 @@ export default function AlleracTaskbar({ domainKey, domainIcon, userName, userEm
   const [openDomains, setOpenDomains] = useState<string[]>([]);
   const [windowsOpen, setWindowsOpen]           = useState(false);
   const [isMobile, setIsMobile]                 = useState(false);
-  const [currentModelId, setCurrentModelId]     = useState<string>('gemini-2.5-flash');
+  // The model chats here are set to use (Settings / Domains / the Unit's default).
+  const currentModelId = useChatModel(domainKey === 'hub' ? null : domainKey);
 
   const startRef   = useRef<HTMLDivElement>(null);
   const userRef    = useRef<HTMLDivElement>(null);
@@ -66,16 +68,6 @@ export default function AlleracTaskbar({ domainKey, domainIcon, userName, userEm
     check();
     window.addEventListener('resize', check);
     return () => window.removeEventListener('resize', check);
-  }, []);
-
-  useEffect(() => {
-    const read = () => {
-      const saved = localStorage.getItem('selected_model');
-      if (saved) setCurrentModelId(saved);
-    };
-    read();
-    window.addEventListener('storage', read);
-    return () => window.removeEventListener('storage', read);
   }, []);
 
   // ── Clock ─────────────────────────────────────────────────────────────────

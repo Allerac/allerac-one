@@ -137,7 +137,21 @@
     "googleNotConfigured": "Google API key not configured. Add it in Settings.",
     "githubNotConfigured": "GitHub token not configured. Add it in Settings.",
     "anthropicNotConfigured": "Anthropic API key not configured. Add it in Settings.",
-    "stoppedByUser": "Generation stopped by user."
+    "stoppedByUser": "Generation stopped by user.",
+    "model": {
+      "answeredBy": "{name} · {where}",
+      "local": "local",
+      "cloud": "cloud",
+      "fallbackFrom": "⚠ {failed} failed; this model took over",
+      "fallback": "⚠ answered by the fallback model",
+      "skipped": "skipped: {list}",
+      "reasons": {
+        "unknown_model": "no longer available",
+        "missing_key": "no API key",
+        "not_installed": "not downloaded in Ollama",
+        "local_only": "cloud not allowed in this domain"
+      }
+    }
   },
   "home": {
     "greeting": "Hello, {name}!",
@@ -1008,5 +1022,21 @@
       "connected": "Connected",
       "notConnected": "Not connected"
     }
+  },
+  "chatModelSettings": {
+    "title": "Main model",
+    "loading": "Loading…",
+    "loadFailed": "Could not load the model.",
+    "hint": "Used in all your chats (web, Clippy, panels, Telegram), except in domains with their own model. Saves when you pick.",
+    "notSetUnit": "None picked: your chats use the Unit's default, {model}.",
+    "notSetNoUnit": "None picked and the Unit has no default model: pick one so the chat can answer.",
+    "useUnitDefault": "Use the Unit's default ({model})",
+    "clear": "Clear",
+    "saved": "Saved.",
+    "saveFailed": "Could not save.",
+    "domainsTitle": "Domains with their own model:",
+    "useMainModel": "use the main model",
+    "localOnly": "(local only: change it in Domains)",
+    "openDomains": "Open Domains"
   }
 }

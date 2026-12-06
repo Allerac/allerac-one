@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import BenchmarkPanel from '@/app/components/system/BenchmarkPanel';
 import { useTheme } from '@/app/context/ThemeContext';
 import { MODELS } from '@/app/services/llm/models';
+import { useChatModel } from '@/app/hooks/useChatModel';
 
 interface Props {
   userId: string;
@@ -13,13 +14,14 @@ interface Props {
 export default function BenchmarkClient({ userId }: Props) {
   const { isDark, toggleDark } = useTheme();
   const [selectedModel, setSelectedModel] = useState(MODELS[0]?.id ?? '');
+  // Start from the configured main model (Settings), once it arrives.
+  const configuredModel = useChatModel();
 
   useEffect(() => {
-    const savedModel = localStorage.getItem('selected_model');
-    if (savedModel && MODELS.some((model) => model.id === savedModel)) {
-      setSelectedModel(savedModel);
+    if (configuredModel && MODELS.some((model) => model.id === configuredModel)) {
+      setSelectedModel(configuredModel);
     }
-  }, []);
+  }, [configuredModel]);
 
   return (
     <main className={`flex h-dvh flex-col ${isDark ? 'bg-gray-900 text-gray-100' : 'bg-white text-gray-900'}`}>
