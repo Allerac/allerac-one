@@ -57,7 +57,7 @@ export default function AgentShell({ activeKey, isAdmin, localName = 'This Unit'
           <AgentsInboxSection isDark={d} domainId={DOMAIN} activeKey={activeKey} onNavigate={close} onListing={setListing} />
         ) : (
           <div className="px-4 pt-4">
-            <AgentList agents={[]} self={fallbackSelfAgent(localName)} archived={[]} isDark={d} activeKey={activeKey}
+            <AgentList agents={[]} self={fallbackSelfAgent(localName)} isDark={d} activeKey={activeKey}
               onNavigate={href => { router.push(href); close(); }} />
           </div>
         )}

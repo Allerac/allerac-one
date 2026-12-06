@@ -239,6 +239,7 @@ copy (remote delete deferred to P5).
 ## Agents UI redesign
 
 - The sidebar **Agents** section is a flat list of remote agents sorted by activity (unread first, then most recent). Each row shows the agent avatar with a status dot from the unit heartbeat (online / degraded / offline), the unit emoji and name, a short role, the last activity and an unread badge. Local domains are no longer listed; `home.agents` is always empty.
+- The sidebar shows three foldable groups: **Agents** (this Unit's own agent), **Remote agents** (the list above, with the total unread badge) and **Archived** (threads of unpaired Units, folded by default). Groups with nothing in them are hidden. The collapsed icon rail draws a line between this Unit's agent and the remote ones. On the agents page, **Bots** (this Unit's bots, `ALLERAC_BOTS=true`) comes first.
 - Remote chats open full page at `/agents/<unit>/<agent>?thread=<id>` (admins only, 404 otherwise), with a thread switcher (a bottom sheet on phones), rename/delete, load older, retry and the async "waiting for <unit>…" state. On phones the agent list is a drawer.
 - Remote replies render as markdown with raw HTML dropped, only `http`, `https` and `mailto` links, and images shown as links.
 - Old `/chat?inboxThread=<id>` links redirect to the new view.

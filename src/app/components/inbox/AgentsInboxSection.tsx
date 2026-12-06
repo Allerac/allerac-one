@@ -1,9 +1,9 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import { sidebarHeaderClass } from '@/app/components/layout/SidebarRow';
-import AgentList from './AgentList';
+import AgentList, { ArchivedThreads, archivedThreadCount } from './AgentList';
 import { UnreadBadge } from './AgentRow';
 import { flattenAgents, selfAgent } from './agents-format';
 import { inboxApi, type InboxListing, type InboxUpdates } from './inbox-api';
@@ -27,16 +27,43 @@ interface Props {
   onListing?: (listing: InboxListing) => void;
 }
 
+/** A sidebar group with a header that folds it. */
+function SidebarGroup({ title, isDark, testId, badge, defaultOpen = true, children }: {
+  title: string;
+  isDark: boolean;
+  testId: string;
+  badge?: ReactNode;
+  defaultOpen?: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <section aria-label={title} data-testid={testId}>
+      <button type="button" onClick={() => setOpen(value => !value)} className="group mb-2 flex w-full items-center justify-between px-2" aria-expanded={open}>
+        <span className="flex items-center gap-2">
+          <span className={sidebarHeaderClass(isDark)}>{title}</span>
+          {badge}
+        </span>
+        <svg className={`h-3.5 w-3.5 transition-all duration-200 ${open ? '' : '-rotate-90'} ${isDark ? 'text-gray-500' : 'text-gray-400'}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+        </svg>
+      </button>
+      {open && children}
+    </section>
+  );
+}
+
 /**
- * Sidebar "Agents" section: every agent exposed by paired units, one row each,
- * unread first. Local domains are not listed (the domain switcher has them).
- * Admin only; the parent decides visibility with canUseInbox().
+ * Sidebar agents, in three groups: "Agents" (this Unit's own), "Remote
+ * agents" (exposed by paired Units, one row each, unread first) and
+ * "Archived" (threads of Units no longer paired, folded). Local domains are
+ * not listed (the domain switcher has them). Admin only; the parent decides
+ * visibility with canUseInbox().
  */
 export default function AgentsInboxSection({ isDark: d, domainId, collapsed = false, activeKey = null, onNavigate, onListing }: Props) {
   const router = useRouter();
   const [listing, setListing] = useState<InboxListing | null>(null);
   const [updates, setUpdates] = useState<InboxUpdates | null>(null);
-  const [expanded, setExpanded] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const onListingRef = useRef(onListing);
   useEffect(() => { onListingRef.current = onListing; }, [onListing]);
@@ -87,26 +114,29 @@ export default function AgentsInboxSection({ isDark: d, domainId, collapsed = fa
   if (collapsed) {
     return (
       <div className="mb-2 px-2" data-testid="agents-inbox">
-        <AgentList agents={agents} self={self} archived={[]} isDark={d} activeKey={activeKey} collapsed onNavigate={navigate} />
+        <AgentList agents={agents} self={self} isDark={d} activeKey={activeKey} collapsed onNavigate={navigate} />
       </div>
     );
   }
 
   return (
-    <div className="px-4 pt-4" data-testid="agents-inbox">
-      <button type="button" onClick={() => setExpanded(value => !value)} className="group mb-2 flex w-full items-center justify-between px-2" aria-expanded={expanded}>
-        <span className="flex items-center gap-2">
-          <span className={sidebarHeaderClass(d)}>Agents</span>
-          <UnreadBadge count={totalUnread} testId="total-unread" />
-        </span>
-        <svg className={`h-3.5 w-3.5 transition-all duration-200 ${expanded ? '' : '-rotate-90'} ${d ? 'text-gray-500' : 'text-gray-400'}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-        </svg>
-      </button>
-      {expanded && (
-        <div className="max-h-[45vh] overflow-y-auto">
-          <AgentList agents={agents} self={self} archived={archived} isDark={d} activeKey={activeKey} onNavigate={navigate} />
-        </div>
+    <div className="space-y-3 px-4 pt-4" data-testid="agents-inbox">
+      {self && (
+        <SidebarGroup title="Agents" isDark={d} testId="agents-local">
+          <AgentList agents={[]} self={self} isDark={d} activeKey={activeKey} onNavigate={navigate} />
+        </SidebarGroup>
+      )}
+      {agents.length > 0 && (
+        <SidebarGroup title="Remote agents" isDark={d} testId="agents-remote" badge={<UnreadBadge count={totalUnread} testId="total-unread" />}>
+          <div className="max-h-[45vh] overflow-y-auto">
+            <AgentList agents={agents} isDark={d} activeKey={activeKey} onNavigate={navigate} />
+          </div>
+        </SidebarGroup>
+      )}
+      {archived.length > 0 && (
+        <SidebarGroup title={`Archived (${archivedThreadCount(archived)})`} isDark={d} testId="agents-archived" defaultOpen={false}>
+          <ArchivedThreads archived={archived} isDark={d} onNavigate={navigate} />
+        </SidebarGroup>
       )}
       {error && <p className="px-2 text-xs text-red-500">{error}</p>}
     </div>

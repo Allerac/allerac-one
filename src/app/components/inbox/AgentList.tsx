@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import SidebarRow from '@/app/components/layout/SidebarRow';
 import AgentAvatar from './AgentAvatar';
 import AgentRow from './AgentRow';
@@ -8,10 +8,10 @@ import { agentHref, type AgentItem, type SelfAgentItem } from './agents-format';
 import type { InboxListing } from './inbox-api';
 
 interface Props {
+  /** Agents of paired Units. */
   agents: AgentItem[];
   /** This Unit's own agent, rendered first. */
   self?: SelfAgentItem | null;
-  archived: InboxListing['archived'];
   isDark: boolean;
   activeKey?: string | null;
   collapsed?: boolean;
@@ -44,10 +44,11 @@ function withConfigure(row: ReactNode, href: string | null, label: string, isDar
   );
 }
 
-/** Flat, activity-sorted list of remote agents plus a collapsed "Archived" fold. */
-export default function AgentList({ agents, self = null, archived, isDark, activeKey, collapsed = false, onNavigate }: Props) {
-  const [archivedOpen, setArchivedOpen] = useState(false);
-  const muted = isDark ? 'text-gray-500' : 'text-gray-400';
+/**
+ * This Unit's agent, then the remote agents sorted by activity. When collapsed
+ * (avatars only) a line separates the two.
+ */
+export default function AgentList({ agents, self = null, isDark, activeKey, collapsed = false, onNavigate }: Props) {
   const open = (agent: AgentItem) => onNavigate(agentHref(agent.unitName, agent.slug));
 
   return (
@@ -71,6 +72,9 @@ export default function AgentList({ agents, self = null, archived, isDark, activ
         />,
         self.configureUrl, self.name, isDark, false,
       ))}
+      {collapsed && self && agents.length > 0 && (
+        <hr aria-hidden="true" data-testid="remote-agents-divider" className={`my-1 w-6 ${isDark ? 'border-gray-700' : 'border-gray-200'}`} />
+      )}
       {agents.map(agent => (
         <div key={agent.key}>
           {collapsed
@@ -81,24 +85,33 @@ export default function AgentList({ agents, self = null, archived, isDark, activ
             )}
         </div>
       ))}
-      {!collapsed && archived.length > 0 && (
-        <div className="pt-1">
-          <button type="button" onClick={() => setArchivedOpen(value => !value)} className={`px-3 py-1 text-xs ${muted}`} aria-expanded={archivedOpen}>
-            {archivedOpen ? '▾' : '▸'} Archived ({archived.reduce((sum, group) => sum + group.threads.length, 0)})
-          </button>
-          {archivedOpen && archived.map(group => group.threads.map(thread => (
-            <SidebarRow
-              key={thread.threadId}
-              isDark={isDark}
-              dimmed
-              testId="archived-thread"
-              onClick={() => onNavigate(agentHref(group.name, thread.agentSlug, thread.threadId))}
-              title={thread.title ?? thread.agentSlug}
-              subtitle={`${group.displayName} (unpaired)`}
-            />
-          )))}
-        </div>
-      )}
+    </div>
+  );
+}
+
+export function archivedThreadCount(archived: InboxListing['archived']): number {
+  return archived.reduce((sum, group) => sum + group.threads.length, 0);
+}
+
+/** Read-only threads kept from Units that are no longer paired. */
+export function ArchivedThreads({ archived, isDark, onNavigate }: {
+  archived: InboxListing['archived'];
+  isDark: boolean;
+  onNavigate: (href: string) => void;
+}) {
+  return (
+    <div className="space-y-0.5" data-testid="archived-threads">
+      {archived.map(group => group.threads.map(thread => (
+        <SidebarRow
+          key={thread.threadId}
+          isDark={isDark}
+          dimmed
+          testId="archived-thread"
+          onClick={() => onNavigate(agentHref(group.name, thread.agentSlug, thread.threadId))}
+          title={thread.title ?? thread.agentSlug}
+          subtitle={`${group.displayName} (unpaired)`}
+        />
+      )))}
     </div>
   );
 }
