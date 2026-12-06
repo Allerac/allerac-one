@@ -469,7 +469,7 @@ async function handleChatTurn(
   if (replyText === EMPTY_REPLY_MESSAGE) {
     console.warn(`[ChatHandler] Empty reply from model for conversation ${convId}`);
   }
-  await chatService.saveMessage(convId, 'assistant', replyText);
+  await chatService.saveMessage(convId, 'assistant', replyText, { model: { id: selectedModel } });
 
   // Track skill usage completion
   if (activeSkill) {

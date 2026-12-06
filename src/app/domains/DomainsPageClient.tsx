@@ -5,8 +5,9 @@ import { DOMAINS } from './domains-list';
 import { useRouter } from 'next/navigation';
 import * as skillActions from '@/app/actions/skills';
 import * as domainActions from '@/app/actions/domains';
+import { getChatModelOverview } from '@/app/actions/user';
 import { useTheme } from '@/app/context/ThemeContext';
-import { DomainToolbar, SystemPromptPanel, ToolsPanel, type EditingState, type Skill } from '@/app/components/domains/DomainSkillEditor';
+import { DomainToolbar, SystemPromptPanel, ToolsPanel, type DomainModelSettings, type EditingState, type Skill } from '@/app/components/domains/DomainSkillEditor';
 import DomainSkillChatPanel from '@/app/components/domains/DomainSkillChatPanel';
 import SkillImprovementsPanel from '@/app/components/domains/SkillImprovementsPanel';
 
@@ -32,9 +33,10 @@ export default function DomainsPageClient({ enabledSlugs }: { enabledSlugs?: str
   const [editing, setEditing] = useState<EditingState | null>(null);
   const [loadingEdit, setLoadingEdit] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [globalModelId] = useState<string | null>(
-    () => typeof window !== 'undefined' ? localStorage.getItem('selected_model') : null
-  );
+  // What "inherit" means here: the user's main model (Settings), else the Unit's default.
+  const [globalModelId, setGlobalModelId] = useState<string | null>(null);
+  // The domain's model settings as loaded, so Save only writes them when they changed.
+  const [savedModelSettings, setSavedModelSettings] = useState<DomainModelSettings | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileTab>('prompt');
   const [improvementsOpen, setImprovementsOpen] = useState(false);
 
@@ -51,6 +53,9 @@ export default function DomainsPageClient({ enabledSlugs }: { enabledSlugs?: str
 
   useEffect(() => {
     load();
+    getChatModelOverview()
+      .then(overview => setGlobalModelId(overview.mainModelId ?? overview.unitModelId))
+      .catch(() => setGlobalModelId(null));
   }, []);
 
   const getBinding = (slug: string) => bindings.find(b => b.domain_slug === slug);
@@ -66,6 +71,7 @@ export default function DomainsPageClient({ enabledSlugs }: { enabledSlugs?: str
       domainActions.getDomainModelSettings(domain.slug),
     ]);
     setEditing({ domain, skillId, content: skill?.content || '', tools, modelSettings });
+    setSavedModelSettings(modelSettings);
     setLoadingEdit(false);
   };
 
@@ -89,10 +95,14 @@ export default function DomainsPageClient({ enabledSlugs }: { enabledSlugs?: str
     if (!editing) return;
     setSaving(true);
     await skillActions.setDomainSkillDefault(editing.domain.slug, editing.skillId);
-    await domainActions.saveDomainModelSettings({
-      domainSlug: editing.domain.slug,
-      ...editing.modelSettings,
-    });
+    // Only an explicit change in "Model" writes the domain's model.
+    if (JSON.stringify(editing.modelSettings) !== JSON.stringify(savedModelSettings)) {
+      await domainActions.saveDomainModelSettings({
+        domainSlug: editing.domain.slug,
+        ...editing.modelSettings,
+      });
+      setSavedModelSettings(editing.modelSettings);
+    }
     if (editing.skillId) {
       await Promise.all([
         skillActions.updateSkill(editing.skillId, { systemPrompt: editing.content }),
@@ -125,6 +135,7 @@ export default function DomainsPageClient({ enabledSlugs }: { enabledSlugs?: str
       domainActions.getDomainModelSettings(domainSlug),
     ]);
     setEditing({ domain, skillId, content: skill?.content || '', tools, modelSettings });
+    setSavedModelSettings(modelSettings);
     setLoadingEdit(false);
     setMobileTab('assistant');
   };

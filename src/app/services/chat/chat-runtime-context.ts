@@ -3,12 +3,7 @@ import { SystemSettingsService } from '@/app/services/system/system-settings.ser
 import { UserSettingsService } from '@/app/services/user/user-settings.service';
 import { resolveTimeZone } from '@/app/lib/timezone';
 import type { ChatProvider } from './chat-request-parser';
-
-const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL || 'http://host.docker.internal:11434';
-const GITHUB_BASE_URL = 'https://models.inference.ai.azure.com';
-const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
-const ANTHROPIC_BASE_URL = 'https://api.anthropic.com';
-const OPENAI_BASE_URL = 'https://api.openai.com/v1';
+import { credentialsFrom, providerBaseUrl } from '@/app/services/llm/provider-credentials';
 
 const userSettingsService = new UserSettingsService();
 const systemSettingsService = new SystemSettingsService();
@@ -29,17 +24,7 @@ export async function loadChatRuntimeContext(
     userSettingsService.loadUserSettings(userId),
     systemSettingsService.loadAll(),
   ]);
-  const githubToken = settings?.github_token
-    || systemSettings.github_token
-    || process.env.GITHUB_TOKEN
-    || '';
-  const tavilyApiKey = settings?.tavily_api_key
-    || systemSettings.tavily_api_key
-    || process.env.TAVILY_API_KEY
-    || undefined;
-  const googleApiKey = settings?.google_api_key || systemSettings.google_api_key || '';
-  const anthropicApiKey = settings?.anthropic_api_key || systemSettings.anthropic_api_key || process.env.ANTHROPIC_API_KEY || '';
-  const openaiApiKey = settings?.openai_api_key || systemSettings.openai_api_key || process.env.OPENAI_API_KEY || '';
+  const { githubToken, tavilyApiKey, googleApiKey, anthropicApiKey, openaiApiKey } = credentialsFrom(settings, systemSettings);
 
   if (provider === 'anthropic' && !anthropicApiKey) {
     throw new ChatProviderConfigurationError(
@@ -74,11 +59,7 @@ export async function loadChatRuntimeContext(
     }
   }
 
-  const modelBaseUrl = provider === 'ollama' ? OLLAMA_BASE_URL
-    : provider === 'gemini' ? GEMINI_BASE_URL
-      : provider === 'anthropic' ? ANTHROPIC_BASE_URL
-        : provider === 'openai' ? OPENAI_BASE_URL
-          : GITHUB_BASE_URL;
+  const modelBaseUrl = providerBaseUrl(provider);
 
   return {
     githubToken,

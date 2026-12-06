@@ -6,6 +6,7 @@ import { getOrCreatePrimaryConversation, insertTopicMarker } from '@/app/service
 import { executeChatMessage } from '@/app/services/chat/chat-execution.service';
 import type { ChatProvider } from '@/app/services/chat/chat-request-parser';
 import { domainModelSettingsService } from '@/app/services/domains/domain-model-settings.service';
+import { NoChatModelError, resolveChatModel } from '@/app/services/llm/chat-model-resolver';
 import { SystemSettingsService } from '@/app/services/system/system-settings.service';
 import { UserSettingsService } from '@/app/services/user/user-settings.service';
 import { AgentsService } from './agents.service';
@@ -109,11 +110,21 @@ export const agentsService = new AgentsService({
       );
       return (result.rowCount ?? 0) > 0;
     },
-    resolveModel: (userId, slug) => resolveFederationModel({
-      domainDefault: (id, domain) => domainModelSettingsService.resolveDomainDefault(id, domain),
-      userSelectedModel: async id => (await userSettingsService.loadUserSettings(id))?.selected_model ?? null,
-      configuredProviders,
-    }, userId, slug),
+    // The same rule as every chat (services/llm/chat-model-resolver.ts); with no
+    // main model and no Unit default, the provider-derived default below.
+    resolveModel: async (userId, slug) => {
+      try {
+        const model = await resolveChatModel({ userId, domainSlug: slug });
+        return { modelId: model.modelId, provider: model.provider, source: model.source === 'bot' ? 'domain' : model.source };
+      } catch (error) {
+        if (!(error instanceof NoChatModelError)) throw error;
+        return resolveFederationModel({
+          domainDefault: (id, domain) => domainModelSettingsService.resolveDomainDefault(id, domain),
+          userSelectedModel: async id => (await userSettingsService.loadUserSettings(id))?.selected_model ?? null,
+          configuredProviders,
+        }, userId, slug);
+      }
+    },
     async runChat(input) {
       const result = await executeChatMessage({
         ...input,

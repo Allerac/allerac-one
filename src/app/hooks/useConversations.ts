@@ -2,6 +2,8 @@
 
 import { useState, useCallback, useEffect } from 'react';
 import * as chatActions from '@/app/actions/chat';
+import type { MessageModel } from '@/app/types';
+import { modelFromHistory } from '@/app/lib/chat-model-events';
 
 export interface ConvItem {
   id: string;
@@ -18,6 +20,8 @@ export interface ChatMessage {
   timestamp: Date;
   responseTime?: number;
   actions?: any[];
+  /** The model that wrote an assistant reply. */
+  model?: MessageModel;
 }
 
 export function useConversations(userId: string, domainSlug: string) {
@@ -35,7 +39,10 @@ export function useConversations(userId: string, domainSlug: string) {
   const selectConversation = useCallback(async (convId: string) => {
     const data = await chatActions.loadMessages(convId);
     setMessages(
-      (data || []).map((m: any) => ({ role: m.role as 'user' | 'assistant', content: m.content, timestamp: new Date() }))
+      (data || []).map((m: any) => {
+        const model = m.role === 'assistant' ? modelFromHistory(m) : undefined;
+        return { role: m.role as 'user' | 'assistant', content: m.content, timestamp: new Date(), ...(model ? { model } : {}) };
+      })
     );
     setCurrentConvId(convId);
   }, []);

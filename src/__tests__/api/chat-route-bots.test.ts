@@ -14,10 +14,12 @@ jest.mock('@/app/lib/auth-session', () => ({
   assertDomainAccess: (...args: unknown[]) => mockAssertDomainAccess(...args),
   authenticationErrorResponse: jest.fn(() => null),
 }));
-jest.mock('@/app/services/domains/domain-model-settings.service', () => ({
-  domainModelSettingsService: {
-    resolve: jest.fn(async () => ({ modelId: 'gpt-4o', provider: 'github', temperature: 0.7, maxTokens: 2000, fallbackModelId: 'gpt-4o-mini' })),
-  },
+jest.mock('@/app/services/llm/chat-model-resolver', () => ({
+  ...jest.requireActual('@/app/services/llm/chat-model-resolver'),
+  resolveChatModel: jest.fn(async () => ({
+    modelId: 'gpt-4o', provider: 'github', source: 'user', temperature: 0.7, maxTokens: 2000,
+    fallbackModelId: 'gpt-4o-mini', localOnly: false, skipped: [],
+  })),
 }));
 jest.mock('@/app/lib/operation-limiter', () => ({
   acquireOperationLimit: jest.fn(() => ({ allowed: true, headers: {}, lease: { release: jest.fn() } })),
@@ -72,6 +74,8 @@ jest.mock('@/app/services/agent/unit-agents.repository', () => ({
 
 import { POST } from '@/app/api/chat/route';
 import type { UnitAgent } from '@/app/services/agent/unit-agents';
+import { ChatService } from '@/app/services/database/chat.service';
+import { NoChatModelError, resolveChatModel } from '@/app/services/llm/chat-model-resolver';
 
 const doctor = (patch: Partial<UnitAgent> = {}): UnitAgent => ({
   id: 'id', slug: 'doctor', displayName: 'Gian Doctor', emoji: null, avatarUrl: null, role: 'your health',
@@ -83,7 +87,7 @@ const doctor = (patch: Partial<UnitAgent> = {}): UnitAgent => ({
 
 const post = (domain: string) => POST(new Request('http://x/api/chat', {
   method: 'POST',
-  body: JSON.stringify({ message: 'hi', model: 'gpt-4o', provider: 'github', domain }),
+  body: JSON.stringify({ message: 'hi', domain }),
 }));
 const drain = async (response: Response) => response.text();
 
@@ -182,5 +186,57 @@ describe('/api/chat with bots', () => {
     await drain(await post('health'));
     expect(mockGetUnitAgent).toHaveBeenCalledWith('health');
     expect(mockAssertDomainAccess).toHaveBeenCalledWith(expect.anything(), 'health');
+  });
+});
+
+describe('/api/chat model', () => {
+  const events = (text: string) => text.split('\n')
+    .filter((line) => line.startsWith('data: '))
+    .map((line) => JSON.parse(line.slice(6)) as Record<string, unknown>);
+  const savedReply = () => {
+    const service = (ChatService as unknown as jest.Mock).mock.results[0].value as { saveMessage: jest.Mock };
+    return service.saveMessage.mock.calls.filter((call) => call[1] === 'assistant').pop();
+  };
+
+  beforeEach(() => {
+    mockUser.mockResolvedValue({ id: 'admin-1', is_admin: true, name: 'Gian' });
+    mockAssertDomainAccess.mockReset().mockResolvedValue(undefined);
+    mockGetUnitAgent.mockReset().mockResolvedValue(null);
+    mockListUnitAgents.mockReset().mockResolvedValue([]);
+    mockResolveTools.mockReset().mockResolvedValue([]);
+    mockResolveSkill.mockReset().mockResolvedValue(null);
+    mockPipeline.mockReset().mockResolvedValue('answer');
+    mockLoadChatSoulIdentity.mockReset().mockResolvedValue({ displayName: 'Napols' });
+  });
+
+  it('says which model answers before the reply and saves it with the reply', async () => {
+    const stream = events(await drain(await post('chat')));
+    const modelIndex = stream.findIndex((event) => event.type === 'model');
+    expect(modelIndex).toBeGreaterThanOrEqual(0);
+    expect(modelIndex).toBeLessThan(stream.findIndex((event) => event.type === 'done'));
+    expect(stream[modelIndex]).toMatchObject({ model: { id: 'gpt-4o', provider: 'github', local: false }, source: 'user', skipped: [] });
+    expect(mockPipeline.mock.calls[0][0]).toMatchObject({ modelId: 'gpt-4o', fallbackModelId: 'gpt-4o-mini' });
+    expect(savedReply()?.[3]).toMatchObject({ model: { id: 'gpt-4o', fallback: false } });
+  });
+
+  it('saves the fallback model when the chosen one failed', async () => {
+    mockPipeline.mockImplementation(async (input: { emit: (event: unknown) => void }) => {
+      input.emit({ type: 'model_fallback', model: 'gpt-4o-mini', provider: 'github', failedModel: 'gpt-4o' });
+      return 'answer';
+    });
+    await drain(await post('chat'));
+    expect(savedReply()?.[3]).toMatchObject({ model: { id: 'gpt-4o-mini', fallback: true } });
+  });
+
+  it('answers with the reason when no configured model can run', async () => {
+    jest.mocked(resolveChatModel).mockRejectedValueOnce(
+      new NoChatModelError([{ modelId: 'gpt-5.6-luna', source: 'user', reason: 'missing_key' }], false),
+    );
+    const response = await post('chat');
+    expect(response.status).toBe(200);
+    const [error] = events(await drain(response));
+    expect(error).toMatchObject({ type: 'error' });
+    expect(error.message).toContain('gpt-5.6-luna');
+    expect(mockPipeline).not.toHaveBeenCalled();
   });
 });

@@ -120,7 +120,7 @@ describe('social page', () => {
 
 describe('tool result page links', () => {
   const base = {
-    isSending: false, selectedModel: 'm', MODELS: [], isDarkMode: false, currentConversationId: 'c', userId: 'u',
+    isSending: false, isDarkMode: false, currentConversationId: 'c', userId: 'u',
     githubToken: '', messagesEndRef: { current: null },
   };
   const msg = (href: string) => [{

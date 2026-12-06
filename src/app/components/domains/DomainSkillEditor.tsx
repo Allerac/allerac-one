@@ -81,7 +81,7 @@ export function DomainToolbar({
           }`}
         >
           Model: {editing.modelSettings.inheritGlobal
-            ? (MODELS.find(m => m.id === globalModelId)?.name ?? 'global')
+            ? (MODELS.find(m => m.id === globalModelId)?.name ?? 'main model')
             : (MODELS.find(m => m.id === editing.modelSettings.modelId)?.name ?? 'Select…')} {modelSettingsOpen ? '▲' : '▼'}
         </button>
 
@@ -121,7 +121,7 @@ export function DomainToolbar({
               })}
               className="accent-indigo-600"
             />
-            <span className={`text-xs ${d ? 'text-gray-300' : 'text-gray-600'}`}>Inherit global model settings</span>
+            <span className={`text-xs ${d ? 'text-gray-300' : 'text-gray-600'}`}>Use my main model (Settings → Preferences)</span>
           </label>
 
           {!editing.modelSettings.inheritGlobal && (

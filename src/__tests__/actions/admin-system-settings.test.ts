@@ -27,6 +27,7 @@ const STORED: SystemSettings = {
   openai_api_key: 'sk-storedopenaikey00000000000004',
   resend_api_key: 're_storedresendkey0000000000005',
   resend_from_email: 'noreply@example.com',
+  default_chat_model: null,
 };
 
 const SECRET_VALUES = Object.entries(STORED)
@@ -112,6 +113,17 @@ describe('saveSystemSettings', () => {
   it('clears the sender address when it is blank', async () => {
     await saveSystemSettings({ values: { resend_from_email: '' } });
     expect(saveAll).toHaveBeenCalledWith({ resend_from_email: '' }, 'admin-1');
+  });
+
+  it('saves the Unit default chat model only when the catalog knows it, and clears it when blank', async () => {
+    expect(await saveSystemSettings({ values: { default_chat_model: 'not-a-model' } })).toEqual({ success: false, error: 'Invalid settings' });
+    expect(saveAll).not.toHaveBeenCalled();
+
+    await saveSystemSettings({ values: { default_chat_model: ' qwen2.5:3b ' } });
+    expect(saveAll).toHaveBeenLastCalledWith({ default_chat_model: 'qwen2.5:3b' }, 'admin-1');
+
+    await saveSystemSettings({ values: { default_chat_model: '' } });
+    expect(saveAll).toHaveBeenLastCalledWith({ default_chat_model: '' }, 'admin-1');
   });
 
   it('rejects unknown keys and invalid values', async () => {

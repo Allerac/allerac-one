@@ -1,151 +1,102 @@
-# LLM Model Selection — Architecture Map
+# LLM Model Selection
 
-How the selected model flows from user choice to API call, and where every decision point lives.
+Which model answers a chat, where that is configured, and how it shows. The
+server decides; the browser never sends a model.
 
----
-
-## Model Registry
-
-**`src/app/services/llm/models.ts`** — single source of truth for all available models.
-
-| ID | Provider | Category |
-|----|----------|----------|
-| `qwen2.5:3b` | ollama | local |
-| `deepseek-r1:7b` | ollama | local |
-| `gemma4` | ollama | local |
-| `gemma4:e2b` | ollama | local |
-| `ministral-3b` | github | cloud |
-| `gpt-4o` | github | cloud |
-| `gemini-2.5-flash` | gemini | cloud |
-| `claude-haiku-4-5-20251001` | anthropic | cloud |
-| `claude-sonnet-4-6` | anthropic | cloud |
-| `claude-opus-4-7` | anthropic | cloud |
-
-Type definition: `src/app/types.ts` — `Model` interface with `provider: 'github' | 'ollama' | 'gemini' | 'anthropic'`.
+The catalog of models is `src/app/services/llm/models.ts`.
 
 ---
 
-## Storage
+## Where a model is set
 
-### Database
-- **Table/column:** `user_settings.selected_model TEXT`
-- **Migration:** `052_user_selected_model.sql`
-- **Read:** `UserSettingsService.loadUserSettings()` → `selected_model: row.selected_model || null`
-- **Write:** `UserSettingsService.saveSelectedModel(userId, modelId)` — UPSERT
+| Place | Stored in | Who |
+|-------|-----------|-----|
+| Settings → Preferences → **Main model** | `user_settings.selected_model` | each user |
+| Domains page → **Model** (optional, per domain) | `user_domain_model_settings` | each user |
+| Admin → API Keys → **Default chat model** | `system_settings.default_chat_model` | Unit admin |
 
-### localStorage
-- **Key:** `'selected_model'`
-- Written and read by every domain client component on mount.
+Nothing else picks the chat model: the chat input, the domain panels, Clippy
+and Telegram (`/model` only shows it) have no picker. Tools that compare or
+edit (Benchmark, the Domains page's Skill Assistant) keep their own picker,
+which starts from the main model and is not saved.
 
-### Problem: two sources, partial sync
-Most components save to **localStorage only**. `DomainChatPanel` saves to **both** localStorage and DB. `PreferencesTab` saves to **localStorage only** (does not call `saveSelectedModel`). Telegram reads from **DB only**. This causes the bug where changing model in one surface doesn't persist to another.
-
----
-
-## Loading / Resolution
-
-### Web clients (ChatClient, NotesClient, CodeClient, DesignClient, …)
-```
-useState('gemini-2.5-flash')          ← hardcoded fallback
-  ↓ useEffect on mount
-localStorage.getItem('selected_model') ← overrides if present
-```
-None of these clients load from DB on mount — only localStorage.
-
-### DomainChatPanel
-```
-useState('gemini-2.5-flash')
-  ↓ useEffect on mount
-localStorage.getItem('selected_model')
-```
-On change: saves to localStorage **and** calls `saveSelectedModel(userId, modelId)`.
-
-### Telegram bot (`telegram-bot.service.ts` line ~217)
-```
-DB: user_settings.selected_model
-  ↓ fallback
-gpt-4o → MODELS[0]
-```
-No localStorage — correct for a server-side service.
-
-### Internal services (agents, skill router)
-Hardcoded constants — not user-selectable:
-- `worker-runner.service.ts`: `'qwen2.5:3b'`
-- `skills.service.ts`: `process.env.SKILL_ROUTER_MODEL || 'qwen2.5:3b'`
-- `agents/route.ts`: `'qwen2.5:3b'`
+A Domains page "Save" writes the domain's model only when "Model" was changed.
+Settings lists the domains that have their own model and can drop one (except
+a local-only domain, whose rule lives in that row: change it on the Domains
+page).
 
 ---
 
-## Flow: user click → API call
+## The rule
 
+`src/app/services/llm/chat-model-resolver.ts`:
+
+1. a bot's own model, when the chat is with a bot (`resolveBotModel`, applied by `/api/chat`);
+2. the user's model for this domain;
+3. the user's main model;
+4. the Unit's default model.
+
+The first one that can run wins. A model is skipped, and the skip is reported,
+when:
+
+- it is not in the catalog (`unknown_model`);
+- its provider has no API key: user key, else the Unit key, else env (`missing_key`);
+- it is a local model Ollama has not pulled (`not_installed`; `/api/tags`,
+  cached 30 s; when Ollama does not answer, the model is tried);
+- it is a cloud model in a local-only domain (`local_only`).
+
+If none can run, the chat answers with `NoChatModelError`'s message: what was
+skipped and why, and where to fix it.
+
+**Fallback.** If the chosen model fails mid-answer, the pipeline switches to
+the domain's fallback model, else the Unit's default. That may move a local
+conversation to a cloud model: allowed, and shown to the user. A local-only
+domain never falls back to a cloud model.
+
+---
+
+## What the user sees
+
+`/api/chat` streams, before any text:
+
+```json
+{ "type": "model", "model": { "id": "qwen2.5:3b", "name": "Qwen 2.5 3B (Local)", "provider": "ollama", "local": true },
+  "source": "user", "skipped": [{ "modelId": "gpt-5.6-luna", "source": "domain", "reason": "missing_key" }] }
 ```
-ModelSelector / <select> onChange
-    │
-    ├─ setSelectedModel(modelId)            ← React state
-    ├─ localStorage.setItem(key, modelId)   ← client persistence
-    └─ saveSelectedModel(userId, modelId)   ← DB (only in DomainChatPanel)
 
-ChatMessageService.sendMessage()
-    │
-    ├─ provider = MODELS.find(m => m.id === selectedModel)?.provider || 'github'
-    └─ POST /api/chat { model: modelId, provider }
+and, if the fallback takes over:
 
-/api/chat/route.ts
-    │
-    ├─ provider determines baseUrl
-    └─ new LLMService(provider, baseUrl, tokens).chatCompletion({ model: modelId, … })
-
-LLMService.chatCompletion()
-    │
-    ├─ 'github'    → githubStreamChatCompletion()   POST baseUrl/chat/completions
-    ├─ 'ollama'    → ollamaStreamChatCompletion()    POST baseUrl/api/chat
-    ├─ 'gemini'    → geminiStreamChatCompletion()    Google SDK
-    └─ 'anthropic' → anthropicStreamChatCompletion() Anthropic SDK
+```json
+{ "type": "model_fallback", "model": "claude-haiku-4-5-20251001", "name": "Claude Haiku 4.5", "provider": "anthropic", "local": false, "failedModel": "qwen2.5:3b" }
 ```
 
----
-
-## Hardcoded defaults (all components)
-
-| File | Default |
-|------|---------|
-| `ChatClient.tsx` | `gemini-2.5-flash` |
-| `DomainChatPanel.tsx` | `gemini-2.5-flash` |
-| `NotesClient.tsx` | `gemini-2.5-flash` |
-| `CodeClient.tsx` | `gemini-2.5-flash` |
-| `DesignClient.tsx` | `gemini-2.5-flash` |
-| `SearchClient.tsx` | `gemini-2.5-flash` |
-| `HealthClient.tsx` | `gemini-2.5-flash` |
-| `FinanceClient.tsx` | `gemini-2.5-flash` |
-| `EmailClient.tsx` | `gemini-2.5-flash` |
-| `HubClient.tsx` | `gemini-2.5-flash` |
-| `InstagramPostStudio.tsx` | `gpt-4o-mini` |
-| Telegram bot | `gpt-4o` |
-| Skill router / agents | `qwen2.5:3b` |
+Each assistant reply stores `chat_messages.model_id` and `model_fallback`
+(migration 163), so the label under the reply (`components/chat/ModelBadge.tsx`)
+survives a reload. The taskbar and sidebars show the configured model for the
+page's domain (`hooks/useChatModel.ts`).
 
 ---
 
-## Known Issues
+## Surfaces
 
-### 1. Telegram model doesn't persist after change
-`PreferencesTab` (Settings → Preferences) only writes to localStorage. Telegram reads from DB. Changing model in Settings does not update the DB → Telegram keeps old value.
+| Surface | Model |
+|---------|-------|
+| Web chat, domain panels, Clippy, Search | the rule, in the page's domain |
+| Agent runs (`/api/agents`) | the rule, in the run's domain |
+| Telegram | the rule without a domain step (main model → Unit default) |
+| Scheduled jobs | the job's own model if it has one; else the rule in the job's domain; else the pre-2026-12 automatic choice (logged) |
+| Control API `POST /api/v1/conversations/:id/messages` | `model`+`provider` when sent; else the rule for the calling account |
+| Federation asks | the rule; else the provider-derived default in `federation/model-resolution.ts` |
+| Domain test chat, public agent metrics | the rule for the domain's bot account |
 
-### 2. Domain clients don't load from DB on mount
-If the user changes model on one device or resets localStorage, the saved DB preference is ignored. Only `DomainChatPanel` writes to DB on change.
-
-### 3. Model reverts on page reload in some domains
-Domains whose client loads only from localStorage will show the hardcoded default (`gemini-2.5-flash`) for a brief render before hydrating from localStorage. If localStorage is empty (e.g. new device, private window), the user's DB preference is never applied.
-
-### 4. Multiple selector implementations
-Model selection is implemented independently in: `ModelSelector.tsx` (full component), `DomainChatPanel.tsx` (inline `<select>`), `PreferencesTab.tsx` (renders `ModelSelector`). They have slightly different save behaviours.
+Not covered (fixed models, see `llm-calls-map.md`): conversation memory,
+instruction distiller, skill router, orchestrator, skill evaluation,
+Instagram DM replies.
 
 ---
 
-## Recommended Fix (when implementing)
+## Before deploying to a Unit
 
-Single source of truth: **DB is authoritative**. localStorage is a cache.
-
-1. Load from DB on app init (server component passes `selected_model` as prop, or a single `GET /api/user/settings` call).
-2. All selectors save to DB via `saveSelectedModel`.
-3. localStorage can mirror for instant re-hydration but is never the primary source.
-4. Telegram already reads from DB — fix is entirely on the web side.
+Set Admin → API Keys → Default chat model. A user with no main model (or whose
+main model cannot run) then gets that model instead of "No model is set for
+this chat."

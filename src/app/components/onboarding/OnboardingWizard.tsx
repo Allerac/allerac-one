@@ -194,11 +194,7 @@ export default function OnboardingWizard({
   const handleFinish = async () => {
     setIsSaving(true);
     if (selectedModel) {
-      try {
-        localStorage.setItem('selected_model', selectedModel);
-      } catch {
-        // Storage unavailable (private mode etc.) — the DB value below still applies.
-      }
+      // The main model lives on the server (Settings); chats read it from there.
       await userActions.saveSelectedModel(selectedModel);
     }
     await userActions.completeOnboarding();

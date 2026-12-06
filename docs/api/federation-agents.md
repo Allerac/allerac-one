@@ -33,16 +33,12 @@ domain as the acting user, in a conversation titled `Federation · <peer>`
 `chat_conversations.source = 'federation'`: it stays in the chat history but is
 excluded from long-term memory extraction (conversation summaries and the
 instructions distilled from them). The `federated` tool policy already blocks
-memory, instruction, and schedule tools. The receiving Unit picks the model server-side, because
-the chat selector's choice lives in the browser and is not available here:
-
-1. the acting user's model for that domain (Settings > Domains, saved with
-   "inherit global" off);
-2. the acting user's saved global model (`user_settings.selected_model`), if
-   its provider has a key;
-3. a Unit default from the configured provider keys (user, system settings, or
-   env), in order: Anthropic (`claude-sonnet-4-6`), OpenAI, Gemini, GitHub
-   Models, then Ollama when `OLLAMA_BASE_URL` is set.
+memory, instruction, and schedule tools. The receiving Unit picks the model server-side, with the
+same rule as every chat (`docs/architecture/llm-model-selection.md`): the acting user's model for
+that domain, else their main model, else the Unit's default chat model; a model that cannot run
+(no key, not pulled in Ollama) is skipped. Only when none of those is set or usable, a default
+from the configured provider keys (user, system settings, or env), in order: Anthropic
+(`claude-sonnet-4-6`), OpenAI, Gemini, GitHub Models, then Ollama when `OLLAMA_BASE_URL` is set.
 
 The acting user is the admin who accepted the pairing on the receiving Unit.
 

@@ -180,7 +180,8 @@ export class CapabilitiesService {
         },
       },
       defaults: {
-        chatModel: userSettings?.selected_model ?? 'gemini-2.5-flash',
+        // The user's main model, else the Unit's default (chat-model-resolver.ts).
+        chatModel: userSettings?.selected_model ?? systemSettings.default_chat_model ?? null,
       },
     };
   }

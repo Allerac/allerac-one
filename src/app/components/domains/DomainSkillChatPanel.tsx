@@ -41,6 +41,11 @@ export default function DomainSkillChatPanel({ skillId, skillName, domainSlug, d
   const [sending, setSending] = useState(false);
   const [applyingTurn, setApplyingTurn] = useState<number | null>(null);
   const [modelId, setModelId] = useState(defaultModelId ?? MODELS[0]?.id ?? '');
+  const pickedModel = useRef(false);
+  // The main model arrives from the server after mount: follow it until the user picks one here.
+  useEffect(() => {
+    if (defaultModelId && !pickedModel.current) setModelId(defaultModelId);
+  }, [defaultModelId]);
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -163,7 +168,7 @@ export default function DomainSkillChatPanel({ skillId, skillName, domainSlug, d
         </div>
         <select
           value={modelId}
-          onChange={e => setModelId(e.target.value)}
+          onChange={e => { pickedModel.current = true; setModelId(e.target.value); }}
           className={`text-xs px-2 py-1 rounded border ${d ? 'border-gray-600 bg-gray-800 text-gray-200' : 'border-gray-300 bg-white text-gray-700'}`}
         >
           {MODELS.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}

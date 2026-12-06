@@ -13,7 +13,7 @@ import { SystemSettingsService } from '@/app/services/system/system-settings.ser
 import { buildSoul } from '@/app/config/allerac-soul';
 import { loadSoulIdentity } from '@/federation/unit-profile.repository';
 import pool from '@/app/clients/db';
-import { resolveJobModel, type JobModelProvider } from '@/app/services/scheduled-jobs/job-model';
+import { resolveJobRunModel, type JobModelProvider } from '@/app/services/scheduled-jobs/job-model';
 
 const userSettingsService   = new UserSettingsService();
 const systemSettingsService = new SystemSettingsService();
@@ -72,11 +72,13 @@ export async function POST(request: Request): Promise<Response> {
     const anthropicApiKey = settings?.anthropic_api_key || sysSettings.anthropic_api_key || '';
     const openaiApiKey = settings?.openai_api_key || sysSettings.openai_api_key || process.env.OPENAI_API_KEY || '';
 
-    const { selectedModel, modelProvider, modelBaseUrl } = resolveJobModel(
-      job.llm_model,
-      job.llm_provider,
-      { githubToken, googleApiKey, anthropicApiKey, openaiApiKey },
-    );
+    const { selectedModel, modelProvider, modelBaseUrl } = await resolveJobRunModel({
+      job,
+      userId,
+      userSettings: settings,
+      systemSettings: sysSettings,
+      credentials: { githubToken, googleApiKey, anthropicApiKey, openaiApiKey },
+    });
 
     // Build system message
     const now      = new Date();

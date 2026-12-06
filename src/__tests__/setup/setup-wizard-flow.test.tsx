@@ -132,7 +132,8 @@ describe('SetupWizard', () => {
 
     expect(config.testLlmProvider).toHaveBeenLastCalledWith('openai', 'sk-bad');
     expect(config.saveLlmProvider).toHaveBeenCalledWith({ provider: 'openai', apiKey: 'sk-bad', model: 'gpt-5.6-sol' });
-    expect(localStorage.getItem('selected_model')).toBe('gpt-5.6-sol');
+    // Saved on the server as the admin's main model; the browser keeps no copy.
+    expect(localStorage.getItem('selected_model')).toBeNull();
     expect(await screen.findByText('googleDescription')).toBeInTheDocument();
   });
 

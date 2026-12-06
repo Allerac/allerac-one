@@ -8,9 +8,9 @@ Every place the platform calls an LLM, what model it uses, and the full system p
 
 | # | Where | Model | Purpose |
 |---|-------|-------|---------|
-| 1 | Chat (all domains) | user-selected | Soul — base personality, domain-aware |
-| 2 | Chat + active skill | user-selected | Skill prepended to Soul |
-| 3 | Telegram | DB `selected_model` → gpt-4o | Same Soul + skill |
+| 1 | Chat (all domains) | configured (see `llm-model-selection.md`) | Soul — base personality, domain-aware |
+| 2 | Chat + active skill | configured | Skill prepended to Soul |
+| 3 | Telegram | configured (main model → Unit default) | Same Soul + skill |
 | 4 | Skill router | `qwen2.5:3b` (env `SKILL_ROUTER_MODEL`) | One-word intent routing |
 | 5 | Orchestrator — complexity | `qwen2.5:3b` | Is this task complex? JSON |
 | 6 | Orchestrator — planner | configurable | Break into parallel subtasks |

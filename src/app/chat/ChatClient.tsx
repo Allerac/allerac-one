@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation';
 import { useTheme } from '@/app/context/ThemeContext';
 import { useTranslations, useLocale } from 'next-intl';
 import { Message, Conversation } from '../types';
-import { MODELS } from '../services/llm/models';
 import { TOOLS } from '../tools/tools';
 import { ChatMessageService } from '../services/chat/chat-message.service';
 
@@ -43,6 +42,7 @@ import InstagramPostModal from '../components/instagram/InstagramPostModal';
 import SocialPostStudio from '../components/social/SocialPostStudio';
 import { AlleracIcon } from '../components/ui/AlleracIcon';
 import OnboardingWizard from '../components/onboarding/OnboardingWizard';
+import { modelFromHistory } from '@/app/lib/chat-model-events';
 
 type HealthPeriod = 'today' | '3days' | '7days' | '30days';
 function buildHealthViewContext(period: HealthPeriod, selectedDate: string): string {
@@ -130,6 +130,7 @@ function buildActivityContext(ctx: ActivityChatContext | null): string {
 }
 
 function toUiMessage(msg: any): Message {
+  const model = msg.role === 'assistant' ? modelFromHistory(msg) : undefined;
   return {
     ...(msg.id ? { id: String(msg.id) } : {}),
     role: msg.role as 'user' | 'assistant' | 'system',
@@ -137,6 +138,7 @@ function toUiMessage(msg: any): Message {
     timestamp: new Date(msg.created_at),
     actions: msg.agent_run_id ? [{ type: 'agent_run' as const, agentRunId: msg.agent_run_id }] : undefined,
     ...(msg.kind === 'topic_marker' ? { topicMarker: true } : {}),
+    ...(model ? { model } : {}),
   };
 }
 
@@ -309,13 +311,6 @@ export default function AdminChat({
   const [googleApiKey, setGoogleApiKey] = useState('');
   const [anthropicApiKey, setAnthropicApiKey] = useState('');
   const [openaiApiKey, setOpenaiApiKey] = useState('');
-  const [providerConfig, setProviderConfig] = useState({
-    githubConfigured: false,
-    googleConfigured: false,
-    anthropicConfigured: false,
-    openaiConfigured: false,
-    tavilyConfigured: false,
-  });
   const [systemDashboardInitialTab, setSystemDashboardInitialTab] = useState<'preferences' | 'system' | 'apiKeys' | 'apiAccess'>(initialDashboardTab ?? 'preferences');
   const [tokenInput, setTokenInput] = useState('');
   const [tavilyKeyInput, setTavilyKeyInput] = useState('');
@@ -324,7 +319,6 @@ export default function AdminChat({
   const [openaiKeyInput, setOpenaiKeyInput] = useState('');
   const [locationInput, setLocationInput] = useState('');
   const [timezoneInput, setTimezoneInput] = useState('');
-  const [selectedModel, setSelectedModel] = useState('gemini-2.5-flash');
   const [systemMessage, setSystemMessage] = useState('');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(defaultSidebarCollapsed);
@@ -421,13 +415,11 @@ export default function AdminChat({
     githubToken,
     tavilyApiKey,
     userId,
-    selectedModel,
     systemMessage,
     currentConversationId,
     setCurrentConversationId,
     messages,
     setMessages,
-    MODELS,
     TOOLS: activeTools,
     activeSkill,
     preSelectedSkill,
@@ -459,8 +451,6 @@ export default function AdminChat({
 
   useEffect(() => {
     checkAuth();
-const savedModel = localStorage.getItem('selected_model');
-    if (savedModel) setSelectedModel(savedModel);
   }, []);
 
   // Phase 4a: the agents shell reopens the primary conversation on entry.
@@ -628,21 +618,6 @@ const savedModel = localStorage.getItem('selected_model');
   const isArchiveView = embedded && !!currentConversationId && !!primaryConversationId
     && currentConversationId !== primaryConversationId;
 
-  // Handler for downloading Ollama models
-  const handleDownloadModel = async (modelId: string) => {
-    try {
-      const result = await systemActions.pullOllamaModel(modelId);
-      if (result.success) {
-        // Refresh Ollama status to get updated model list
-        const ollamaInfo = await systemActions.getOllamaInfo();
-        setOllamaConnected(ollamaInfo.connected);
-        setOllamaModels(ollamaInfo.models || []);
-      }
-    } catch (err) {
-      console.error('Failed to download model:', err);
-    }
-  };
-
   // Load available skills for user
   const loadAvailableSkills = async (uid: string) => {
     try {
@@ -726,11 +701,7 @@ const savedModel = localStorage.getItem('selected_model');
       let savedToken = localStorage.getItem('github_token') || process.env.NEXT_PUBLIC_GITHUB_TOKEN || '';
       let savedTavilyKey = localStorage.getItem('tavily_api_key') || process.env.NEXT_PUBLIC_TAVILY_API_KEY || '';
 
-      const [settings, effectiveProviderConfig] = await Promise.all([
-        userActions.loadUserSettings(),
-        userActions.loadProviderConfigurationStatus(),
-      ]);
-      setProviderConfig(effectiveProviderConfig);
+      const settings = await userActions.loadUserSettings();
       if (settings) {
         if (!savedToken && settings.github_token) savedToken = settings.github_token;
         if (!savedTavilyKey && settings.tavily_api_key) savedTavilyKey = settings.tavily_api_key;
@@ -969,8 +940,7 @@ const savedModel = localStorage.getItem('selected_model');
           body: JSON.stringify({
             message,
             conversationId: currentConversationId,
-            model: selectedModel,
-            provider: MODELS.find(m => m.id === selectedModel)?.provider || 'github',
+            // The server picks the model, as for /api/chat.
           }),
         });
 
@@ -1487,15 +1457,6 @@ const savedModel = localStorage.getItem('selected_model');
                   preSelectedSkill={preSelectedSkill}
                   onActivateSkill={handleActivateSkill}
                   onDeactivateSkill={handleDeactivateSkill}
-                  selectedModel={selectedModel}
-                  setSelectedModel={setSelectedModel}
-                  MODELS={MODELS}
-                  githubConfigured={!!githubToken || providerConfig.githubConfigured}
-                  googleConfigured={!!googleApiKey || providerConfig.googleConfigured}
-                  anthropicConfigured={!!anthropicApiKey || providerConfig.anthropicConfigured}
-                  ollamaConnected={ollamaConnected}
-                  ollamaModels={ollamaModels}
-                  onDownloadModel={handleDownloadModel}
                   isAgentMode={isAgentMode}
                   onToggleAgentMode={() => setIsAgentMode(!isAgentMode)}
                 />
@@ -1522,8 +1483,6 @@ const savedModel = localStorage.getItem('selected_model');
                   highlightMessageId={highlightMessageId}
                   messages={messages}
                   isSending={isSending}
-                  selectedModel={selectedModel}
-                  MODELS={MODELS}
                   isDarkMode={isDarkMode}
                   currentConversationId={currentConversationId}
                   userId={userId}
@@ -1570,15 +1529,6 @@ const savedModel = localStorage.getItem('selected_model');
                       preSelectedSkill={preSelectedSkill}
                       onActivateSkill={handleActivateSkill}
                       onDeactivateSkill={handleDeactivateSkill}
-                      selectedModel={selectedModel}
-                      setSelectedModel={setSelectedModel}
-                      MODELS={MODELS}
-                      githubConfigured={!!githubToken || providerConfig.githubConfigured}
-                      googleConfigured={!!googleApiKey || providerConfig.googleConfigured}
-                      anthropicConfigured={!!anthropicApiKey || providerConfig.anthropicConfigured}
-                      ollamaConnected={ollamaConnected}
-                      ollamaModels={ollamaModels}
-                      onDownloadModel={handleDownloadModel}
                       isAgentMode={isAgentMode}
                       onToggleAgentMode={() => setIsAgentMode(!isAgentMode)}
                     />
@@ -1865,7 +1815,6 @@ const savedModel = localStorage.getItem('selected_model');
             if (updates.githubToken) setGithubToken(updates.githubToken);
             if (updates.anthropicApiKey) setAnthropicApiKey(updates.anthropicApiKey);
             if (updates.openaiApiKey) setOpenaiApiKey(updates.openaiApiKey);
-            if (updates.selectedModel) setSelectedModel(updates.selectedModel);
             if (updates.systemMessage) setSystemMessage(updates.systemMessage);
             setShowOnboarding(false);
           }}
@@ -1900,9 +1849,6 @@ const savedModel = localStorage.getItem('selected_model');
         timezoneInput={timezoneInput}
         setTimezoneInput={setTimezoneInput}
         onSaveToken={handleSaveToken}
-        MODELS={MODELS}
-        selectedModel={selectedModel}
-        setSelectedModel={setSelectedModel}
       />
     </div>
   );

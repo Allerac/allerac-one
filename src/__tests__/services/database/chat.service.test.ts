@@ -326,7 +326,7 @@ describe('ChatService', () => {
       // Check both queries
       const firstCall = mockQuery.mock.calls[0];
       expect(firstCall[0]).toContain('INSERT INTO chat_messages');
-      expect(firstCall[1]).toEqual([conversationId, role, content, null]);
+      expect(firstCall[1]).toEqual([conversationId, role, content, null, null, false]);
 
       const secondCall = mockQuery.mock.calls[1];
       expect(secondCall[0]).toContain('UPDATE chat_conversations SET updated_at');
@@ -344,6 +344,16 @@ describe('ChatService', () => {
       );
 
       expect(result.success).toBe(true);
+    });
+
+    it('records which model wrote an assistant reply, and whether it was the fallback', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [] });
+      mockQuery.mockResolvedValueOnce({ rows: [] });
+
+      await chatService.saveMessage('conv_123', 'assistant', 'Hi', { model: { id: 'qwen2.5:7b', fallback: true } });
+
+      expect(mockQuery.mock.calls[0][0]).toContain('model_id, model_fallback');
+      expect(mockQuery.mock.calls[0][1]).toEqual(['conv_123', 'assistant', 'Hi', null, 'qwen2.5:7b', true]);
     });
 
     it('should handle message save errors', async () => {

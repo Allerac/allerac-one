@@ -11,6 +11,7 @@ import { AlleracLogo } from '../ui/AlleracLogo';
 import { updateLanguage } from '@/app/actions/user';
 import UserCreditBalance from '@/app/components/credits/UserCreditBalance';
 import { MODELS } from '@/app/services/llm/models';
+import { useChatModel } from '@/app/hooks/useChatModel';
 import UnitConnectionsLinks from './UnitConnectionsLinks';
 
 const LANGUAGES = [
@@ -85,18 +86,9 @@ export default function SidebarDesktop({
   const locale = useLocale();
   const [langPending, startLangTransition] = useTransition();
   const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const [currentModelId, setCurrentModelId] = useState('gemini-2.5-flash');
+  // The model chats here are set to use (Settings / Domains / the Unit's default).
+  const currentModelId = useChatModel(inboxDomainId);
   const userMenuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const read = () => {
-      const saved = localStorage.getItem('selected_model');
-      if (saved) setCurrentModelId(saved);
-    };
-    read();
-    window.addEventListener('storage', read);
-    return () => window.removeEventListener('storage', read);
-  }, []);
 
   const currentModel = MODELS.find(m => m.id === currentModelId);
 

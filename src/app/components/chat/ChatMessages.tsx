@@ -3,17 +3,16 @@
 import Link from 'next/link';
 import { isSafeRelativeHref } from '@/lib/legacy-domains';
 import MarkdownContent from './MarkdownContent';
-import { Message, Model, MessageContentPart } from '../../types';
+import { Message, MessageContentPart } from '../../types';
 import CorrectAndMemorize from '../memory/CorrectAndMemorize';
 import { AlleracIcon } from '../ui/AlleracIcon';
 import { AlleracAnimatedIcon } from '../ui/AlleracAnimatedIcon';
 import { AgentRunView } from '../agents/AgentRunView';
+import ModelBadge from './ModelBadge';
 
 interface ChatMessagesProps {
   messages: Message[];
   isSending: boolean;
-  selectedModel: string;
-  MODELS: Model[];
   isDarkMode: boolean;
   currentConversationId: string | null;
   userId: string | null;
@@ -107,8 +106,6 @@ function extractThinking(content: string): { thinking: string; isComplete: boole
 export default function ChatMessages({
   messages,
   isSending,
-  selectedModel,
-  MODELS,
   isDarkMode,
   currentConversationId,
   userId,
@@ -521,6 +518,11 @@ export default function ChatMessages({
                     </>
                   );
                 })()}
+
+                {/* Which model answered (and any fallback) */}
+                {message.role === 'assistant' && message.model && (
+                  <ModelBadge model={message.model} isDarkMode={isDarkMode} />
+                )}
 
                 {/* Response time */}
                 {(() => {

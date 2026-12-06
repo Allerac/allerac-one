@@ -6,6 +6,8 @@ import { SystemSettingsService } from '@/app/services/system/system-settings.ser
 import { assertDomainAccess, requireCurrentUser } from '@/app/lib/auth-session';
 import pool from '@/app/clients/db';
 import { domainInstructionsService } from '@/app/services/instructions/domain-instructions.service';
+import { MODELS } from '@/app/services/llm/models';
+import { domainModelSettingsService } from '@/app/services/domains/domain-model-settings.service';
 
 const userSettingsService = new UserSettingsService();
 const systemSettingsService = new SystemSettingsService();
@@ -46,9 +48,61 @@ export async function clearGoogleApiKey() {
     return userSettingsService.clearGoogleApiKey(user.id);
 }
 
-export async function saveSelectedModel(modelId: string) {
+/**
+ * The user's main chat model (Settings). Must be a catalog model; '' or null
+ * clears it, so chats fall back to the Unit's default model.
+ */
+export async function saveSelectedModel(modelId: string | null) {
     const user = await requireCurrentUser();
-    return await userSettingsService.saveSelectedModel(user.id, modelId);
+    const id = typeof modelId === 'string' ? modelId.trim() : '';
+    if (id && !MODELS.some((model) => model.id === id)) {
+        return { success: false as const, error: 'Unknown model' };
+    }
+    return await userSettingsService.saveSelectedModel(user.id, id || null);
+}
+
+export interface ChatModelOverview {
+    /** Settings → main model; null = not set. */
+    mainModelId: string | null;
+    /** The Unit's default (Admin), used when the main model is not set or cannot run. */
+    unitModelId: string | null;
+    /** Domains where this user picked another model (Domains page). */
+    domainModels: Array<{ domainSlug: string; modelId: string | null; localOnly: boolean }>;
+}
+
+/** Which models the server will use for this user's chats (see chat-model-resolver.ts). */
+export async function getChatModelOverview(): Promise<ChatModelOverview> {
+    const user = await requireCurrentUser();
+    const [settings, system, domainModels] = await Promise.all([
+        userSettingsService.loadUserSettings(user.id),
+        systemSettingsService.loadAll(),
+        domainModelSettingsService.listForUser(user.id),
+    ]);
+    return {
+        mainModelId: settings?.selected_model || null,
+        unitModelId: system.default_chat_model ?? null,
+        domainModels: domainModels.filter((row) => row.modelId),
+    };
+}
+
+const DOMAIN_SLUG = /^[a-z0-9][a-z0-9_-]{0,49}$/;
+
+/**
+ * Drops this user's own model for a domain, so the main model applies there.
+ * A local-only domain keeps its row (that rule lives in it): change it on the
+ * Domains page.
+ */
+export async function clearDomainModel(domainSlug: string) {
+    const user = await requireCurrentUser();
+    if (typeof domainSlug !== 'string' || !DOMAIN_SLUG.test(domainSlug)) {
+        return { success: false as const, error: 'Invalid domain' };
+    }
+    const current = await domainModelSettingsService.get(user.id, domainSlug);
+    if (current.localOnly) {
+        return { success: false as const, error: 'This domain only uses local models: change it on the Domains page.' };
+    }
+    await domainModelSettingsService.set(user.id, { ...current, inheritGlobal: true });
+    return { success: true as const };
 }
 
 export async function saveCliPreferences(domainSlug: string | null, modelId: string | null) {

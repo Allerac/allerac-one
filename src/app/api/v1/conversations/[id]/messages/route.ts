@@ -13,7 +13,7 @@ import {
 } from '@/app/services/chat/chat-execution.service';
 import { ChatProviderConfigurationError } from '@/app/services/chat/chat-runtime-context';
 import { acquireOperationLimit } from '@/app/lib/operation-limiter';
-import { domainModelSettingsService } from '@/app/services/domains/domain-model-settings.service';
+import { NoChatModelError, resolveChatModel } from '@/app/services/llm/chat-model-resolver';
 import { PUBLIC_DOMAINS } from '@/app/services/chat/chat-tool-registry';
 import { UserSettingsService } from '@/app/services/user/user-settings.service';
 import { domainRateLimitSettingsService } from '@/app/services/domains/domain-rate-limit-settings.service';
@@ -29,8 +29,8 @@ const PUBLIC_DOMAIN_MAX_MESSAGES_PER_CONVERSATION = 40;
 
 const sendMessageSchema = z.object({
   message: z.string().max(100_000).optional(),
-  // Optional: omit to use the domain's configured model (see
-  // domainModelSettingsService.resolveDomainDefault below) instead of naming one explicitly.
+  // Optional: omit to use the account's configured model (domain model → main
+  // model → the Unit's default; see resolveChatModel below) instead of naming one.
   model: z.string().trim().min(1).max(200).optional(),
   provider: z.enum(CHAT_PROVIDERS).optional(),
   imageAttachments: z.array(z.object({
@@ -171,16 +171,16 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
     let modelId = parsed.data.model;
     let provider = parsed.data.provider;
     if (!modelId || !provider) {
-      const domainDefault = await domainModelSettingsService.resolveDomainDefault(user.id, domain);
-      if (!domainDefault) {
-        return apiError(
-          'provider_not_configured',
-          `No model is configured for domain "${domain}" and no model/provider was provided`,
-          422,
-        );
+      // No model named: the account's configured one (domain model → main model
+      // → the Unit's default; see services/llm/chat-model-resolver.ts).
+      try {
+        const configured = await resolveChatModel({ userId: user.id, domainSlug: domain });
+        modelId = configured.modelId;
+        provider = configured.provider;
+      } catch (error) {
+        if (!(error instanceof NoChatModelError)) throw error;
+        return apiError('provider_not_configured', error.message, 422);
       }
-      modelId = domainDefault.modelId;
-      provider = domainDefault.provider;
     }
 
     // Tagged '[ChatRoute]' (same context the internal /api/chat route uses) so this

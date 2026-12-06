@@ -21,6 +21,7 @@ import {
   type OperationPricing,
 } from '@/app/services/credits/credit.service';
 import { apiKeyService } from '@/app/services/api-keys/api-key.service';
+import { MODELS } from '@/app/services/llm/models';
 import { unknownScopes } from '@/app/services/api-keys/api-key-scopes';
 import { filterEnabledDomainSlugs, isModuleEnabled } from '@/modules/registry';
 
@@ -497,6 +498,8 @@ function normalizeSystemSettingsUpdate(
     if (typeof value !== 'string' || value.length > MAX_SYSTEM_SETTING_LENGTH) return null;
     const trimmed = value.trim();
     if (!trimmed && SECRET_KEY_SET.has(key)) continue;
+    // The Unit's default chat model must be a model the catalog knows (blank clears it).
+    if (key === 'default_chat_model' && trimmed && !MODELS.some((model) => model.id === trimmed)) return null;
     changes[key] = trimmed;
   }
   return changes;

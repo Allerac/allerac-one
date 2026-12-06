@@ -99,7 +99,10 @@ async function executeChatTurn(
   const bot = input.bot ?? null;
   if (bot && bot.slug !== input.domain) throw new Error('A bot turn runs in the domain of that bot');
   const botToolSettings = bot ? explicitBotToolSettings(bot.toolSettings) : undefined;
+  // Which model wrote the reply (a fallback takes over on model_fallback); saved with it.
+  let answeredBy = { id: input.modelId, fallback: false };
   const emit = (event: Record<string, any>) => {
+    if (event.type === 'model_fallback' && typeof event.model === 'string') answeredBy = { id: event.model, fallback: true };
     events.push(event);
     input.emit?.(event);
   };
@@ -261,7 +264,7 @@ async function executeChatTurn(
     timeZone,
   });
 
-  const savedAssistantMessage = await chatService.saveMessage(input.conversationId, 'assistant', content, { userId: input.user.id });
+  const savedAssistantMessage = await chatService.saveMessage(input.conversationId, 'assistant', content, { userId: input.user.id, model: answeredBy });
   if (!savedAssistantMessage.success) {
     throw new ChatMessagePersistenceError('Failed to save assistant message');
   }

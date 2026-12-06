@@ -203,8 +203,7 @@ export function LlmStep({ status, onBack, onDone }: StepProps) {
     try {
       const result = await setupConfig.saveLlmProvider({ provider, apiKey: apiKey || undefined, model });
       if (result.success) {
-        // Chat views read the last picked model from localStorage first.
-        try { localStorage.setItem('selected_model', result.model); } catch { /* storage unavailable */ }
+        // Saved as the admin's main model (Settings); chats read it from the server.
         onDone('llm');
       } else {
         setError(result.error);

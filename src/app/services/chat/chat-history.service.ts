@@ -66,6 +66,9 @@ export interface HistoryMessage {
   created_at: string;
   kind: string | null;
   agent_run_id: string | null;
+  /** The model that wrote an assistant reply (null before migration 163). */
+  model_id: string | null;
+  model_fallback: boolean;
 }
 
 export interface MessagePage {
@@ -84,7 +87,7 @@ export function toPage<T extends { created_at: Date | string; id: string; cursor
   return { rows: rowsDesc.slice(0, limit).reverse(), hasMore };
 }
 
-const MESSAGE_COLUMNS = 'cm.id, cm.role, cm.content, cm.created_at, cm.created_at::text AS cursor_at, cm.kind, cm.agent_run_id';
+const MESSAGE_COLUMNS = 'cm.id, cm.role, cm.content, cm.created_at, cm.created_at::text AS cursor_at, cm.kind, cm.agent_run_id, cm.model_id, cm.model_fallback';
 
 type Row = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -96,6 +99,8 @@ function serialize(row: Row): HistoryMessage {
     created_at: new Date(row.created_at).toISOString(),
     kind: row.kind ?? null,
     agent_run_id: row.agent_run_id ?? null,
+    model_id: row.model_id ?? null,
+    model_fallback: row.model_fallback === true,
   };
 }
 

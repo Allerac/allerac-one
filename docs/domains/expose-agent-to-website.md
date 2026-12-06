@@ -127,12 +127,14 @@ Docker host directly (`git branch --show-current`) before assuming `main` is the
 on the wrong branch means your migration never reaches the real database no matter how many times
 `git pull` says "up to date" (it's up to date with the *wrong* branch).
 
-## The Control API's model/provider are not domain-aware by default
+## The Control API picks the bot account's model
 
-`POST /api/v1/conversations/:id/messages` requires `model` + `provider` in the body unless the
-calling account has a `user_domain_model_settings` row for that domain — this is what lets the
-website never need to know or send a model choice. Configure it once (via the `/<name>` model
-picker, or directly):
+`POST /api/v1/conversations/:id/messages` takes `model` + `provider` from the body when sent;
+otherwise it uses the calling account's configured model: its model for that domain, else its
+main model, else the Unit's default chat model (`docs/architecture/llm-model-selection.md`). It
+answers 422 `provider_not_configured` only when none of those can run. Give the bot account a
+model for its domain so the website never needs to send one (Domains page as that account, or
+directly):
 
 ```sql
 INSERT INTO user_domain_model_settings (user_id, domain_slug, model_id)

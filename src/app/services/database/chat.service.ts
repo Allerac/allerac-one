@@ -160,7 +160,12 @@ export class ChatService {
     /**
      * Save a message to a conversation
      */
-    async saveMessage(conversationId: string, role: string, content: string, options?: { agentRunId?: string; userId?: string }) {
+    async saveMessage(
+        conversationId: string,
+        role: string,
+        content: string,
+        options?: { agentRunId?: string; userId?: string; model?: { id: string; fallback?: boolean } },
+    ) {
         try {
             const agentRunId = options?.agentRunId;
             if (options?.userId) {
@@ -170,9 +175,10 @@ export class ChatService {
                 }
             }
 
+            // The model that wrote an assistant reply (migration 163).
             await pool.query(
-                'INSERT INTO chat_messages (conversation_id, role, content, agent_run_id) VALUES ($1, $2, $3, $4)',
-                [conversationId, role, content, agentRunId || null]
+                'INSERT INTO chat_messages (conversation_id, role, content, agent_run_id, model_id, model_fallback) VALUES ($1, $2, $3, $4, $5, $6)',
+                [conversationId, role, content, agentRunId || null, options?.model?.id ?? null, options?.model?.fallback === true]
             );
 
             // Update conversation timestamp

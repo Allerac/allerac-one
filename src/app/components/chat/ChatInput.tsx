@@ -27,16 +27,8 @@ interface ChatInputProps {
   preSelectedSkill?: any | null;
   onActivateSkill?: (skillId: string) => void;
   onDeactivateSkill?: () => void;
-  // Model props
-  selectedModel?: string;
-  setSelectedModel?: (model: string) => void;
-  MODELS?: any[];
-  githubConfigured?: boolean;
-  googleConfigured?: boolean;
-  anthropicConfigured?: boolean;
-  ollamaConnected?: boolean;
-  ollamaModels?: any[];
-  onDownloadModel?: (modelName: string) => void;
+  // The model is the server's choice (Settings, Domains, the Unit's default);
+  // a reply says which model wrote it, and why none could.
   // Agent props
   isAgentMode?: boolean;
   onToggleAgentMode?: () => void;
@@ -61,49 +53,14 @@ export default function ChatInput({
   onDocumentSelect,
   onRemoveDocument,
   documentFileInputRef,
-  selectedModel,
-  setSelectedModel,
-  MODELS = [],
-  githubConfigured = false,
-  googleConfigured = false,
-  anthropicConfigured = false,
-  ollamaConnected = false,
-  ollamaModels = [],
-  onDownloadModel,
   isAgentMode = false,
   onToggleAgentMode,
   onStop,
 }: ChatInputProps) {
   const t = useTranslations('chat');
   const attachDropdownRef = useRef<HTMLDivElement>(null);
-  const modelDropdownRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const currentModel = MODELS.find(m => m.id === selectedModel);
-  const currentModelConfig = currentModel;
-
-  const CATEGORY_ORDER = ['Fast', 'Thinking', 'Pro'] as const;
-  const CATEGORY_ICONS: Record<string, string> = { Fast: '⚡', Thinking: '🧠', Pro: '✨' };
-
-  const modelsByCategory = CATEGORY_ORDER.reduce<Record<string, typeof MODELS>>((acc, cat) => {
-    acc[cat] = MODELS.filter(m => m.category === cat);
-    return acc;
-  }, {});
-  const isProviderReady =
-    currentModelConfig?.provider === 'ollama' ? ollamaConnected :
-    currentModelConfig?.provider === 'gemini' ? googleConfigured :
-    currentModelConfig?.provider === 'anthropic' ? anthropicConfigured :
-    githubConfigured;
-
-  const providerHint = !isProviderReady
-    ? currentModelConfig?.provider === 'ollama'
-      ? t('ollamaNotConnected')
-      : currentModelConfig?.provider === 'gemini'
-      ? t('googleNotConfigured')
-      : currentModelConfig?.provider === 'anthropic'
-      ? t('anthropicNotConfigured')
-      : t('githubNotConfigured')
-    : null;
 
   // Auto-resize textarea as content changes
   useEffect(() => {
@@ -123,19 +80,13 @@ export default function ChatInput({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         const attachDropdown = document.getElementById('chat-input-attach-dropdown');
-        const modelDropdown = document.getElementById('chat-input-model-dropdown');
         attachDropdown?.classList.add('hidden');
-        modelDropdown?.classList.add('hidden');
       }
     };
 
     const handleClickOutside = (e: MouseEvent) => {
       if (attachDropdownRef.current && !attachDropdownRef.current.contains(e.target as Node)) {
         const dropdown = document.getElementById('chat-input-attach-dropdown');
-        dropdown?.classList.add('hidden');
-      }
-      if (modelDropdownRef.current && !modelDropdownRef.current.contains(e.target as Node)) {
-        const dropdown = document.getElementById('chat-input-model-dropdown');
         dropdown?.classList.add('hidden');
       }
     };
@@ -233,11 +184,6 @@ export default function ChatInput({
         style={{ minHeight: '48px', maxHeight: '200px', lineHeight: '28px' }}
       />
 
-      {providerHint && (
-        <div className={`px-4 pb-2 text-xs ${isDarkMode ? 'text-amber-300' : 'text-amber-700'}`}>
-          {providerHint}
-        </div>
-      )}
       
       {/* Line 2: Action buttons */}
       <div className="flex items-center justify-between px-2 pb-2">
@@ -341,7 +287,7 @@ export default function ChatInput({
             )}
             <button
               onClick={isSending && onStop ? onStop : handleSendMessage}
-              disabled={!isSending && ((!inputMessage.trim() && imageAttachments.length === 0 && documentAttachments.length === 0) || documentAttachments.some(d => d.content === '') || !isProviderReady)}
+              disabled={!isSending && ((!inputMessage.trim() && imageAttachments.length === 0 && documentAttachments.length === 0) || documentAttachments.some(d => d.content === ''))}
               title={isSending ? 'Stop generation' : undefined}
               className={`w-9 h-9 rounded-full transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center ${
                 isSending

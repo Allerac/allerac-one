@@ -37,6 +37,21 @@ export interface Message {
   actions?: MessageAction[];
   /** Phase 4a: a "New topic" divider; context restarts after it. */
   topicMarker?: boolean;
+  /** The model that wrote an assistant reply, as the server reports it. */
+  model?: MessageModel;
+}
+
+/** Which model answered (see services/llm/chat-model-resolver.ts). */
+export interface MessageModel {
+  id: string;
+  name?: string;
+  local?: boolean;
+  /** The chosen model failed and this one (the fallback) answered. */
+  fallback?: boolean;
+  /** With fallback: the model that failed. */
+  failedModel?: string;
+  /** Configured models passed over because they could not run. */
+  skipped?: Array<{ modelId: string; source: string; reason: string }>;
 }
 
 export interface Conversation {

@@ -13,6 +13,8 @@ import { ConversationMemoryService } from '../memory/conversation-memory.service
 import { instructionDistillerService } from '../memory/instruction-distiller.service';
 import { skillsService } from '../skills/skills.service';
 import { MODELS } from '../llm/models';
+import { NoChatModelError, resolveChatModelWithCredentials } from '../llm/chat-model-resolver';
+import { providerBaseUrl } from '../llm/provider-credentials';
 import pool from '../../clients/db';
 import https from 'https';
 import http from 'http';
@@ -30,7 +32,6 @@ export class AlleracTelegramBot {
   private bot: TelegramBot;
   private config: TelegramBotConfig;
   private userSettings: UserSettingsService;
-  private selectedModels: Map<number, string> = new Map();
   private correctionStates: Map<number, {
     step: 'awaiting_text' | 'awaiting_importance' | 'awaiting_importance_number' | 'awaiting_emotion';
     correctionText?: string;
@@ -208,7 +209,8 @@ export class AlleracTelegramBot {
     }
   }
 
-  private async getChatConfig(alleracUserId: string, telegramUserId: number, botId?: string): Promise<ChatHandlerConfig> {
+  /** Throws NoChatModelError when no configured model can answer (its message says why). */
+  private async getChatConfig(alleracUserId: string, _telegramUserId: number, botId?: string): Promise<ChatHandlerConfig> {
     let settings = await this.userSettings.loadUserSettings(alleracUserId);
 
     // Virtual Telegram users have no API keys of their own – inherit them from the
@@ -227,29 +229,27 @@ export class AlleracTelegramBot {
       }
     }
 
-    // Priority: /model command override → user's DB preference → gpt-4o default
-    const telegramOverride = this.selectedModels.get(telegramUserId);
-    const dbModel = settings?.selected_model ?? null;
-    const resolvedModelId = telegramOverride ?? dbModel;
-
-    const defaultModel = MODELS.find(m => m.id === 'gpt-4o') || MODELS[0];
-    const model = resolvedModelId ? MODELS.find(m => m.id === resolvedModelId) : null;
-    const activeModel = model || defaultModel;
+    // The same rule as every chat (services/llm/chat-model-resolver.ts). Telegram
+    // is not a domain: the user's main model (Settings), else the Unit's default.
+    // Keys: the user's (with the bot owner's lent above), else the instance's.
+    const { model, credentials } = await resolveChatModelWithCredentials({
+      userId: alleracUserId,
+      domainSlug: null,
+      userSettings: settings,
+    });
 
     // For Ollama models in Docker, use the direct Ollama URL (not the Next.js proxy)
-    const baseUrl = activeModel.provider === 'ollama'
-      ? OLLAMA_BASE_URL
-      : activeModel.baseUrl!;
+    const baseUrl = model.provider === 'ollama' ? OLLAMA_BASE_URL : providerBaseUrl(model.provider);
 
     return {
       userId: alleracUserId,
-      githubToken: settings?.github_token || '',
-      geminiToken: settings?.google_api_key || '',
-      anthropicToken: settings?.anthropic_api_key || '',
-      openaiToken: settings?.openai_api_key || '',
-      tavilyApiKey: settings?.tavily_api_key || '',
-      selectedModel: activeModel.id,
-      modelProvider: activeModel.provider,
+      githubToken: credentials.githubToken,
+      geminiToken: credentials.googleApiKey,
+      anthropicToken: credentials.anthropicApiKey,
+      openaiToken: credentials.openaiApiKey,
+      tavilyApiKey: credentials.tavilyApiKey || '',
+      selectedModel: model.modelId,
+      modelProvider: model.provider,
       modelBaseUrl: baseUrl,
       systemMessage: settings?.system_message || 'You are a helpful AI assistant communicating via Telegram. Keep responses concise and well-formatted. Use markdown when helpful.',
       botId: botId,
@@ -378,7 +378,7 @@ export class AlleracTelegramBot {
         `*Commands:*\n` +
         `/new - Start a new topic\n` +
         `/conversations - List your conversations\n` +
-        `/model - Switch AI model\n` +
+        `/model - Show the AI model in use\n` +
         `/memory - Show recent memories\n` +
         `/save - Save conversation to memory\n` +
         `/correct - Correct AI and memorize\n` +
@@ -408,45 +408,25 @@ export class AlleracTelegramBot {
       await this.bot.sendMessage(chatId, 'New topic started. Send me a message!');
     });
 
-    // /model command
-    this.bot.onText(/\/model(?:\s+(.+))?/, async (msg, match) => {
+    // /model command: shows the model in use. It is chosen in Allerac
+    // (Settings → Preferences, or the Unit's default), not here.
+    this.bot.onText(/\/model(?:\s+(.+))?/, this.safe(async (msg) => {
       const chatId = msg.chat.id;
       const userId = msg.from?.id;
       if (!userId || !this.isAllowed(userId)) return;
 
-      const requestedModel = match?.[1]?.trim();
-
-      if (requestedModel) {
-        const model = MODELS.find(m =>
-          m.id === requestedModel ||
-          m.name.toLowerCase().includes(requestedModel.toLowerCase())
-        );
-
-        if (model) {
-          this.selectedModels.set(userId, model.id);
-          const alleracUserId = await this.getOrCreateVirtualUser(userId, msg.from?.username);
-          await this.userSettings.saveSelectedModel(alleracUserId, model.id);
-          await this.bot.sendMessage(chatId, `Model switched to: *${model.name}* ${model.icon}`, { parse_mode: 'Markdown' });
-        } else {
-          await this.bot.sendMessage(chatId, `Model not found. Use /model to see available models.`);
-        }
-        return;
+      const where = 'To change it: Allerac → Settings → Preferences → Main model.';
+      try {
+        const mapping = await this.getOrCreateMapping(chatId, userId, msg.from?.username);
+        const config = await this.getChatConfig(mapping.user_id, userId);
+        const model = MODELS.find(m => m.id === config.selectedModel);
+        const name = model ? `${model.icon} ${model.name}` : config.selectedModel;
+        await this.safeSend(chatId, `Model in use: *${this.escapeMd(name)}*\n\n${where}`);
+      } catch (error) {
+        if (!(error instanceof NoChatModelError)) throw error;
+        await this.bot.sendMessage(chatId, `${error.message}\n\n${where}`);
       }
-
-      // Show available models
-      const defaultModelId = (MODELS.find(m => m.provider === 'ollama') || MODELS[0]).id;
-      const currentModel = this.selectedModels.get(userId) || defaultModelId;
-      const modelList = MODELS
-        .map(m => `${m.id === currentModel ? '> ' : '  '}${m.icon} \`${m.id}\` - ${m.name}`)
-        .join('\n');
-
-      await this.bot.sendMessage(chatId,
-        `*Available Models:*\n\n${modelList}\n\n` +
-        `Usage: \`/model model-id\`\n` +
-        `Example: \`/model qwen2.5:3b\``,
-        { parse_mode: 'Markdown' }
-      );
-    });
+    }));
 
     // /memory command
     this.bot.onText(/\/memory/, async (msg) => {
@@ -775,8 +755,7 @@ export class AlleracTelegramBot {
         `*Allerac One - Commands*\n\n` +
         `/new - Start a new topic\n` +
         `/conversations - List your conversations\n` +
-        `/model - Switch AI model\n` +
-        `/model model-id - Switch to specific model\n` +
+        `/model - Show the AI model in use\n` +
         `/skills - List available skills\n` +
         `/skill <name> - Activate a skill\n` +
         `/skill_info - Show current skill details\n` +
@@ -1148,7 +1127,7 @@ export class AlleracTelegramBot {
       if (model && !model.id.includes('gpt-4o') && !model.id.includes('gpt-4-turbo')) {
         await this.bot.sendMessage(chatId, 
           '⚠️ Current model does not support image analysis.\n\n' +
-          'Use `/model gpt-4o` for vision capabilities.'
+          'For images, pick a vision model (GPT-4o) in Allerac → Settings → Preferences.'
         );
         return;
       }
@@ -1224,7 +1203,7 @@ export class AlleracTelegramBot {
       if (model && !model.id.includes('gpt-4o') && !model.id.includes('gpt-4-turbo')) {
         await this.bot.sendMessage(chatId, 
           '⚠️ Current model does not support image analysis.\n\n' +
-          'Use `/model gpt-4o` for vision capabilities.'
+          'For images, pick a vision model (GPT-4o) in Allerac → Settings → Preferences.'
         );
         return;
       }

@@ -137,7 +137,21 @@
     "googleNotConfigured": "Clau d'API de Google no configurada. Afegeix-la a Configuració.",
     "githubNotConfigured": "Token de GitHub no configurat. Afegeix-lo a Configuració.",
     "anthropicNotConfigured": "Clau d'API d'Anthropic no configurada. Afegeix-la a Configuració.",
-    "stoppedByUser": "Generació cancel·lada per l'usuari."
+    "stoppedByUser": "Generació cancel·lada per l'usuari.",
+    "model": {
+      "answeredBy": "{name} · {where}",
+      "local": "local",
+      "cloud": "núvol",
+      "fallbackFrom": "⚠ {failed} ha fallat; aquest model n'ha pres el relleu",
+      "fallback": "⚠ ha respost el model de reserva",
+      "skipped": "omesos: {list}",
+      "reasons": {
+        "unknown_model": "ja no està disponible",
+        "missing_key": "sense clau d'API",
+        "not_installed": "no descarregat a Ollama",
+        "local_only": "núvol no permès en aquest domini"
+      }
+    }
   },
   "home": {
     "greeting": "Hola, {name}!",
@@ -1008,5 +1022,21 @@
       "connected": "Connectat",
       "notConnected": "No connectat"
     }
+  },
+  "chatModelSettings": {
+    "title": "Model principal",
+    "loading": "Carregant…",
+    "loadFailed": "No s'ha pogut carregar el model.",
+    "hint": "S'usa a totes les teves converses (web, Clippy, panells, Telegram), excepte als dominis amb model propi. Es desa en triar.",
+    "notSetUnit": "Cap triat: les teves converses usen el predeterminat de la Unit, {model}.",
+    "notSetNoUnit": "Cap triat i la Unit no té model predeterminat: tria'n un perquè el xat respongui.",
+    "useUnitDefault": "Usar el predeterminat de la Unit ({model})",
+    "clear": "Esborrar",
+    "saved": "Desat.",
+    "saveFailed": "No s'ha pogut desar.",
+    "domainsTitle": "Dominis amb model propi:",
+    "useMainModel": "usar el model principal",
+    "localOnly": "(només local: canvia-ho a Dominis)",
+    "openDomains": "Obrir Dominis"
   }
 }

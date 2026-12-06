@@ -5,7 +5,7 @@ import { UserSettingsService } from '@/app/services/user/user-settings.service';
 import { SystemSettingsService } from '@/app/services/system/system-settings.service';
 import { buildSoul } from '@/app/config/allerac-soul';
 import { loadSoulIdentity } from '@/federation/unit-profile.repository';
-import { resolveJobModel, type JobModelProvider } from './job-model';
+import { resolveJobRunModel, type JobModelProvider } from './job-model';
 
 interface DBScheduledJob {
   id: string;
@@ -203,11 +203,13 @@ export class ScheduledJobsService {
       const anthropicApiKey = settings?.anthropic_api_key || systemSettings.anthropic_api_key || '';
       const openaiApiKey = settings?.openai_api_key || systemSettings.openai_api_key || process.env.OPENAI_API_KEY || '';
 
-      const { selectedModel, modelProvider, modelBaseUrl } = resolveJobModel(
-        job.llm_model,
-        job.llm_provider,
-        { githubToken, googleApiKey, anthropicApiKey, openaiApiKey },
-      );
+      const { selectedModel, modelProvider, modelBaseUrl } = await resolveJobRunModel({
+        job,
+        userId,
+        userSettings: settings,
+        systemSettings,
+        credentials: { githubToken, googleApiKey, anthropicApiKey, openaiApiKey },
+      });
 
       const userResult = await pool.query<{ name: string | null }>(
         'SELECT name FROM users WHERE id = $1',

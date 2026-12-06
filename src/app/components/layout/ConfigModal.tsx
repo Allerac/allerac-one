@@ -2,7 +2,6 @@
 
 import { useState, useEffect } from 'react';
 import SystemDashboard from '@/app/components/system/SystemDashboard';
-import { MODELS } from '@/app/services/llm/models';
 import * as userActions from '@/app/actions/user';
 
 interface Props {
@@ -30,7 +29,6 @@ export default function ConfigModal({ isOpen, onClose, displayMode = 'modal', us
   const [openaiKeyInput, setOpenaiKeyInput] = useState('');
   const [locationInput, setLocationInput]     = useState('');
   const [timezoneInput, setTimezoneInput]     = useState('');
-  const [selectedModel, setSelectedModel]         = useState('gemini-2.5-flash');
 
   useEffect(() => {
     if (!isOpen) return;
@@ -47,7 +45,6 @@ export default function ConfigModal({ isOpen, onClose, displayMode = 'modal', us
           if (settings.openai_api_key)    setOpenaiApiKey(settings.openai_api_key);
           if (settings.location)          setLocationInput(settings.location);
           if (settings.timezone)          setTimezoneInput(settings.timezone);
-          if (settings.selected_model)    setSelectedModel(settings.selected_model);
         } else {
           setGithubToken(savedToken);
           setTavilyApiKey(savedTavilyKey);
@@ -102,9 +99,6 @@ export default function ConfigModal({ isOpen, onClose, displayMode = 'modal', us
       userName={userName ?? undefined}
       userEmail={userEmail}
       isAdmin={isAdmin}
-      MODELS={MODELS}
-      selectedModel={selectedModel}
-      setSelectedModel={setSelectedModel}
       githubToken={githubToken}
       tavilyApiKey={tavilyApiKey}
       googleApiKey={googleApiKey}

@@ -5,6 +5,8 @@
  * immediately (<1 ms), eliminating 524 timeouts regardless of model speed.
  *
  * SSE event protocol:
+ *   data: {"type":"model","model":{"id":"...","name":"...","provider":"...","local":true},"source":"user","skipped":[...]}
+ *   data: {"type":"model_fallback","model":"...","name":"...","local":false,"failedModel":"..."}
  *   data: {"type":"token","content":"..."}
  *   data: {"type":"tool_call","name":"...","args":{...}}
  *   data: {"type":"tool_result","name":"...","success":true}
@@ -51,7 +53,7 @@ import {
   acquireOperationLimit,
   operationLimitResponse,
 } from '@/app/lib/operation-limiter';
-import { domainModelSettingsService } from '@/app/services/domains/domain-model-settings.service';
+import { describeModel, NoChatModelError, resolveChatModel, type ResolvedChatModel } from '@/app/services/llm/chat-model-resolver';
 import { botRequestErrorResponse, resolveBotRequest } from '@/app/services/agent/bot-request';
 import { BotModelError, botSoulIdentity, botsEnabled, explicitBotToolSettings, resolveBotModel } from '@/app/services/agent/bot-runtime';
 import { consultableBots } from '@/app/services/agent/bot-consult';
@@ -80,8 +82,6 @@ export async function POST(request: Request): Promise<Response> {
   const {
     message,
     conversationId: requestedConversationId,
-    model: modelId,
-    provider,
     imageAttachments,
     preSelectedSkillId,
     defaultSkillName,
@@ -108,26 +108,33 @@ export async function POST(request: Request): Promise<Response> {
     }
   }
 
-  let resolvedModel;
+  // The server picks the model (services/llm/chat-model-resolver.ts); the
+  // browser no longer sends one.
+  let resolvedModel: ResolvedChatModel | null = null;
+  let noModelMessage: string | null = null;
   try {
-    resolvedModel = await domainModelSettingsService.resolve({
-      userId: user.id,
-      domainSlug: effectiveDomain,
-      globalModelId: modelId,
-      globalProvider: provider,
-    });
+    resolvedModel = await resolveChatModel({ userId: user.id, domainSlug: effectiveDomain });
   } catch (error) {
-    console.error('[ChatRoute] Failed to resolve domain model:', error);
-    return Response.json({ error: 'Failed to resolve domain model' }, { status: 500 });
+    if (!(error instanceof NoChatModelError)) {
+      console.error('[ChatRoute] Failed to resolve the chat model:', error);
+      return Response.json({ error: 'Failed to resolve the chat model' }, { status: 500 });
+    }
+    noModelMessage = error.message;
   }
 
-  if (bot) {
+  if (bot && (resolvedModel || bot.modelId)) {
     try {
-      const choice = resolveBotModel(bot, resolvedModel);
+      // A bot's own model wins; without one it runs on the resolved model.
+      const choice = resolveBotModel(bot, resolvedModel ?? { modelId: bot.modelId!, provider: 'ollama' });
       resolvedModel = {
+        temperature: 0.7,
+        maxTokens: 2000,
+        localOnly: false,
+        skipped: [],
         ...resolvedModel,
         modelId: choice.modelId,
-        provider: choice.provider as typeof resolvedModel.provider,
+        provider: choice.provider as ResolvedChatModel['provider'],
+        source: bot.modelId ? 'bot' : resolvedModel!.source,
         // A per-domain fallback could be a cloud model: bots do not use one yet.
         fallbackModelId: null,
       };
@@ -136,6 +143,17 @@ export async function POST(request: Request): Promise<Response> {
       throw error;
     }
   }
+
+  if (!resolvedModel) {
+    // Shown in the chat like any other answer error.
+    console.log(`[ChatRoute] ► ${effectiveDomain} — no usable model`);
+    return new Response(`data: ${JSON.stringify({ type: 'error', message: noModelMessage ?? 'No model can answer this chat.' })}
+
+`, {
+      headers: SSE_RESPONSE_HEADERS,
+    });
+  }
+  const chatModel = resolvedModel;
   const botToolSettings = bot ? explicitBotToolSettings(bot.toolSettings) : undefined;
 
   const userId = user.id;
@@ -176,15 +194,26 @@ export async function POST(request: Request): Promise<Response> {
 
       try {
         // Log domain entry — visible in System Monitor
-        const providerLabel = resolvedModel.provider === 'ollama'
-          ? `● LOCAL · ${resolvedModel.modelId}`
-          : `◌ ${resolvedModel.provider} · ${resolvedModel.modelId}`;
-        console.log(`[ChatRoute] ► ${effectiveDomain} — ${providerLabel}`);
+        const providerLabel = chatModel.provider === 'ollama'
+          ? `● LOCAL · ${chatModel.modelId}`
+          : `◌ ${chatModel.provider} · ${chatModel.modelId}`;
+        const skippedLabel = chatModel.skipped.length
+          ? ` (skipped: ${chatModel.skipped.map((s) => `${s.modelId}=${s.reason}`).join(', ')})`
+          : '';
+        console.log(`[ChatRoute] ► ${effectiveDomain} — ${providerLabel} [${chatModel.source}]${skippedLabel}`);
+        // Which model answers, before any token: the chat shows it on the reply.
+        writer.event({
+          type: 'model',
+          model: describeModel(chatModel.modelId),
+          source: chatModel.source,
+          skipped: chatModel.skipped,
+        });
+        let answeredBy = { id: chatModel.modelId, fallback: false };
 
         const processedImages = await processChatImages(imageAttachments);
         let runtimeContext;
         try {
-          runtimeContext = await loadChatRuntimeContext(userId, effectiveDomain, resolvedModel.provider);
+          runtimeContext = await loadChatRuntimeContext(userId, effectiveDomain, chatModel.provider);
         } catch (error) {
           if (error instanceof ChatProviderConfigurationError) {
             writer.event({ type: 'error', message: error.message });
@@ -361,12 +390,12 @@ export async function POST(request: Request): Promise<Response> {
         }
 
         const fullContent = await runChatPipeline({
-          provider: resolvedModel.provider,
+          provider: chatModel.provider,
           modelBaseUrl,
-          modelId: resolvedModel.modelId,
-          temperature: resolvedModel.temperature,
-          maxTokens: resolvedModel.maxTokens,
-          fallbackModelId: resolvedModel.fallbackModelId,
+          modelId: chatModel.modelId,
+          temperature: chatModel.temperature,
+          maxTokens: chatModel.maxTokens,
+          fallbackModelId: chatModel.fallbackModelId,
           githubToken,
           googleApiKey,
           anthropicApiKey,
@@ -380,13 +409,19 @@ export async function POST(request: Request): Promise<Response> {
           activeSkill,
           activeTools,
           messages: conversationMessages,
-          emit: (event) => safeEnqueue(encode(event)),
+          emit: (event) => {
+            const fallback = event as { type?: string; model?: unknown };
+            if (fallback.type === 'model_fallback' && typeof fallback.model === 'string') {
+              answeredBy = { id: fallback.model, fallback: true };
+            }
+            safeEnqueue(encode(event));
+          },
           keepalive: () => writer.keepalive(),
           timeZone: timezone,
         });
 
-        // 13. Save assistant message to DB
-        const savedAssistantMessage = await chatService.saveMessage(convId, 'assistant', fullContent, { userId });
+        // 13. Save assistant message to DB, with the model that wrote it
+        const savedAssistantMessage = await chatService.saveMessage(convId, 'assistant', fullContent, { userId, model: answeredBy });
         if (!savedAssistantMessage.success) throw new Error('Failed to save assistant message');
 
         // Track skill usage
@@ -401,9 +436,9 @@ export async function POST(request: Request): Promise<Response> {
         if (releaseLock) { await releaseLock(); releaseLock = null; }
         if (isPrimary) {
           scheduleCompaction(convId, makeSegmentSummarizer({
-            provider: resolvedModel.provider,
+            provider: chatModel.provider,
             baseUrl: modelBaseUrl,
-            modelId: resolvedModel.modelId,
+            modelId: chatModel.modelId,
             githubToken,
             geminiToken: googleApiKey,
             anthropicToken: anthropicApiKey,
