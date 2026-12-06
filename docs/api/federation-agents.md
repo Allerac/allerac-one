@@ -127,7 +127,7 @@ text. `GET /api/v1/peers/:id/profile` (session admin) fetches a peer's role live
 
 ## Unified inbox (home side, P4a)
 
-Admins chat with remote agents from the sidebar "Agents" section; see
+Admins chat with remote agents from the sidebar "Remote agents" group; see
 [Unified Inbox](../roadmap/federation-unified-inbox.md). The browser only talks to
 the home Unit's session-authenticated, admin-only `/api/inbox/*` routes:
 

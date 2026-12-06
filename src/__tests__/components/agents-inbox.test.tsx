@@ -159,11 +159,43 @@ describe('AgentsInboxSection', () => {
     expect(onNavigate).toHaveBeenCalled();
   });
 
-  it('shows only avatars and badges when collapsed', async () => {
+  it("groups this Unit's agent, the remote agents and the archived threads apart", async () => {
+    render(<AgentsInboxSection isDark={false} domainId="chat" />);
+    const local = await screen.findByTestId('agents-local');
+    const remote = screen.getByTestId('agents-remote');
+    const archived = screen.getByTestId('agents-archived');
+    expect([local, remote, archived].map(section => section.getAttribute('aria-label')))
+      .toEqual(['Agents', 'Remote agents', 'Archived (1)']);
+
+    expect(within(local).getByTestId('agent-self')).toBeInTheDocument();
+    expect(within(local).queryByTestId(/^agent-.+\//)).toBeNull();
+    expect(within(remote).getAllByTestId(/^agent-.+\//).map(el => el.getAttribute('data-testid')))
+      .toEqual(['agent-santos/chat', 'agent-barcelona/coach']);
+    expect(within(remote).getByTestId('total-unread')).toHaveTextContent('3');
+    expect(within(remote).queryByTestId('agent-self')).toBeNull();
+
+    // Archived starts folded; each group folds on its own.
+    expect(within(archived).queryByTestId('archived-thread')).toBeNull();
+    fireEvent.click(within(remote).getByRole('button', { name: /Remote agents/ }));
+    expect(within(remote).queryByTestId('agent-santos/chat')).toBeNull();
+    expect(within(local).getByTestId('agent-self')).toBeInTheDocument();
+  });
+
+  it('has no Remote agents or Archived group without paired or unpaired Units', async () => {
+    route(url => (url.startsWith('/api/inbox/agents') ? { ...listing(), units: [], archived: [] } : undefined));
+    render(<AgentsInboxSection isDark={false} domainId="chat" />);
+    expect(await screen.findByTestId('agents-local')).toBeInTheDocument();
+    expect(screen.queryByTestId('agents-remote')).toBeNull();
+    expect(screen.queryByTestId('agents-archived')).toBeNull();
+  });
+
+  it('shows only avatars and badges when collapsed, with a line before the remote agents', async () => {
     render(<AgentsInboxSection isDark={false} domainId="chat" collapsed />);
     const row = await screen.findByTestId('agent-santos/chat');
     expect(within(row).queryByText(/Santos ·/)).toBeNull();
     expect(within(row).getByTestId('unread')).toHaveTextContent('2');
+    expect(screen.getByTestId('remote-agents-divider')).toBeInTheDocument();
+    expect(screen.queryByText('Remote agents')).toBeNull();
   });
 });
 
