@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { useTranslations } from 'next-intl';
 import type { Message } from '@/app/types';
 import type { ChatMessage } from '@/app/hooks/useConversations';
@@ -9,6 +9,7 @@ import { AlleracIcon } from '@/app/components/ui/AlleracIcon';
 import ChatMessages from '@/app/components/chat/ChatMessages';
 import ChatInput from '@/app/components/chat/ChatInput';
 import { withModelEvent } from '@/app/lib/chat-model-events';
+import { useStickToBottom } from '@/app/hooks/useStickToBottom';
 
 interface Props {
   userId: string;
@@ -38,16 +39,16 @@ export default function DomainChatPanel({
   const [convId, setConvId]       = useState<string | null>(currentConvId);
   const [isAgentMode, setIsAgentMode] = useState(false);
   const messagesEndRef            = useRef<HTMLDivElement>(null);
+  const messagesContainerRef      = useRef<HTMLDivElement>(null);
+  const { onScroll, pinToBottom } = useStickToBottom(messagesContainerRef, messages.length > 0);
   const sendingRef                = useRef(false);
   const queueRef                  = useRef<string[]>([]);
   const abortRef                  = useRef<AbortController | null>(null);
 
   useEffect(() => { setConvId(currentConvId); }, [currentConvId]);
 
-  // Auto-scroll to bottom when messages update
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+  // Pin to the latest message when the thread updates, unless the user scrolled up.
+  useLayoutEffect(() => pinToBottom('auto'), [messages, pinToBottom]);
 
   const executeMessage = useCallback(async (text: string) => {
     const controller = new AbortController();
@@ -253,7 +254,11 @@ export default function DomainChatPanel({
         </div>
       ) : (
         <>
-          <div className={`flex-1 overflow-y-auto ${d ? 'bg-gray-900' : 'bg-white'}`}>
+          <div
+            ref={messagesContainerRef}
+            onScroll={onScroll}
+            className={`flex-1 overflow-y-auto ${d ? 'bg-gray-900' : 'bg-white'}`}
+          >
             <ChatMessages
               messages={messages as unknown as Message[]}
               isSending={sending}
