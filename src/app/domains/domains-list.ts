@@ -13,5 +13,6 @@ export const DOMAINS = [
   { slug: 'memory',  label: 'Knowledge', icon: '🗂️' },
   { slug: 'alleracweb',   label: 'Allerac Web',   icon: '📣' },
   { slug: 'openworld', label: 'OpenWorld', icon: '🌐' },
+  { slug: 'academy', label: 'Academy Tutor', icon: '🎓' },
   { slug: 'medical',   label: 'Medical',   icon: '🏥' },
 ];

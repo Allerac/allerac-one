@@ -12,10 +12,10 @@
 #   - ALLERAC_MODULE_COMPOSE_PROFILES <-> dockerProfile in src/modules/*/module.ts
 #   - ALLERAC_ALL_MODULES <-> MODULES in src/modules/registry.ts
 
-ALLERAC_ALL_MODULES="health,music,email,social,openworld,alleracweb"
+ALLERAC_ALL_MODULES="health,music,email,social,openworld,alleracweb,academy"
 
 # profile=comma list of modules ("all" = every module)
-ALLERAC_PROFILE_MODULES="all=all;personal=health,music,email,social;openworld=openworld;alleracweb=alleracweb"
+ALLERAC_PROFILE_MODULES="all=all;personal=health,music,email,social;openworld=openworld;alleracweb=alleracweb;academy=academy"
 
 # module=compose profile (only modules that have Docker services)
 ALLERAC_MODULE_COMPOSE_PROFILES="health=health"

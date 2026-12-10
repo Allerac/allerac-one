@@ -21,6 +21,7 @@ export const ALLERAC_DOMAINS: AlleracDomain[] = [
   { key: 'channels', name: 'Channels', icon: '📡', path: '/channels' },
   { key: 'alleracweb',     name: 'Allerac Web',     icon: '📣', path: '/alleracweb' },
   { key: 'openworld', name: 'OpenWorld', icon: '🌐', path: '/openworld' },
+  { key: 'academy', name: 'Academy Tutor', icon: '🎓', path: '/academy' },
 ];
 
 export function getDomainByKey(key: string): AlleracDomain | undefined {
