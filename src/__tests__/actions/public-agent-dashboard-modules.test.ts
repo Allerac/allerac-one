@@ -41,7 +41,7 @@ afterAll(() => {
 describe('public bots dashboard', () => {
   it('lists every public bot with the default profile', async () => {
     const slugs = (await getPublicAgentDashboard()).map((s) => s.domainSlug);
-    expect(slugs.sort()).toEqual(['alleracweb', 'openworld']);
+    expect(slugs.sort()).toEqual(['academy', 'alleracweb', 'openworld']);
   });
 
   it('lists only bots whose module is enabled', async () => {

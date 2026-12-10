@@ -40,13 +40,13 @@ Units through the host, like from the rest of your network.
 ## Modules and profiles per Unit
 
 Each Unit can run a different set of optional modules with `ALLERAC_PROFILE`
-(`all`, `personal`, `openworld`, `alleracweb`) or an explicit `ALLERAC_MODULES`
+(`all`, `personal`, `openworld`, `alleracweb`, `academy`) or an explicit `ALLERAC_MODULES`
 list. `install.sh`, `update.sh` and `allerac.sh` derive the module Compose
 profiles from it (e.g. `health` for health-worker) and merge them with the
 Unit's own `COMPOSE_PROFILES`; a `COMPOSE_PROFILES` set in the calling shell
 wins as is. Plain `docker compose --env-file .env.<unit> up -d` does not do
 this, so add `health` to `COMPOSE_PROFILES` there yourself. Public Units
-should set `ALLERAC_PROFILE=openworld` or `alleracweb` (nothing set means `all`,
+should set `ALLERAC_PROFILE=openworld`, `alleracweb` or `academy` (nothing set means `all`,
 which starts health-worker). Example env files live in `deploy/profiles/`.
 See [modules-and-profiles.md](modules-and-profiles.md).
 
@@ -80,7 +80,7 @@ pushes anything. It:
   `ALLERAC_UNIT`, `ALLERAC_PROFILE`, `DEPLOY_BRANCH=unit/<name>`, `APP_URL`,
   closed registration, and every host port shifted by the first free offset
   (`APP_PORT=8081`, `8082`, ...; executor dev ports in blocks of 20);
-- selects the lean public override, and for `openworld`/`alleracweb` also
+- selects the lean public override, and for `openworld`/`alleracweb`/`academy` also
   `docker-compose.no-ollama.yml` (see below; `--with-ollama` to keep it,
   `--full` for every service).
 
@@ -208,6 +208,26 @@ Then add the `alleracweb` public hostname to the tunnel, register the Unit's own
 admin, re-enter the provider key, point the website Worker's
 `ALLERAC_ONE_BASE_URL` at the new hostname (the imported key hash keeps the
 widget token valid), and smoke-test the widget.
+
+### Example: the academy Unit
+
+The text-only `academy` bot answers lesson questions for the Allerac Academy
+site. It is a fresh Unit (nothing to move), named `tutor` so it is not confused
+with the site itself:
+
+```bash
+cd ~/allerac-one && git fetch origin
+scripts/units/new-unit.sh tutor --profile academy --hostname tutor.allerac.ai --dry-run
+scripts/units/new-unit.sh tutor --profile academy --hostname tutor.allerac.ai
+cd ~/allerac-units/tutor
+docker compose up -d --build
+```
+
+Then add the public hostname to the tunnel, register the Unit's own admin,
+create the bot account with access to the `academy` domain only, enter the
+provider key, and generate the bot's `chat:write` key from `/academy`. The
+daily request cap of the shared bot account is `RATE_LIMIT_PUBLIC_CHAT_REQUESTS`
+(see `deploy/profiles/academy.env`) or the per-domain value on `/academy`.
 
 ### Retire a public domain on the old Unit
 
