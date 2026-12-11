@@ -234,6 +234,64 @@ Sample of the output (shortened):
 }
 ```
 
+### Enabling the Units view
+
+The main installation can show the Units of its host in Monitor, through the
+admin-only `GET /api/admin/units`. It is off by default. Turning it on is a
+host change of the main installation only; never do it on a public Unit
+(openworld, alleracweb, academy).
+
+1. **Write the inventory** as the user that owns the Units, and check the file
+   exists (see *Units inventory (host collector)*):
+
+   ```bash
+   ALLERAC_SERVER_NAME=edinburgh scripts/units/units-inventory.sh
+   ls -ld ~/allerac-units/inventory ~/allerac-units/inventory/units-inventory.json
+   ```
+
+   The app runs as uid 1001 inside the container, so the inventory directory
+   must be traversable by others and the file readable by others. The collector
+   writes the file with mode 644 and creates the directory with the current
+   umask, which gives 755 with the usual umask 022. Repeat the collector run
+   whenever you want fresh data; nothing schedules it yet.
+
+2. **Add the optional override** `docker-compose.units-view.yml`. It mounts the
+   inventory directory read-only into the `app` container at
+   `/app/units-inventory` and mounts nothing else (no Docker socket, no backup
+   folders). Add these lines to the **main** `.env`:
+
+   ```bash
+   # Only if the main .env has no COMPOSE_FILE line yet; otherwise append
+   # ":docker-compose.units-view.yml" to the existing list.
+   COMPOSE_FILE=docker-compose.yml:docker-compose.units-view.yml
+   ALLERAC_UNITS_VIEW_ENABLED=true
+   ALLERAC_SERVER_NAME=edinburgh
+   # Optional, only if the collector writes somewhere else:
+   # ALLERAC_UNITS_INVENTORY_HOST_DIR=/home/allerac/allerac-units/inventory
+   ```
+
+   `allerac.sh` and `update.sh` read `COMPOSE_FILE` from the env file, so later
+   updates keep the override. If `COMPOSE_FILE` is set in the shell instead of
+   the env file, it is not remembered by the scripts. The inventory directory
+   must exist before the app starts (`create_host_path: false` makes Compose
+   fail instead of creating an empty directory owned by root).
+
+3. **Recreate the app container** so it gets the new mount and settings, from
+   the main installation directory:
+
+   ```bash
+   docker compose up -d --no-deps app
+   ```
+
+   Use the same `-f` list if you run Compose by hand. Recreating `app` briefly
+   interrupts the main installation; the other services are not touched.
+
+4. **Check**: as an admin, `GET /api/admin/units` answers 200 with the Units.
+   Without a session, or with the flag off, it answers 404.
+
+To turn it off, remove `docker-compose.units-view.yml` from `COMPOSE_FILE`, set
+`ALLERAC_UNITS_VIEW_ENABLED=false` (or remove it) and recreate `app` again.
+
 ### Unit branches
 
 `unit/<name>` is what that Unit runs. It is never deleted and never developed
