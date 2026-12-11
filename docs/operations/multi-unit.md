@@ -68,8 +68,8 @@ curl -s http://localhost:8081/api/v1/version
 git push -u origin unit/openworld    # publish the Unit branch once
 ```
 
-`new-unit.sh` changes nothing outside the new worktree and never starts or
-pushes anything. It:
+`new-unit.sh` changes nothing outside the new worktree except the Units
+registry (see below), and never starts or pushes anything. It:
 
 - refuses names starting with `allerac` (reserved for the primary Unit, whose
   scripts match `allerac-*` containers), names already used by an env file,
@@ -83,6 +83,41 @@ pushes anything. It:
 - selects the lean public override, and for `openworld`/`alleracweb`/`academy` also
   `docker-compose.no-ollama.yml` (see below; `--with-ollama` to keep it,
   `--full` for every service).
+
+### Units registry
+
+After a Unit is created successfully, `new-unit.sh` adds it to the host
+registry `$ALLERAC_UNITS_DIR/units-registry.json` (default
+`~/allerac-units/units-registry.json`, mode 644). It lists the Units created on
+this host and holds no secrets:
+
+```json
+{
+  "version": 1,
+  "units": [
+    {
+      "name": "tutor",
+      "profile": "academy",
+      "hostname": "tutor.allerac.ai",
+      "appPort": 8083,
+      "branch": "unit/tutor",
+      "worktree": "/home/allerac/allerac-units/tutor",
+      "createdAt": "2026-12-10T18:00:00Z"
+    }
+  ]
+}
+```
+
+- `--dry-run` writes nothing; it prints the entry it would add.
+- An existing entry with the same `name` is replaced, so a name never appears
+  twice. Entries are sorted by name, and the file is replaced atomically.
+- If the registry is not valid (invalid JSON or unexpected shape), the script
+  saves a copy as `units-registry.json.invalid-<timestamp>`, starts a new
+  registry with the new Unit and prints a warning.
+- The registry is updated with `python3`. If `python3` is missing or the
+  registry cannot be written, the script prints a warning and the Unit is
+  still created.
+- Units created before this registry existed are not listed automatically.
 
 A new Unit's database has no account at all (the legacy `dev@local.host`
 bootstrap admin is no longer created, see migration 140): the first account
