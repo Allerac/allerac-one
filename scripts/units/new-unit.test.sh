@@ -60,6 +60,12 @@ check "--with-ollama keeps Ollama" "docker-compose.yml:docker-compose.public.yml
 check "secrets differ between Units" "yes" "$([ "$(val "$ENV1" ENCRYPTION_KEY)" != "$(val "$ENV2" ENCRYPTION_KEY)" ] && echo yes || echo no)"
 check "executor dev ports do not overlap" "3040|3042-3050" "$(val "$ENV2" EXECUTOR_DEV_PORT)|$(val "$ENV2" EXECUTOR_DEV_PORT_RANGE)"
 
+run tutor --profile academy --hostname tutor.example.com > /dev/null
+ENV3="$TMP/units/tutor/.env"
+check "academy profile is set" "academy" "$(val "$ENV3" ALLERAC_PROFILE)"
+check "academy Unit is lean and has no Ollama" "docker-compose.yml:docker-compose.public.yml:docker-compose.no-ollama.yml" "$(val "$ENV3" COMPOSE_FILE)"
+check "academy Unit has the embedding sweeps off" "false|false" "$(val "$ENV3" MEMORY_INDEX_SWEEP_ENABLED)|$(val "$ENV3" NOTE_REINDEX_SWEEP_ENABLED)"
+
 run home2 --profile personal --hostname home2.example.com --full > /dev/null
 check "personal full Unit keeps the default compose files" "" "$(val "$TMP/units/home2/.env" COMPOSE_FILE || true)"
 

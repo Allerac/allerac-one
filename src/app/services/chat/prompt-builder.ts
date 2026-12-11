@@ -1,4 +1,5 @@
 import { buildSoul, type SoulIdentity } from '@/app/config/allerac-soul';
+import { isPublicDomain as isPublicDomainSlug, isTextOnlyPublicDomain } from './public-domains';
 import type { User } from '@/app/services/auth/auth.service';
 import type { Skill } from '@/app/services/skills/skills.service';
 import { localDateParts, resolveTimeZone } from '@/app/lib/timezone';
@@ -40,7 +41,7 @@ export function buildChatSystemPrompt(input: PromptBuilderInput): string {
   const timezone = resolveTimeZone(input.timezone);
   const { date, time, weekday } = localDateParts(now, timezone);
   const contextLines: string[] = [];
-  const isPublicDomain = input.domain === 'alleracweb' || input.domain === 'openworld';
+  const isPublicDomain = isPublicDomainSlug(input.domain);
 
   if (!isPublicDomain && input.user.name) contextLines.push(`- Name: ${input.user.name}`);
   contextLines.push(`- Language: ${language} — always reply in this language`);
@@ -63,7 +64,7 @@ Never show the user which tool you called, its raw arguments, or its raw output 
 
   if (!isPublicDomain && input.userLocation) {
     prompt += '\n\nWhen the user asks about weather, temperature, or anything requiring real-time local information, use the search_web tool to find current data for their location.';
-  } else if (input.domain !== 'alleracweb' && input.tavilyConfigured) {
+  } else if (!isTextOnlyPublicDomain(input.domain) && input.tavilyConfigured) {
     prompt += '\n\nWhen the user asks about current weather, news, prices, or any real-time information, use the search_web tool.';
   }
 

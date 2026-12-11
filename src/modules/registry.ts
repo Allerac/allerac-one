@@ -12,8 +12,9 @@ import email from './email/module';
 import social from './social/module';
 import openworld from './openworld/module';
 import alleracweb from './alleracweb/module';
+import academy from './academy/module';
 
-export const MODULES: readonly ModuleManifest[] = [health, music, email, social, openworld, alleracweb];
+export const MODULES: readonly ModuleManifest[] = [health, music, email, social, openworld, alleracweb, academy];
 
 export const MODULE_IDS: readonly string[] = MODULES.map((m) => m.id);
 

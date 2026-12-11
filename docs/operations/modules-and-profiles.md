@@ -9,7 +9,7 @@ it runs. Core features are always on.
 | Group | Modules | Notes |
 |---|---|---|
 | Core (always on) | chat, memories, RAG, notes, knowledge, crawler, tickets, code, auth, admin, API, agents/workers, telegram, github, benchmark | Not configurable. |
-| External | `openworld`, `alleracweb` | Public-facing (website widgets). Must never break. |
+| External | `openworld`, `alleracweb`, `academy` | Public-facing (website widgets). Must never break. |
 | Personal | `health` (Garmin/Strava), `music` (Spotify), `email`, `social` (Instagram/TikTok) | Personal data. |
 
 Each module has a manifest in `src/modules/<id>/module.ts` (id, group, domain
@@ -30,6 +30,7 @@ they point at code that still lives under `src/app`; nothing has moved.
 | `personal` | `health`, `music`, `email`, `social` |
 | `openworld` | `openworld` |
 | `alleracweb` | `alleracweb` |
+| `academy` | `academy` |
 
 The variables are read by the app, agent-worker and Telegram bot processes
 (`src/lib/runtime-config.ts`, `resolveModuleSelection`). Restart the
@@ -66,7 +67,7 @@ runs with the `health` Compose profile.
 |---|---|
 | nothing set / `ALLERAC_PROFILE=all` | `health` (same services as before modules existed) |
 | `ALLERAC_PROFILE=personal` | `health` |
-| `ALLERAC_PROFILE=openworld` or `alleracweb` | none |
+| `ALLERAC_PROFILE=openworld`, `alleracweb` or `academy` | none |
 | `ALLERAC_MODULES` containing `health` | `health` |
 
 Rules:
@@ -96,7 +97,7 @@ is not started.
 
 - `garmin-auth-worker` stays under the `local` profile (it exists to use a
   home IP for Garmin login), so enable `local` too if you use it.
-- A lean public Unit should set `ALLERAC_PROFILE=openworld` or `alleracweb`;
+- A lean public Unit should set `ALLERAC_PROFILE=openworld`, `alleracweb` or `academy`;
   with nothing set the scripts treat it as `all` and start health-worker.
 - CI (`scripts/ci/security-integration.sh`) and the multi-unit smoke
   (`scripts/smoke/multi-unit-smoke.sh`) call `docker compose` directly with
@@ -105,7 +106,7 @@ is not started.
 
 ## Example env files
 
-`deploy/profiles/personal.env`, `openworld.env`, `alleracweb.env`. Merge the lines
+`deploy/profiles/personal.env`, `openworld.env`, `alleracweb.env`, `academy.env`. Merge the lines
 into the Unit's env file:
 
 ```bash
