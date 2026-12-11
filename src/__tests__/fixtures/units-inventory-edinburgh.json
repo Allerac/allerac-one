@@ -1,0 +1,112 @@
+{
+  "schemaVersion": 1,
+  "server": "edinburgh",
+  "generatedAt": "2026-12-11T22:35:00Z",
+  "units": [
+    {
+      "name": "allerac",
+      "role": "main",
+      "profile": "personal",
+      "appPort": 8080,
+      "hostname": null,
+      "branch": "main",
+      "commit": "a09e89f",
+      "status": "running",
+      "worktree": "/home/allerac/allerac-one",
+      "containers": [
+        { "service": "agent-worker", "state": "running", "health": "healthy" },
+        { "service": "app", "state": "running", "health": "healthy" },
+        { "service": "db", "state": "running", "health": "healthy" },
+        { "service": "docs", "state": "running", "health": null },
+        { "service": "executor", "state": "running", "health": "healthy" },
+        { "service": "health-worker", "state": "running", "health": "healthy" },
+        { "service": "loki", "state": "running", "health": null },
+        { "service": "migrations", "state": "exited", "health": null },
+        { "service": "node-exporter", "state": "running", "health": null },
+        { "service": "notifier", "state": "running", "health": "healthy" },
+        { "service": "ollama", "state": "running", "health": "healthy" },
+        { "service": "ollama-setup", "state": "exited", "health": null },
+        { "service": "portainer", "state": "running", "health": null },
+        { "service": "prometheus", "state": "running", "health": null },
+        { "service": "promtail", "state": "running", "health": null },
+        { "service": "redis", "state": "running", "health": "healthy" },
+        { "service": "telegram", "state": "running", "health": null },
+        { "service": "terminal-claude", "state": "running", "health": "healthy" },
+        { "service": "terminal-codex", "state": "running", "health": "healthy" }
+      ],
+      "lastBackup": { "at": "2026-12-11T03:00:06Z", "source": "pre-update", "sizeBytes": 15517530 },
+      "probe": {
+        "reachable": true,
+        "release": "unreleased",
+        "commit": "07f01768e32cef931a0d7e5733ef2e2a55ce369f",
+        "builtAt": "2026-12-11T03:00:06Z"
+      }
+    },
+    {
+      "name": "openworld",
+      "role": "unit",
+      "profile": "openworld",
+      "appPort": 8081,
+      "hostname": "openworld.allerac.ai",
+      "branch": "unit/openworld",
+      "commit": "f9066ab",
+      "status": "running",
+      "worktree": "/home/allerac/allerac-units/openworld",
+      "containers": [
+        { "service": "agent-worker", "state": "running", "health": "healthy" },
+        { "service": "app", "state": "running", "health": "healthy" },
+        { "service": "db", "state": "running", "health": "healthy" },
+        { "service": "migrations", "state": "exited", "health": null },
+        { "service": "notifier", "state": "running", "health": "healthy" },
+        { "service": "redis", "state": "running", "health": "healthy" },
+        { "service": "telegram", "state": "running", "health": null }
+      ],
+      "lastBackup": null,
+      "probe": { "reachable": true, "release": "unreleased", "commit": "unknown", "builtAt": "unknown" }
+    },
+    {
+      "name": "tutor",
+      "role": "unit",
+      "profile": "academy",
+      "appPort": 8083,
+      "hostname": "tutor.allerac.ai",
+      "branch": "unit/tutor",
+      "commit": "07f0176",
+      "status": "running",
+      "worktree": "/home/allerac/allerac-units/tutor",
+      "containers": [
+        { "service": "agent-worker", "state": "running", "health": "healthy" },
+        { "service": "app", "state": "running", "health": "healthy" },
+        { "service": "db", "state": "running", "health": "healthy" },
+        { "service": "migrations", "state": "exited", "health": null },
+        { "service": "notifier", "state": "running", "health": "healthy" },
+        { "service": "redis", "state": "running", "health": "healthy" },
+        { "service": "telegram", "state": "running", "health": null }
+      ],
+      "lastBackup": null,
+      "probe": { "reachable": true, "release": "unreleased", "commit": "unknown", "builtAt": "unknown" }
+    },
+    {
+      "name": "web",
+      "role": "unit",
+      "profile": "alleracweb",
+      "appPort": 8082,
+      "hostname": "alleracweb.allerac.ai",
+      "branch": "unit/alleracweb",
+      "commit": "1eaadf4",
+      "status": "running",
+      "worktree": "/home/allerac/allerac-units/web",
+      "containers": [
+        { "service": "agent-worker", "state": "running", "health": "healthy" },
+        { "service": "app", "state": "running", "health": "healthy" },
+        { "service": "db", "state": "running", "health": "healthy" },
+        { "service": "migrations", "state": "exited", "health": null },
+        { "service": "notifier", "state": "running", "health": "healthy" },
+        { "service": "redis", "state": "running", "health": "healthy" },
+        { "service": "telegram", "state": "running", "health": null }
+      ],
+      "lastBackup": null,
+      "probe": { "reachable": true, "release": "unreleased", "commit": "unknown", "builtAt": "unknown" }
+    }
+  ]
+}
