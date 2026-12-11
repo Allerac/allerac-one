@@ -195,10 +195,10 @@ echo main > "$FAKE/git/main.branch"; echo d2dcb7d > "$FAKE/git/main.commit"
 echo unit/openworld > "$FAKE/git/openworld.branch"; echo 1a2b3c4 > "$FAKE/git/openworld.commit"
 echo unit/alleracweb > "$FAKE/git/web.branch"; echo 9f8e7d6 > "$FAKE/git/web.commit"
 echo HEAD > "$FAKE/git/tutor.branch"; echo abc1234 > "$FAKE/git/tutor.commit"   # detached
-echo '{"release":"v1.2.3","commit":"1a2b3c4","builtAt":"2026-12-01T10:00:00Z","dbUrl":"postgres://leak","ENCRYPTION_KEY":"'"$SECRET"'"}' > "$FAKE/curl/8081.json"
+echo '{"data":{"release":"v1.2.3","commit":"1a2b3c4","builtAt":"2026-12-01T10:00:00Z","dbUrl":"postgres://leak","ENCRYPTION_KEY":"'"$SECRET"'"}}' > "$FAKE/curl/8081.json"
 echo '{"release":"v1.2.0","commit":"9f8e7d6","builtAt":"2026-11-20T10:00:00Z"}' > "$FAKE/curl/8082.json"
 echo '<html>not json</html>' > "$FAKE/curl/8083.json"
-echo '{"release":"v1.3.0","commit":"d2dcb7d","builtAt":"2026-12-11T09:00:00Z"}' > "$FAKE/curl/8080.json"
+echo '{"data":{"release":"v1.3.0","commit":"d2dcb7d","builtAt":"2026-12-11T09:00:00Z"}}' > "$FAKE/curl/8080.json"
 
 # Backups: main (allerac.sh + pre-update + cron), openworld, nothing for the rest.
 printf 'x%.0s' $(seq 1 100) > "$MAIN/backups/allerac-manual-2026-12-08_10-00-00.sql.gz"; touch -d '2026-12-08 10:00:00 UTC' "$MAIN/backups/allerac-manual-2026-12-08_10-00-00.sql.gz"

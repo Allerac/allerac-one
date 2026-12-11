@@ -361,6 +361,9 @@ def probe_of(port):
         d = None
     if not isinstance(d, dict):
         d = {}
+    # /api/v1 responses wrap the payload as {"data": {...}}.
+    if isinstance(d.get("data"), dict):
+        d = d["data"]
     return {"reachable": True, "release": short(d.get("release")), "commit": short(d.get("commit")),
             "builtAt": short(d.get("builtAt"))}
 
