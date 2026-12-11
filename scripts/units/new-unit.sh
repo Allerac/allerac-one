@@ -2,6 +2,9 @@
 # Create a new Allerac Unit on this host: its own git worktree, pinned to its
 # own long-lived branch (unit/<name>), and its own .env with fresh secrets and
 # non-colliding host ports. Nothing is started and nothing is pushed.
+# After a successful creation it records the Unit (name, profile, hostname,
+# app port, branch, worktree, creation time; no secrets) in the host registry
+# $ALLERAC_UNITS_DIR/units-registry.json.
 #
 #   scripts/units/new-unit.sh <name> --profile <profile> --hostname <host> [options]
 #
@@ -16,7 +19,8 @@
 #   --with-ollama      keep the local Ollama (default for personal/all; public profiles
 #                      default to no Ollama: a cloud provider, no model downloads)
 #   --no-docker-check  skip the Docker project/volume check (tests, hosts without Docker)
-#   --dry-run          print the plan and the generated .env (secrets masked); change nothing
+#   --dry-run          print the plan, the generated .env (secrets masked) and the
+#                      registry entry it would write; change nothing
 #
 # See docs/operations/multi-unit.md.
 set -euo pipefail
@@ -59,6 +63,7 @@ if [ -z "$WITH_OLLAMA" ]; then
 fi
 git -C "$REPO_DIR" check-ref-format --branch "$BRANCH" >/dev/null 2>&1 || die "invalid branch name '$BRANCH'"
 DIR="${DIR:-$UNITS_DIR/$NAME}"
+case "$DIR" in /*) WORKTREE="$DIR" ;; *) WORKTREE="$PWD/$DIR" ;; esac
 [ -e "$DIR" ] && die "$DIR already exists"
 [ -f "$REPO_DIR/.env.unit.example" ] || die "$REPO_DIR/.env.unit.example not found"
 
@@ -210,10 +215,102 @@ echo "Worktree:  $DIR"
 echo "Branch:    $BRANCH_PLAN"
 echo "Hostname:  https://$HOSTNAME_ARG -> http://localhost:$APP_PORT (port offset $OFFSET)"
 
+# ── Registry ──────────────────────────────────────────────────────────────────
+# Host registry of the Units created here, read later by the Units view.
+# Only the fields below are written; no .env value other than these is copied.
+REGISTRY="$UNITS_DIR/units-registry.json"
+registry_warn() { echo "warning: $*" >&2; }
+
+# $1 = createdAt. Prints the JSON entry for this Unit (needs python3).
+registry_entry_json() {
+    REG_NAME="$NAME" REG_PROFILE="$PROFILE" REG_HOSTNAME="$HOSTNAME_ARG" REG_PORT="$APP_PORT" \
+    REG_BRANCH="$BRANCH" REG_WORKTREE="$WORKTREE" REG_CREATED="$1" python3 -c '
+import json, os
+e = os.environ
+print(json.dumps({
+    "name": e["REG_NAME"],
+    "profile": e["REG_PROFILE"],
+    "hostname": e["REG_HOSTNAME"],
+    "appPort": int(e["REG_PORT"]),
+    "branch": e["REG_BRANCH"],
+    "worktree": e["REG_WORKTREE"],
+    "createdAt": e["REG_CREATED"],
+}, indent=2))'
+}
+
+# Adds or replaces this Unit's entry. Never fails the script: on any problem it
+# warns and leaves the registry as it was (a malformed registry is backed up
+# first, then replaced by a fresh one).
+register_unit() {
+    local created entry tmp backup
+    created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    if ! command -v python3 >/dev/null 2>&1; then
+        registry_warn "python3 not found; Unit '$NAME' was not added to $REGISTRY"
+        return 0
+    fi
+    if ! entry="$(registry_entry_json "$created")"; then
+        registry_warn "could not build the registry entry; Unit '$NAME' was not added to $REGISTRY"
+        return 0
+    fi
+    mkdir -p "$UNITS_DIR" 2>/dev/null || { registry_warn "cannot create $UNITS_DIR; Unit '$NAME' was not registered"; return 0; }
+    if [ -e "$REGISTRY" ] && ! printf '%s' "$(cat "$REGISTRY" 2>/dev/null)" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+ok = isinstance(d, dict) and isinstance(d.get("units", []), list) \
+    and all(isinstance(u, dict) for u in d.get("units", [])) \
+    and d.get("version", 1) == 1
+sys.exit(0 if ok else 1)
+' 2>/dev/null; then
+        if [ ! -f "$REGISTRY" ] || [ ! -r "$REGISTRY" ]; then
+            registry_warn "$REGISTRY is not a readable file; left unchanged, Unit '$NAME' was not registered"
+            return 0
+        fi
+        backup="$REGISTRY.invalid-$(date -u +%Y%m%dT%H%M%SZ)"
+        if ! cp -p "$REGISTRY" "$backup" 2>/dev/null; then
+            registry_warn "$REGISTRY is not a valid registry and could not be backed up; left unchanged, Unit '$NAME' was not registered"
+            return 0
+        fi
+        registry_warn "$REGISTRY is not a valid registry; saved a copy as $backup and started a new one"
+    fi
+    tmp="$(mktemp "$UNITS_DIR/.units-registry.XXXXXX" 2>/dev/null)" \
+        || { registry_warn "cannot write in $UNITS_DIR; Unit '$NAME' was not registered"; return 0; }
+    if printf '%s\n' "$entry" | python3 -c '
+import json, os, sys
+path = sys.argv[1]
+entry = json.load(sys.stdin)
+units = []
+if os.path.exists(path):
+    try:
+        with open(path) as f:
+            units = [u for u in json.load(f).get("units", []) if u.get("name") != entry["name"]]
+    except Exception:
+        units = []  # malformed: backed up above, start fresh
+units.append(entry)
+units.sort(key=lambda u: str(u.get("name", "")))
+with open(sys.argv[2], "w") as f:
+    json.dump({"version": 1, "units": units}, f, indent=2)
+    f.write("\n")
+' "$REGISTRY" "$tmp" 2>/dev/null && chmod 644 "$tmp" && mv -f "$tmp" "$REGISTRY"; then
+        echo "Registry:  $REGISTRY (entry for '$NAME' written)"
+    else
+        rm -f "$tmp"
+        registry_warn "could not update $REGISTRY; Unit '$NAME' was not registered"
+    fi
+    return 0
+}
+
 if [ "$DRY_RUN" = 1 ]; then
     echo ""
     echo "--- .env (dry run, secrets masked) ---"
     masked
+    if command -v python3 >/dev/null 2>&1; then
+        echo ""
+        echo "--- registry entry for $REGISTRY (dry run, not written) ---"
+        registry_entry_json "$(date -u +%Y-%m-%dT%H:%M:%SZ)" || true
+    fi
     exit 0
 fi
 
@@ -227,6 +324,8 @@ else
     git -C "$REPO_DIR" worktree add -b "$BRANCH" "$DIR" "$BASE"
 fi
 ( umask 077; printf '%s\n' "$ENV_CONTENT" > "$DIR/.env" )
+
+register_unit
 
 cat <<NEXT
 

@@ -36,6 +36,8 @@ refuses "a used port offset" web --profile alleracweb --hostname a.example.com -
 run openworld --profile openworld --hostname openworld.allerac.ai --dry-run > "$TMP/dry.txt"
 check "dry run creates nothing" "no" "$([ -e "$TMP/units/openworld" ] && echo yes || echo no)"
 grep -q "ENCRYPTION_KEY=<generated>" "$TMP/dry.txt" && ok "dry run masks secrets" || fail "dry run masks secrets"
+check "dry run writes no registry" "no" "$([ -e "$TMP/units/units-registry.json" ] && echo yes || echo no)"
+grep -q '"name": "openworld"' "$TMP/dry.txt" && ok "dry run prints the registry entry" || fail "dry run prints the registry entry"
 
 run openworld --profile openworld --hostname openworld.allerac.ai > "$TMP/out.txt"
 ENV1="$TMP/units/openworld/.env"
@@ -68,6 +70,85 @@ check "academy Unit has the embedding sweeps off" "false|false" "$(val "$ENV3" M
 
 run home2 --profile personal --hostname home2.example.com --full > /dev/null
 check "personal full Unit keeps the default compose files" "" "$(val "$TMP/units/home2/.env" COMPOSE_FILE || true)"
+
+# ── Units registry ────────────────────────────────────────────────────────────
+REG="$TMP/units/units-registry.json"
+reg() { python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print($2)" "$REG"; }
+
+
+check "registry is valid JSON, version 1" "1" "$(reg x 'd["version"]')"
+check "registry lists every created Unit once" "home2 openworld tutor web" "$(reg x '" ".join(sorted(u["name"] for u in d["units"]))')"
+check "registry has no duplicate names" "4" "$(reg x 'len({u["name"] for u in d["units"]})')"
+check "registry is readable by others (644)" "644" "$(stat -c %a "$REG")"
+check "registry entry fields" "name,profile,hostname,appPort,branch,worktree,createdAt" \
+    "$(reg x '",".join(next(u for u in d["units"] if u["name"] == "openworld"))')"
+check "registry entry values" "openworld|openworld|openworld.allerac.ai|8081|unit/openworld|$TMP/units/openworld" \
+    "$(reg x '(lambda u: "|".join([u["name"], u["profile"], u["hostname"], str(u["appPort"]), u["branch"], u["worktree"]]))(next(u for u in d["units"] if u["name"] == "openworld"))')"
+check "createdAt is ISO-8601 UTC" "yes" "$(reg x '"yes" if all(__import__("re").fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", u["createdAt"]) for u in d["units"]) else "no"')"
+check "appPort is a number" "int" "$(reg x 'type(d["units"][0]["appPort"]).__name__')"
+leaked=no
+for e in "$TMP"/units/*/.env; do
+    for k in ENCRYPTION_KEY TELEGRAM_TOKEN_ENCRYPTION_KEY EXECUTOR_SECRET POSTGRES_PASSWORD N8N_ENCRYPTION_KEY; do
+        v="$(val "$e" "$k")"
+        if [ -n "$v" ] && grep -qF "$v" "$REG"; then leaked=yes; fi
+    done
+done
+check "registry holds no secrets" "no" "$leaked"
+check "no temp files left behind" "" "$(find "$TMP/units" -maxdepth 1 -name '.units-registry.*')"
+
+# Dry run with an existing registry leaves it unchanged.
+cp "$REG" "$TMP/reg-before-dry.json"
+run drytwo --profile academy --hostname dry2.example.com --dry-run > /dev/null
+cmp -s "$REG" "$TMP/reg-before-dry.json" && ok "dry run leaves an existing registry unchanged" || fail "dry run leaves an existing registry unchanged"
+
+# A stale entry with the same name is replaced, not duplicated.
+python3 - "$REG" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d["units"].append({"name": "redo", "profile": "old", "hostname": "old.example.com", "appPort": 1,
+                   "branch": "unit/redo", "worktree": "/old", "createdAt": "2020-01-01T00:00:00Z"})
+json.dump(d, open(p, "w"))
+PY
+run redo --profile personal --hostname redo.example.com > /dev/null
+check "existing entry with the same name is replaced" "1" "$(reg x 'sum(1 for u in d["units"] if u["name"] == "redo")')"
+check "replaced entry has the new values" "personal|redo.example.com" "$(reg x '(lambda u: u["profile"] + "|" + u["hostname"])(next(u for u in d["units"] if u["name"] == "redo"))')"
+check "other entries are kept" "home2 openworld tutor web" "$(reg x '" ".join(sorted(u["name"] for u in d["units"] if u["name"] != "redo"))')"
+
+# Recreating a removed Unit replaces its entry.
+git -C "$REPO" worktree remove --force "$TMP/units/redo"
+run redo --profile personal --hostname redo2.example.com > /dev/null
+check "recreated Unit is not duplicated" "1" "$(reg x 'sum(1 for u in d["units"] if u["name"] == "redo")')"
+check "recreated Unit entry is updated" "redo2.example.com" "$(reg x 'next(u for u in d["units"] if u["name"] == "redo")["hostname"]')"
+
+# Malformed registry: backed up, then replaced by a fresh one; creation still succeeds.
+printf '{"version": 1, "units": [ {"name": "broken"' > "$REG"
+run broken --profile academy --hostname broken.example.com > "$TMP/broken.txt" 2> "$TMP/broken.err"
+check "Unit is created with a malformed registry" "yes" "$([ -f "$TMP/units/broken/.env" ] && echo yes || echo no)"
+grep -q "saved a copy" "$TMP/broken.err" && ok "malformed registry prints a warning" || fail "malformed registry prints a warning"
+BACKUP="$(find "$TMP/units" -maxdepth 1 -name 'units-registry.json.invalid-*' | head -n 1)"
+check "malformed registry is backed up" '{"version": 1, "units": [ {"name": "broken"' "$(cat "$BACKUP" 2>/dev/null)"
+check "new registry holds the new Unit" "broken" "$(reg x '" ".join(u["name"] for u in d["units"])')"
+
+# Registry path is a directory: left alone, warning, creation still succeeds.
+mv "$REG" "$TMP/reg-saved.json"; mkdir "$REG"
+run regdir --profile academy --hostname regdir.example.com > /dev/null 2> "$TMP/regdir.err"
+check "Unit is created when the registry cannot be written" "yes" "$([ -f "$TMP/units/regdir/.env" ] && echo yes || echo no)"
+grep -q "warning:" "$TMP/regdir.err" && ok "unwritable registry prints a warning" || fail "unwritable registry prints a warning"
+rmdir "$REG"; mv "$TMP/reg-saved.json" "$REG"
+
+# No python3: warning, creation still succeeds, registry unchanged.
+mkdir -p "$TMP/nopy"
+for c in bash git grep sed awk cut tr sort seq head tail openssl od mkdir cat dirname stat date mktemp chmod mv cp rm find wc env; do
+    p="$(command -v "$c" 2>/dev/null)" && ln -sf "$p" "$TMP/nopy/$c"
+done
+cp "$REG" "$TMP/reg-before.json"
+if PATH="$TMP/nopy" run nopy --profile academy --hostname nopy.example.com > /dev/null 2> "$TMP/nopy.err"; then
+    check "Unit is created without python3" "yes" "$([ -f "$TMP/units/nopy/.env" ] && echo yes || echo no)"
+else
+    fail "Unit is created without python3"
+fi
+grep -q "python3 not found" "$TMP/nopy.err" && ok "missing python3 prints a warning" || fail "missing python3 prints a warning"
+cmp -s "$REG" "$TMP/reg-before.json" && ok "registry unchanged without python3" || fail "registry unchanged without python3"
 
 echo ""
 if [ "$failures" -gt 0 ]; then echo "$failures check(s) failed"; exit 1; fi
