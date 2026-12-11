@@ -1,0 +1,41 @@
+# Allerac One - optional override for the Units view (UNITS tab in Monitor)
+#
+# Main installation only. Never add it to a public Unit (openworld, alleracweb,
+# academy): those do not show the Units of the host.
+#
+# It mounts the directory that the host collector
+# (scripts/units/units-inventory.sh) writes units-inventory.json into, read-only,
+# into the app container at /app/units-inventory, which is where the app reads
+# it by default. The directory is mounted, not the file: the collector replaces
+# the file by rename, and a single-file mount would keep the old file.
+#
+# Enable it by listing this file after docker-compose.yml in COMPOSE_FILE of the
+# main .env (allerac.sh and update.sh read that list), and set
+# ALLERAC_UNITS_VIEW_ENABLED=true there as well:
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.units-view.yml
+#   ALLERAC_UNITS_VIEW_ENABLED=true
+#
+# The flag is not set here on purpose: it stays an explicit setting of the .env,
+# so mounting the directory alone does not enable the view.
+#
+# Host directory: ALLERAC_UNITS_INVENTORY_HOST_DIR (default
+# /home/allerac/allerac-units/inventory, the collector's default for the allerac
+# user). It must exist before the app starts. The app runs as uid 1001, so the
+# directory must be traversable by others (755) and units-inventory.json
+# readable by others (644, which the collector writes).
+#
+# Nothing else is mounted: no Docker socket, no backup folders, no other Unit's
+# files. The base docker-compose.yml is untouched.
+# See docs/operations/multi-unit.md, "Enabling the Units view".
+
+services:
+  app:
+    volumes:
+      - type: bind
+        source: ${ALLERAC_UNITS_INVENTORY_HOST_DIR:-/home/allerac/allerac-units/inventory}
+        target: /app/units-inventory
+        read_only: true
+        bind:
+          # Fail instead of silently creating an empty root-owned directory.
+          create_host_path: false
