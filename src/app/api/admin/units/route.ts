@@ -10,6 +10,7 @@ import { readBuildInfo } from '@/app/lib/build-info';
 import { requireCurrentAdmin } from '@/app/lib/auth-session';
 import { PUBLIC_DOMAINS } from '@/app/services/chat/public-domains';
 import {
+  isUnitsViewEnabled,
   readUnitsInventory,
   serverDisplayName,
   snapshotAgeMs,
@@ -70,10 +71,6 @@ export interface UnitsApiData {
 
 const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const LABEL_RE = /^[A-Za-z0-9_.-]{1,64}$/;
-
-export function isUnitsViewEnabled(env: Record<string, string | undefined> = process.env): boolean {
-  return env.ALLERAC_UNITS_VIEW_ENABLED === 'true';
-}
 
 function notFound(): Response {
   return Response.json({ error: { code: 'not_found', message: 'Not found' } }, { status: 404, headers: NO_STORE });

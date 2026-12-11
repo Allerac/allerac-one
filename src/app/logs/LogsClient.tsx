@@ -10,6 +10,7 @@ import type { Model } from '@/app/types';
 const MetricsTab      = dynamic(() => import('./MetricsTab'),    { ssr: false });
 const BotsTab         = dynamic(() => import('./BotsTab'),       { ssr: false });
 const BenchmarkPanel  = dynamic(() => import('@/app/components/system/BenchmarkPanel'), { ssr: false });
+const UnitsTab        = dynamic(() => import('./UnitsTab'),      { ssr: false });
 const AgentRunsTab    = dynamic(() => import('@/app/components/agents/AgentRunsTab'),   { ssr: false });
 
 // ── Colour helpers ────────────────────────────────────────────────────────────
@@ -81,11 +82,13 @@ interface LogsClientProps {
   defaultModel: string;
   /** False when no public bot (PUBLIC_DOMAINS) belongs to an enabled module. */
   showBotsTab?: boolean;
+  /** True only when the Units view is enabled on this server (ALLERAC_UNITS_VIEW_ENABLED). */
+  showUnitsTab?: boolean;
 }
 
-export default function LogsClient({ userId, MODELS, defaultModel, showBotsTab = true }: LogsClientProps) {
+export default function LogsClient({ userId, MODELS, defaultModel, showBotsTab = true, showUnitsTab = false }: LogsClientProps) {
   const router = useRouter();
-  const [tab, setTab] = useState<'logs' | 'metrics' | 'bots' | 'benchmark' | 'agents'>('logs');
+  const [tab, setTab] = useState<'logs' | 'metrics' | 'bots' | 'benchmark' | 'agents' | 'units'>('logs');
 
   // Logs state
   const [entries, setEntries]       = useState<LogEntry[]>([]);
@@ -239,6 +242,11 @@ export default function LogsClient({ userId, MODELS, defaultModel, showBotsTab =
         <button style={tabBtnStyle(tab === 'agents')}     onClick={() => setTab('agents')}>
           🤖 AGENTS
         </button>
+        {showUnitsTab && (
+          <button style={tabBtnStyle(tab === 'units')}      onClick={() => setTab('units')}>
+            🧩 UNITS
+          </button>
+        )}
       </div>
 
       {/* ── LOGS tab ── */}
@@ -343,6 +351,9 @@ export default function LogsClient({ userId, MODELS, defaultModel, showBotsTab =
           <AgentRunsTab userId={userId} />
         </div>
       )}
+
+      {/* ── UNITS tab (only when the Units view is enabled) ── */}
+      {showUnitsTab && tab === 'units' && <UnitsTab />}
 
       <style>{`
         @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap');
