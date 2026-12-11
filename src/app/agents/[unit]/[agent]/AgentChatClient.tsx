@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useStickToBottom } from '@/app/hooks/useStickToBottom';
 import { useRouter } from 'next/navigation';
 import { useTheme } from '@/app/context/ThemeContext';
 import AgentAvatar from '@/app/components/inbox/AgentAvatar';
@@ -77,7 +78,8 @@ export default function AgentChatClient({ unitName, agentSlug, threadId: request
   const [sending, setSending] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const { onScroll, pinToBottom, stickToBottomRef } = useStickToBottom(messagesContainerRef, threadId);
   const agentKey = `${unitName}/${agentSlug}`;
   const target = useMemo(() => (listing ? findTarget(listing, unitName, agentSlug) : null), [listing, unitName, agentSlug]);
 
@@ -116,7 +118,7 @@ export default function AgentChatClient({ unitName, agentSlug, threadId: request
   }, [threadId]);
 
   const lastId = view?.messages.at(-1)?.id;
-  useEffect(() => { bottomRef.current?.scrollIntoView?.({ block: 'end' }); }, [lastId, sending]);
+  useLayoutEffect(() => pinToBottom('auto'), [lastId, sending, pinToBottom]);
 
   // P4c: poll while the newest user message is still pending.
   const lastUser = view ? [...view.messages].reverse().find(message => message.role === 'user') : undefined;
@@ -164,6 +166,7 @@ export default function AgentChatClient({ unitName, agentSlug, threadId: request
     setLoadingOlder(true);
     try {
       const page = await inboxApi.olderMessages(DOMAIN, threadId, view.nextCursor);
+      stickToBottomRef.current = false;
       setView(current => current ? { ...current, messages: [...page.messages, ...current.messages], nextCursor: page.nextCursor } : current);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load older messages');
@@ -240,7 +243,7 @@ export default function AgentChatClient({ unitName, agentSlug, threadId: request
           )}
         </header>
 
-        <div className="flex-1 overflow-y-auto">
+        <div ref={messagesContainerRef} onScroll={onScroll} className="flex-1 overflow-y-auto">
           <div className="mx-auto max-w-3xl px-4 py-6">
             {missing && !threadId && (
               <p className={`text-sm ${muted}`} data-testid="agent-missing">This agent is not available. The unit may be offline or no longer exposes it.</p>
@@ -260,7 +263,6 @@ export default function AgentChatClient({ unitName, agentSlug, threadId: request
                 waiting={sending || waitingReply} readOnly={view.readOnly} retrying={sending}
                 onRetry={id => { if (!sending && threadId) void run(() => inboxApi.retry(DOMAIN, threadId, id)); }} />
             )}
-            <div ref={bottomRef} />
           </div>
         </div>
 
