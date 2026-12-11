@@ -231,6 +231,11 @@ export function parseUnitsInventory(text: string): UnitsInventoryParseResult {
   };
 }
 
+/** The Units view is off unless ALLERAC_UNITS_VIEW_ENABLED is exactly "true". */
+export function isUnitsViewEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return env.ALLERAC_UNITS_VIEW_ENABLED === 'true';
+}
+
 /** `<dir>/units-inventory.json`; dir is ALLERAC_UNITS_INVENTORY_DIR or the default mount point. */
 export function unitsInventoryPath(env: Record<string, string | undefined> = process.env): string {
   const dir = env.ALLERAC_UNITS_INVENTORY_DIR?.trim() || DEFAULT_UNITS_INVENTORY_DIR;

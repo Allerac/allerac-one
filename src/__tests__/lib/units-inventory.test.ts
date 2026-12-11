@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import {
   DEFAULT_UNITS_INVENTORY_DIR,
+  isUnitsViewEnabled,
   MAX_CONTAINERS_PER_UNIT,
   MAX_INVENTORY_BYTES,
   MAX_UNITS,
@@ -353,5 +354,14 @@ describe('serverDisplayName', () => {
   it('is null when neither is usable', () => {
     expect(serverDisplayName(null, {})).toBeNull();
     expect(serverDisplayName(undefined, { ALLERAC_SERVER_NAME: 'bad name' })).toBeNull();
+  });
+});
+
+describe('isUnitsViewEnabled', () => {
+  it('is on only for exactly "true"', () => {
+    expect(isUnitsViewEnabled({ ALLERAC_UNITS_VIEW_ENABLED: 'true' })).toBe(true);
+    for (const v of [undefined, '', 'false', 'TRUE', 'True', '1', 'yes', ' true']) {
+      expect(isUnitsViewEnabled({ ALLERAC_UNITS_VIEW_ENABLED: v })).toBe(false);
+    }
   });
 });
