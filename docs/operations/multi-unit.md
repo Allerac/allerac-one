@@ -654,7 +654,14 @@ ALLERAC_ENV_FILE=.env.website ./update.sh            # another Unit
 `update.sh` reads `ALLERAC_UNIT`, `COMPOSE_FILE`, `COMPOSE_PROFILES` and
 `ALLERAC_PROFILE`/`ALLERAC_MODULES` (to derive module profiles) from the given env file, backs that Unit up first, only rebuilds services the Unit
 actually runs (a lean Unit has no executor), and skips the `allerac.home`
-hostname setup for non-primary Units. Note that `update.sh` also runs
+hostname setup for non-primary Units. On the primary Unit, step 0
+(`[0/9]`) only adds the `allerac.home`, `allerac.grafana` and
+`allerac.portainer` entries to `/etc/hosts` and generates the local HTTPS
+certificates when they are missing. When everything is already in place it
+changes nothing and does not use sudo. When something is missing and the user
+cannot run sudo without a password, it prints a warning with the commands to
+run as a user with sudo and continues: this step is only needed for local
+HTTPS, not for the app itself. Note that `update.sh` also runs
 `git pull`, so the second run usually finds nothing new to pull.
 
 ### Update history
@@ -666,8 +673,10 @@ it brought (first-parent commits, linked to GitHub) and, for a failed run, the
 phase that failed and the pre-update backup.
 
 - A scheduler can set `ALLERAC_UPDATE_TRIGGER` (e.g. `nightly`) so the list
-  says how the update started. Without it a run reads `manual`, or `webhook`
-  for a self-triggered deploy.
+  says how the update started. Without it, a self-triggered deploy reads
+  `webhook`, a run started by a systemd service reads `autodeploy` (shown as
+  "automatic"; systemd sets `INVOCATION_ID`, which `update.sh` inherits), and
+  any other run reads `manual`.
 - Recording is best effort: it never changes the outcome of an update.
 - Only runs after migration 162 appear. A run that fails before its
   migrations have created the table is not recorded.

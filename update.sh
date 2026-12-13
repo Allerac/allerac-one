@@ -61,6 +61,9 @@ record_update() {
 finish_update() {
     local rc="$1"
     if [ "$rc" -ne 0 ] && [ -n "$UPDATE_STARTED_AT" ] && [ "$UPDATE_RECORDED" != true ]; then
+        # Claim the record before writing it, so a second run of this handler
+        # in the same update cannot insert the failure again.
+        UPDATE_RECORDED=true
         record_update failed "${UPDATE_FAILED_STAGE:-unexpected}" || true
     fi
     cleanup_update_state
@@ -288,49 +291,117 @@ PREVIOUS_BRANCH="$(git symbolic-ref --quiet --short HEAD || true)"
 UPDATE_STARTED_AT="$(date +%s)"
 
 # Step 0: Local hostname + HTTPS certs (idempotent)
-setup_local_hostname() {
-    local hostname="allerac.home"
-    local cert_dir="$(pwd)/infra/caddy/certs"
+# Only for local HTTPS through Caddy (https://allerac.home). Nothing here is
+# needed for the app itself, so a missing piece that cannot be fixed without
+# sudo never stops the update: it prints a warning with the commands to run as
+# a user with sudo, and the update continues.
+# When the /etc/hosts entries and the certificates already exist, nothing is
+# changed and sudo is not used at all.
 
-    # /etc/hosts entries
-    for h in allerac.home allerac.grafana allerac.portainer; do
-        if ! grep -q "$h" /etc/hosts 2>/dev/null; then
-            echo "  Adding $h to /etc/hosts..."
-            echo "127.0.0.1 $h" | sudo tee -a /etc/hosts > /dev/null
+# True when <hosts file> maps <name> (a whole name, not a comment).
+hosts_has_name() {
+    awk -v n="$2" '
+        /^[[:space:]]*#/ { next }
+        { sub(/#.*/, "")
+          for (i = 2; i <= NF; i++) if (tolower($i) == n) found = 1 }
+        END { exit found ? 0 : 1 }' "$1" 2>/dev/null
+}
+
+# True when this user is root or can run sudo without a password prompt.
+can_sudo_noninteractive() {
+    [ "$(id -u)" -eq 0 ] && return 0
+    command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1
+}
+
+run_as_root() {
+    if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -n "$@"; fi
+}
+
+setup_local_hostname() {
+    local hosts_file="${ALLERAC_HOSTS_FILE:-/etc/hosts}"
+    local cert_dir="$(pwd)/infra/caddy/certs"
+    local domains=(allerac.home allerac.grafana allerac.portainer)
+    local missing_hosts=() missing_certs=() d sudo_ok=false
+
+    for d in "${domains[@]}"; do
+        hosts_has_name "$hosts_file" "$d" || missing_hosts+=("$d")
+    done
+    for d in "${domains[@]}"; do
+        if [ ! -s "$cert_dir/${d}.pem" ] || [ ! -s "$cert_dir/${d}-key.pem" ]; then
+            missing_certs+=("$d")
         fi
     done
 
-    # Install mkcert if missing
-    if ! command -v mkcert &>/dev/null; then
-        echo "  Installing mkcert..."
-        if [ -f /etc/debian_version ]; then
-            sudo apt-get install -y -q mkcert libnss3-tools
-        elif [[ "$OSTYPE" == "darwin"* ]]; then
-            brew install mkcert nss
-        else
-            echo -e "${YELLOW}  ⚠ Please install mkcert manually: https://github.com/FiloSottile/mkcert${NC}"
-            return
-        fi
-    elif [ -f /etc/debian_version ] && ! command -v certutil &>/dev/null; then
-        sudo apt-get install -y -q libnss3-tools
+    if [ "${#missing_hosts[@]}" -eq 0 ] && [ "${#missing_certs[@]}" -eq 0 ]; then
+        echo "  Local hostname entries and HTTPS certificates already in place; nothing to change."
+        return 0
     fi
 
-    # Install local CA into system + browser trust stores
-    mkcert -install
+    can_sudo_noninteractive && sudo_ok=true
 
-    # Generate certs for any domain missing
-    mkdir -p "$cert_dir"
-    local generated=false
-    for domain in allerac.home allerac.grafana allerac.portainer; do
-        if [ ! -f "$cert_dir/${domain}.pem" ] || [ ! -f "$cert_dir/${domain}-key.pem" ]; then
-            mkcert \
-                -cert-file "$cert_dir/${domain}.pem" \
-                -key-file  "$cert_dir/${domain}-key.pem" \
-                "$domain"
-            generated=true
+    # /etc/hosts entries
+    if [ "${#missing_hosts[@]}" -gt 0 ]; then
+        if [ "$sudo_ok" = true ]; then
+            for d in "${missing_hosts[@]}"; do
+                echo "  Adding $d to $hosts_file..."
+                echo "127.0.0.1 $d" | run_as_root tee -a "$hosts_file" > /dev/null \
+                    || echo -e "${YELLOW}  ⚠ Could not add $d to $hosts_file.${NC}"
+            done
+        else
+            echo -e "${YELLOW}  ⚠ $hosts_file has no entry for: ${missing_hosts[*]}${NC}"
+            echo -e "${YELLOW}    This user cannot use sudo without a password. To add them, run as a user with sudo:${NC}"
+            for d in "${missing_hosts[@]}"; do
+                echo "      echo '127.0.0.1 $d' | sudo tee -a $hosts_file"
+            done
         fi
+    fi
+
+    # HTTPS certificates (only the missing ones)
+    if [ "${#missing_certs[@]}" -gt 0 ]; then
+        if ! command -v mkcert >/dev/null 2>&1; then
+            echo -e "${YELLOW}  ⚠ mkcert is not installed; HTTPS certificates not generated for: ${missing_certs[*]}${NC}"
+            if [ "$sudo_ok" = true ] && [ -f /etc/debian_version ]; then
+                echo "  Installing mkcert..."
+                run_as_root apt-get install -y -q mkcert libnss3-tools \
+                    || echo -e "${YELLOW}  ⚠ Could not install mkcert.${NC}"
+            else
+                echo -e "${YELLOW}    Install it as a user with sudo: sudo apt-get install -y mkcert libnss3-tools${NC}"
+            fi
+        fi
+        if command -v mkcert >/dev/null 2>&1; then
+            # Trust the local CA in the system and browser stores. mkcert may
+            # call sudo itself, so only do it when sudo works without a prompt.
+            if [ "$sudo_ok" = true ]; then
+                mkcert -install || echo -e "${YELLOW}  ⚠ mkcert -install failed; browsers may not trust the local certificates.${NC}"
+            else
+                echo -e "${YELLOW}  ⚠ Skipping mkcert -install (it needs sudo). To trust the local CA, run as a user with sudo: mkcert -install${NC}"
+            fi
+            mkdir -p "$cert_dir"
+            local generated=false
+            for d in "${missing_certs[@]}"; do
+                if mkcert \
+                    -cert-file "$cert_dir/${d}.pem" \
+                    -key-file  "$cert_dir/${d}-key.pem" \
+                    "$d" >/dev/null 2>&1; then
+                    generated=true
+                else
+                    echo -e "${YELLOW}  ⚠ Could not generate the HTTPS certificate for $d.${NC}"
+                fi
+            done
+            [ "$generated" = true ] && echo -e "${GREEN}✓ HTTPS certificates generated${NC}"
+        fi
+    fi
+
+    local incomplete=false
+    for d in "${domains[@]}"; do
+        hosts_has_name "$hosts_file" "$d" || incomplete=true
+        if [ ! -s "$cert_dir/${d}.pem" ] || [ ! -s "$cert_dir/${d}-key.pem" ]; then incomplete=true; fi
     done
-    [ "$generated" = true ] && echo -e "${GREEN}✓ HTTPS certificates generated${NC}"
+    if [ "$incomplete" = true ]; then
+        echo -e "${YELLOW}  Local hostname setup is incomplete, but it is only needed for local HTTPS (https://allerac.home).${NC}"
+        echo -e "${YELLOW}  The update continues.${NC}"
+    fi
+    return 0
 }
 
 if [ "$PRODUCT_LINE" = "local" ] && [ "$UNIT" != "allerac" ]; then
@@ -338,8 +409,11 @@ if [ "$PRODUCT_LINE" = "local" ] && [ "$UNIT" != "allerac" ]; then
     echo ""
 elif [ "$PRODUCT_LINE" = "local" ]; then
     echo -e "${YELLOW}[0/9]${NC} Configuring local hostname (allerac.home)..."
-    setup_local_hostname
-    echo -e "${GREEN}✓ Local hostname ready${NC}"
+    UPDATE_FAILED_STAGE="local hostname setup"
+    # Never abort the update here (see setup_local_hostname).
+    setup_local_hostname || echo -e "${YELLOW}  ⚠ Local hostname setup failed; continuing the update.${NC}"
+    UPDATE_FAILED_STAGE=""
+    echo -e "${GREEN}✓ Local hostname step finished${NC}"
     echo ""
 fi
 

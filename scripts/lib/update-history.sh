@@ -60,13 +60,18 @@ SELECT to_timestamp(:'started'::bigint), NOW(),
 SQL
 }
 
-# How the update was started: ALLERAC_UPDATE_TRIGGER when set (the nightly
-# deploy sets "nightly"), "webhook" for a self-triggered deploy, else "manual".
+# How the update was started: ALLERAC_UPDATE_TRIGGER when set (a scheduler can
+# set e.g. "nightly" or "autodeploy"), "webhook" for a self-triggered deploy,
+# "autodeploy" for a run started by a systemd service (systemd sets
+# INVOCATION_ID, and child processes inherit it), else "manual". The System
+# tab shows "autodeploy" as automatic.
 allerac_update_trigger() {
     if [ -n "${ALLERAC_UPDATE_TRIGGER:-}" ]; then
         printf '%s' "$ALLERAC_UPDATE_TRIGGER" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9_-' | cut -c1-32
     elif [ "${SKIP_WEBHOOK_RESTART:-false}" = "true" ]; then
         printf 'webhook'
+    elif [ -n "${INVOCATION_ID:-}" ]; then
+        printf 'autodeploy'
     else
         printf 'manual'
     fi
