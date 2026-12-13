@@ -253,7 +253,8 @@ host change of the main installation only; never do it on a public Unit
    must be traversable by others and the file readable by others. The collector
    writes the file with mode 644 and creates the directory with the current
    umask, which gives 755 with the usual umask 022. Repeat the collector run
-   whenever you want fresh data; nothing schedules it yet.
+   whenever you want fresh data, or schedule it (see *Scheduling the
+   collector* below).
 
 2. **Add the optional override** `docker-compose.units-view.yml`. It mounts the
    inventory directory read-only into the `app` container at
@@ -291,6 +292,85 @@ host change of the main installation only; never do it on a public Unit
 
 To turn it off, remove `docker-compose.units-view.yml` from `COMPOSE_FILE`, set
 `ALLERAC_UNITS_VIEW_ENABLED=false` (or remove it) and recreate `app` again.
+
+### Scheduling the collector
+
+By default the inventory is only as fresh as the last manual collector run.
+`scripts/units/install-collector-timer.sh` schedules
+`units-inventory.sh collect` for the current user, without sudo. Run it as the
+user that owns the Units, from the main installation directory.
+
+The default method is a **crontab** entry of that user. A systemd `--user`
+timer is also supported (`--method systemd`), but it only keeps running after
+logout or a reboot if linger is enabled for the user, and enabling linger needs
+sudo once (`sudo loginctl enable-linger <user>`, run by a user with sudo). Use
+cron unless there is a reason not to.
+
+`install` and `uninstall` only print what they would do unless `--apply` is
+given. The managed crontab entry sits between two marker comments, so running
+`install` again replaces it and leaves every other crontab line alone.
+
+Each scheduled run:
+
+- runs the collector under `flock`, so if a run is still going the next tick
+  skips instead of overlapping. The collector writes `units-inventory.json`
+  atomically (temp file + `mv`), so the app never reads a partial file;
+- reads the registry each time, so a Unit created by `new-unit.sh` (which
+  registers it) shows up on the next run. A Unit created without `new-unit.sh`
+  needs `units-inventory.sh register <name>` first;
+- appends its output to `<inventory-dir>/collector.log`, trimmed to the last
+  500 lines.
+
+1. **Preview** (changes nothing):
+
+   ```bash
+   scripts/units/install-collector-timer.sh status
+   scripts/units/install-collector-timer.sh install --server-name edinburgh
+   ```
+
+   Use the same server name as `ALLERAC_SERVER_NAME` of the main installation.
+   Without it, scheduled runs use the hostname. `--interval MINUTES` (1-59,
+   default 5) changes the interval.
+
+2. **Install**:
+
+   ```bash
+   scripts/units/install-collector-timer.sh install --server-name edinburgh --apply
+   crontab -l    # shows the allerac-units-collector block
+   ```
+
+3. **Verify**: wait for the next tick (up to 5 minutes), then
+
+   ```bash
+   scripts/units/install-collector-timer.sh status
+   ls -l ~/allerac-units/inventory/units-inventory.json
+   tail ~/allerac-units/inventory/collector.log
+   ```
+
+   `status` shows the installed schedule and how long ago the inventory was
+   written. The UNITS tab picks up the new file on its next refresh.
+
+4. **Remove**:
+
+   ```bash
+   scripts/units/install-collector-timer.sh uninstall            # preview
+   scripts/units/install-collector-timer.sh uninstall --apply
+   ```
+
+   The inventory file is left as it is.
+
+With systemd instead of cron:
+
+```bash
+scripts/units/install-collector-timer.sh install --method systemd --server-name edinburgh --apply
+systemctl --user list-timers allerac-units-collector.timer
+scripts/units/install-collector-timer.sh uninstall --method systemd --apply
+```
+
+The paths written into the schedule are absolute paths of the repository and
+the home directory at install time. Paths with characters other than letters,
+digits, `/`, `.`, `_` and `-` are refused. If the repository moves, run
+`install --apply` again from the new location.
 
 ### Unit branches
 
