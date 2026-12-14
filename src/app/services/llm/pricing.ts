@@ -89,7 +89,7 @@ export function catalogCost(provider: string, model: string, usage: NormalizedUs
     }, model, { providerId });
     return result ? result.total_price : null;
   } catch (error) {
-    console.error(`[pricing] Catalog failed to price ${provider}/${model}:`, error);
+    console.error('[pricing] Catalog failed to price %s/%s:', provider, model, error);
     return null;
   }
 }
@@ -143,6 +143,6 @@ export async function priceUsage(provider: string, model: string, usage: Normali
   const catalog = catalogCost(provider, model, usage);
   if (catalog !== null) return { costUsd: catalog, status: 'priced', source: 'catalog' };
 
-  console.warn(`[pricing] No price for ${provider}/${model}; recorded as unpriced`);
+  console.warn('[pricing] No price for %s/%s; recorded as unpriced', provider, model);
   return { costUsd: 0, status: 'unpriced', source: 'none' };
 }

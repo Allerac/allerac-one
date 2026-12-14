@@ -107,7 +107,7 @@ export async function notifyBillingError(provider: string, kind: BillingErrorKin
   const text = `🚨 *${provider}* recusou chamadas: ${reason}. ` +
     'Os modelos desse provedor estão parados até recarregar ou subir o limite.' +
     (domain ? ` (domínio: ${domain})` : '');
-  console.error(`[usage] ${provider} billing error: ${kind}${domain ? ` (domain ${domain})` : ''}`);
+  console.error('[usage] %s billing error: %s%s', provider, kind, domain ? ` (domain ${domain})` : '');
 
   const targets: Array<{ token: string; chatId: string }> = [];
   const envToken = process.env.LLM_ALERT_TELEGRAM_BOT_TOKEN?.trim();

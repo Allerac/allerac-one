@@ -277,7 +277,7 @@ export class MetricsService {
         estimated_cost_usd: parseFloat(r.estimated_cost_usd),
       }));
     } catch (err) {
-      console.error(`Exception while getting token stats by ${dimension}:`, err);
+      console.error('Exception while getting token stats by %s:', dimension, err);
       return [];
     }
   }

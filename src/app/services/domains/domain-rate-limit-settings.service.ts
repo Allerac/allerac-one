@@ -277,7 +277,7 @@ export class DomainRateLimitSettingsService {
         `(US$ ${spentUsd.toFixed(2)} de US$ ${limitUsd.toFixed(2)}).`,
       );
     } catch (error) {
-      console.error(`[domain-rate-limit] Failed to send spend alert for domain "${domainSlug}":`, error);
+      console.error('[domain-rate-limit] Failed to send spend alert for domain "%s":', domainSlug, error);
     }
   }
 }

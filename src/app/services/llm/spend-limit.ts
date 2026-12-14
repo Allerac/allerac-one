@@ -93,7 +93,7 @@ export async function assertWithinSpendLimit(domain: string | null | undefined, 
   try {
     entry = await entryFor(domain);
   } catch (error) {
-    console.error(`[spend-limit] Could not read the spend caps of "${domain}":`, error);
+    console.error('[spend-limit] Could not read the spend caps of "%s":', domain, error);
     return;
   }
   const { settings, spend } = entry;
@@ -125,6 +125,6 @@ export async function noteDomainSpend(domain: string | null | undefined, costUsd
       await domainRateLimitSettingsService.checkAndAlertSpend(domain, 'monthly', spend.monthUsd, settings.monthlySpendUsd, settings);
     }
   } catch (error) {
-    console.error(`[spend-limit] Could not update the spend of "${domain}":`, error);
+    console.error('[spend-limit] Could not update the spend of "%s":', domain, error);
   }
 }
