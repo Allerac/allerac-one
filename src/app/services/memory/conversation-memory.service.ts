@@ -14,6 +14,8 @@
 import { memorySourceSql, notFederatedSummarySql } from './federated-memory-filter';
 import { resolveMemoryScope } from './memory-scope';
 import pool from '@/app/clients/db';
+import { llmServiceForKey } from '@/app/services/llm/llm.service';
+import { memoryLlmFromGithubToken, type MemoryLlmConfig } from './memory-llm-config';
 
 export interface ConversationSummary {
   id: string;
@@ -33,12 +35,6 @@ export interface Message {
   content: string;
 }
 
-interface LLMConfig {
-  endpoint: string;
-  apiKey: string;
-  model: string;
-}
-
 export interface MemoryGenerationOptions {
   importanceScore?: number;
   emotion?: -1 | 0 | 1 | null;
@@ -54,20 +50,12 @@ export interface ManualMemoryInput {
 }
 
 export class ConversationMemoryService {
-  private llm: LLMConfig;
+  private llm: MemoryLlmConfig;
   private domainSlug: string | null;
 
-  constructor(llmConfig: LLMConfig | string, domainSlug?: string | null) {
-    // Accept either a full LLMConfig or a legacy githubToken string
-    if (typeof llmConfig === 'string') {
-      this.llm = {
-        endpoint: 'https://models.inference.ai.azure.com/chat/completions',
-        apiKey: llmConfig,
-        model: 'gpt-4o',
-      };
-    } else {
-      this.llm = llmConfig;
-    }
+  constructor(llmConfig: MemoryLlmConfig | string, domainSlug?: string | null) {
+    // Accept either a full config or a legacy GitHub token string
+    this.llm = typeof llmConfig === 'string' ? memoryLlmFromGithubToken(llmConfig) : llmConfig;
     this.domainSlug = domainSlug ?? null;
   }
 
@@ -130,25 +118,21 @@ Provide your response in this JSON format:
 CONVERSATION TO SUMMARIZE:
 ${conversationText}`;
 
-      const response = await fetch(this.llm.endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${this.llm.apiKey}`,
-        },
-        body: JSON.stringify({
+      let data;
+      try {
+        data = await llmServiceForKey(this.llm.provider, this.llm.apiKey).chatCompletion({
           messages: [{ role: 'user', content: summaryPrompt }],
           model: this.llm.model,
           temperature: 0.3,
           max_tokens: 500,
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error(`Failed to generate summary: ${response.status}`);
+          purpose: 'memory',
+          userId,
+          conversationId,
+          domain: this.domainSlug,
+        });
+      } catch (error) {
+        throw new Error(`Failed to generate summary: ${error instanceof Error ? error.message : String(error)}`);
       }
-
-      const data = await response.json();
       const summaryText = data.choices[0].message.content;
 
       // Step 4: Parse AI response

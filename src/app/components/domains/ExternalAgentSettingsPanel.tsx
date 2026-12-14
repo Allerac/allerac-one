@@ -21,6 +21,7 @@ import type {
   DomainRateLimitUsage,
   SaveDomainRateLimitInput,
 } from '@/app/services/domains/domain-rate-limit-settings.service';
+import type { DomainSpend } from '@/app/services/llm/spend-limit';
 
 export function ModelPicker({ domainSlug, description, isDark }: { domainSlug: string; description: string; isDark: boolean }) {
   const [settings, setSettings] = useState<DomainModelSettings | null>(null);
@@ -220,7 +221,10 @@ function formatDuration(seconds: number): string {
 export function RateLimitPanel({ domainSlug, isDark }: { domainSlug: string; isDark: boolean }) {
   const [settings, setSettings] = useState<DomainRateLimitSettingsView | null>(null);
   const [usage, setUsage] = useState<DomainRateLimitUsage | null>(null);
+  const [spend, setSpend] = useState<DomainSpend | null>(null);
   const [dailyRequestsInput, setDailyRequestsInput] = useState('');
+  const [dailySpendInput, setDailySpendInput] = useState('');
+  const [monthlySpendInput, setMonthlySpendInput] = useState('');
   const [botToken, setBotToken] = useState('');
   const [chatId, setChatId] = useState('');
   const [thresholdsInput, setThresholdsInput] = useState('');
@@ -231,13 +235,17 @@ export function RateLimitPanel({ domainSlug, isDark }: { domainSlug: string; isD
   const [status, setStatus] = useState<string | null>(null);
 
   const loadSettings = async () => {
-    const [nextSettings, nextUsage] = await Promise.all([
+    const [nextSettings, nextUsage, nextSpend] = await Promise.all([
       domainActions.getDomainRateLimitSettings(domainSlug),
       domainActions.getDomainRateLimitUsage(domainSlug),
+      domainActions.getDomainSpend(domainSlug),
     ]);
     setSettings(nextSettings);
     setUsage(nextUsage);
+    setSpend(nextSpend);
     setDailyRequestsInput(nextSettings.dailyRequests != null ? String(nextSettings.dailyRequests) : '');
+    setDailySpendInput(nextSettings.dailySpendUsd != null ? String(nextSettings.dailySpendUsd) : '');
+    setMonthlySpendInput(nextSettings.monthlySpendUsd != null ? String(nextSettings.monthlySpendUsd) : '');
     // Bot token is never sent back from the server (see domain-rate-limit-settings.service.ts) —
     // the field always starts blank; leaving it blank on save keeps whatever is already stored.
     setBotToken('');
@@ -249,6 +257,7 @@ export function RateLimitPanel({ domainSlug, isDark }: { domainSlug: string; isD
     void loadSettings();
     const interval = setInterval(() => {
       void domainActions.getDomainRateLimitUsage(domainSlug).then(setUsage);
+      void domainActions.getDomainSpend(domainSlug).then(setSpend);
     }, 30_000);
     return () => clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -270,6 +279,14 @@ export function RateLimitPanel({ domainSlug, isDark }: { domainSlug: string; isD
       if (dailyRequestsInput.trim() && (!Number.isFinite(dailyRequests) || (dailyRequests ?? 0) <= 0)) {
         throw new Error('O limite diário deve ser um número positivo.');
       }
+      const parseSpend = (raw: string, label: string): number | null => {
+        if (!raw.trim()) return null;
+        const value = Number.parseFloat(raw.replace(',', '.'));
+        if (!Number.isFinite(value) || value <= 0) throw new Error(`O limite de gasto ${label} deve ser um valor positivo em dólares.`);
+        return Math.round(value * 100) / 100;
+      };
+      const dailySpendUsd = parseSpend(dailySpendInput, 'de 24h');
+      const monthlySpendUsd = parseSpend(monthlySpendInput, 'do mês');
       const alertThresholdsPercent = thresholdsInput
         .split(',')
         .map(part => Number.parseInt(part.trim(), 10))
@@ -283,6 +300,8 @@ export function RateLimitPanel({ domainSlug, isDark }: { domainSlug: string; isD
         ...(botToken.trim() ? { telegramBotToken: botToken.trim() } : {}),
         telegramChatId: chatId.trim() || null,
         alertThresholdsPercent: alertThresholdsPercent.length > 0 ? alertThresholdsPercent : [50, 90],
+        dailySpendUsd,
+        monthlySpendUsd,
       };
       await domainActions.saveDomainRateLimitSettings(next);
       setStatus('Configurações salvas.');
@@ -334,7 +353,7 @@ export function RateLimitPanel({ domainSlug, isDark }: { domainSlug: string; isD
         <span className="text-xl">📊</span>
         <div>
           <h3 className={`text-sm font-semibold ${text}`}>Rate Limit</h3>
-          <p className={`text-xs ${muted}`}>Limite diário de requisições e alertas de uso.</p>
+          <p className={`text-xs ${muted}`}>Limites diários de requisições e de gasto, e alertas de uso.</p>
         </div>
       </div>
 
@@ -375,6 +394,48 @@ export function RateLimitPanel({ domainSlug, isDark }: { domainSlug: string; isD
             value={dailyRequestsInput}
             onChange={e => setDailyRequestsInput(e.target.value)}
           />
+        </div>
+
+        <div className={`pt-2 border-t ${isDark ? 'border-gray-700' : 'border-gray-200'}`}>
+          <p className={`text-xs font-medium mb-1 ${text}`}>Limite de gasto com modelos de nuvem (US$)</p>
+          <p className={`text-xs mb-2 ${muted}`}>
+            Ao atingir, as chamadas a modelos pagos deste domínio param. Se o domínio tiver um modelo
+            reserva local, ele responde no lugar. Modelos locais nunca são bloqueados. Vazio = sem limite.
+          </p>
+          {spend && (
+            <p className={`text-xs mb-2 ${muted}`}>
+              Gasto: US$ {spend.last24hUsd.toFixed(2)} nas últimas 24h
+              {settings?.dailySpendUsd != null && ` de US$ ${settings.dailySpendUsd.toFixed(2)}`}
+              {' · '}US$ {spend.monthUsd.toFixed(2)} no mês
+              {settings?.monthlySpendUsd != null && ` de US$ ${settings.monthlySpendUsd.toFixed(2)}`}
+            </p>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div>
+              <label className={`block text-xs mb-1 ${muted}`}>Últimas 24h</label>
+              <input
+                type="number"
+                min={0.01}
+                step={0.01}
+                className={input}
+                placeholder="5.00"
+                value={dailySpendInput}
+                onChange={e => setDailySpendInput(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className={`block text-xs mb-1 ${muted}`}>Mês</label>
+              <input
+                type="number"
+                min={0.01}
+                step={0.01}
+                className={input}
+                placeholder="50.00"
+                value={monthlySpendInput}
+                onChange={e => setMonthlySpendInput(e.target.value)}
+              />
+            </div>
+          </div>
         </div>
 
         <div className={`pt-2 border-t ${isDark ? 'border-gray-700' : 'border-gray-200'}`}>

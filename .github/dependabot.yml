@@ -1,0 +1,17 @@
+version: 2
+updates:
+  # LLM prices. Cost accounting and the per-domain spend caps price every call
+  # from the catalog bundled in @pydantic/genai-prices, so a new release of it
+  # is how new prices reach the Units: merge the PR and each Unit picks it up
+  # on its next update. See docs/operations/llm-spend.md.
+  # Only this package: other dependencies are updated by hand.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    allow:
+      - dependency-name: "@pydantic/genai-prices"
+    open-pull-requests-limit: 1
+    commit-message:
+      prefix: "chore(prices)"

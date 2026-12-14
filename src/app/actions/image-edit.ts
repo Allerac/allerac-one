@@ -10,12 +10,14 @@ import {
   CreditService,
   InsufficientCreditsError,
 } from '@/app/services/credits/credit.service';
+import { GEMINI_NATIVE_BASE_URL } from '@/app/services/llm/provider-credentials';
+import { recordLlmUsage, usageFromGeminiNative } from '@/app/services/llm/usage';
 
 const sysSettings = new SystemSettingsService();
 const userSettings = new UserSettingsService();
 const creditService = new CreditService();
 
-const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1/models';
+const GEMINI_BASE = `${GEMINI_NATIVE_BASE_URL}/models`;
 const MAX_IMAGE_BASE64_LENGTH = 20 * 1024 * 1024;
 const IMAGE_EDIT_OPERATIONS = new Set<ImageEditOperation['type']>([
   'remove-background',
@@ -72,6 +74,7 @@ type GeminiImageResponse = {
       parts?: GeminiImagePart[];
     };
   }>;
+  usageMetadata?: Record<string, unknown>;
 };
 
 class ImageEditError extends Error {
@@ -133,6 +136,7 @@ async function geminiImageEdit(
   googleKey: string,
   keySource: GoogleKeySource,
   model: string,
+  userId: string,
 ): Promise<{ data: string; mimeType: string }> {
   const res = await fetch(`${GEMINI_BASE}/${model}:generateContent`, {
     method: 'POST',
@@ -180,6 +184,16 @@ async function geminiImageEdit(
   }
 
   const result = await res.json() as GeminiImageResponse;
+  const usage = usageFromGeminiNative(result.usageMetadata);
+  if (usage) {
+    await recordLlmUsage({
+      provider: 'gemini',
+      model,
+      usage,
+      attribution: { purpose: 'image', userId },
+      metadata: { operation: operation.type, key_source: keySource },
+    });
+  }
   const parts = result.candidates?.[0]?.content?.parts ?? [];
   const imagePart = parts.find(part => part.inlineData?.data);
   if (!imagePart?.inlineData?.data) {
@@ -200,8 +214,9 @@ async function performImageEdit(
   googleKey: string,
   keySource: GoogleKeySource,
   model: string,
+  userId: string,
 ): Promise<ImagePayloadResult> {
-  const result = await geminiImageEdit(imageBase64, operation, googleKey, keySource, model);
+  const result = await geminiImageEdit(imageBase64, operation, googleKey, keySource, model, userId);
   const buffer = Buffer.from(result.data, 'base64');
 
   switch (operation.type) {
@@ -308,6 +323,7 @@ export async function editProductImage(
           googleKey.key,
           googleKey.source,
           pricing.model,
+          user.id,
         );
         return { ...result, credentialSource: 'user' };
       }
@@ -328,6 +344,7 @@ export async function editProductImage(
           googleKey.key,
           googleKey.source,
           pricing.model,
+          user.id,
         );
         const balance = await creditService.settle(
           reservation.id,

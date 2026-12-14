@@ -17,6 +17,14 @@ import { apiAuthError } from '@/app/api/v1/_lib/responses';
 import { UserSettingsService } from '@/app/services/user/user-settings.service';
 import { SystemSettingsService } from '@/app/services/system/system-settings.service';
 import pool from '@/app/clients/db';
+import { providerBaseUrl } from '@/app/services/llm/provider-credentials';
+import {
+  estimateUsage,
+  recordLlmUsage,
+  usageFromAnthropic,
+  usageFromOpenAI,
+  type NormalizedUsage,
+} from '@/app/services/llm/usage';
 import {
   acquireOperationLimit,
   operationLimitResponse,
@@ -26,10 +34,9 @@ const userSettingsService = new UserSettingsService();
 const systemSettingsService = new SystemSettingsService();
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL || 'http://ollama:11434';
-const GITHUB_BASE_URL = 'https://models.inference.ai.azure.com';
-const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
-const ANTHROPIC_BASE_URL = 'https://api.anthropic.com';
-const OPENAI_BASE_URL = 'https://api.openai.com/v1';
+const GITHUB_BASE_URL = providerBaseUrl('github');
+const GEMINI_BASE_URL = providerBaseUrl('gemini');
+const OPENAI_BASE_URL = providerBaseUrl('openai');
 const ALLOWED_PROVIDERS = new Set(['ollama', 'github', 'gemini', 'anthropic', 'openai']);
 const MODEL_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}$/;
 // OpenAI's reasoning family (o1/o3/gpt-5.x) only accepts the default
@@ -140,11 +147,12 @@ async function runOpenAICompatiblePrompt(
   modelId: string,
   prompt: string,
   signal: AbortSignal,
-): Promise<{ ttft_ms: number | null; total_ms: number; chars: number; tokens: number | null; tps: number | null }> {
+): Promise<{ ttft_ms: number | null; total_ms: number; chars: number; tokens: number | null; tps: number | null; usage?: NormalizedUsage | null }> {
   const startTime = Date.now();
   let ttft: number | null = null;
   let content = '';
   let completionTokens: number | null = null;
+  let lastUsage: unknown = null;
 
   const isOpenAIReasoning = baseUrl === OPENAI_BASE_URL && OPENAI_REASONING_MODEL_PATTERN.test(modelId);
   const body: Record<string, unknown> = {
@@ -154,6 +162,8 @@ async function runOpenAICompatiblePrompt(
       { role: 'user', content: prompt },
     ],
     stream: true,
+    // Paid providers report usage at the end of the stream (GitHub Models is free).
+    ...(baseUrl !== GITHUB_BASE_URL && { stream_options: { include_usage: true } }),
     ...(isOpenAIReasoning ? { max_completion_tokens: 400 } : { temperature: 0.1, max_tokens: 400 }),
   };
 
@@ -191,6 +201,7 @@ async function runOpenAICompatiblePrompt(
           if (ttft === null) ttft = Date.now() - startTime;
           content += token;
         }
+        if (parsed.usage) lastUsage = parsed.usage;
         if (parsed.usage?.completion_tokens) {
           completionTokens = parsed.usage.completion_tokens;
         }
@@ -203,15 +214,16 @@ async function runOpenAICompatiblePrompt(
   const tps = tokens && totalMs > 0
     ? parseFloat((tokens / (totalMs / 1000)).toFixed(2))
     : null;
+  const usage = usageFromOpenAI(lastUsage) ?? estimateUsage(prompt, content);
 
-  return { ttft_ms: ttft, total_ms: totalMs, chars: content.length, tokens, tps };
+  return { ttft_ms: ttft, total_ms: totalMs, chars: content.length, tokens, tps, usage };
 }
 
 async function runAnthropicPrompt(
   token: string,
   modelId: string,
   prompt: string,
-): Promise<{ ttft_ms: number | null; total_ms: number; chars: number; tokens: number | null; tps: number | null }> {
+): Promise<{ ttft_ms: number | null; total_ms: number; chars: number; tokens: number | null; tps: number | null; usage?: NormalizedUsage | null }> {
   const startTime = Date.now();
   const client = new Anthropic({ apiKey: token });
   let ttft: number | null = null;
@@ -250,8 +262,10 @@ async function runAnthropicPrompt(
   const tps = tokens && totalMs > 0
     ? parseFloat((tokens / (totalMs / 1000)).toFixed(2))
     : null;
+  const usage = usageFromAnthropic({ input_tokens: inputTokens, output_tokens: outputTokens })
+    ?? estimateUsage(prompt, content);
 
-  return { ttft_ms: ttft, total_ms: totalMs, chars: content.length, tokens, tps };
+  return { ttft_ms: ttft, total_ms: totalMs, chars: content.length, tokens, tps, usage };
 }
 
 export async function POST(request: Request) {
@@ -315,40 +329,42 @@ export async function POST(request: Request) {
         const runId = crypto.randomUUID();
         const abortCtrl = new AbortController();
 
+        const runPrompt = async (prompt: string): Promise<{ ttft_ms: number | null; total_ms: number; chars: number; tokens: number | null; tps: number | null; usage?: NormalizedUsage | null }> => {
+          const run: { ttft_ms: number | null; total_ms: number; chars: number; tokens: number | null; tps: number | null; usage?: NormalizedUsage | null } = provider === 'ollama'
+            ? await runOllamaPrompt(modelId, prompt, abortCtrl.signal)
+            : provider === 'gemini'
+              ? await runOpenAICompatiblePrompt(GEMINI_BASE_URL, geminiToken, modelId, prompt, abortCtrl.signal)
+              : provider === 'anthropic'
+                ? await runAnthropicPrompt(anthropicToken, modelId, prompt)
+                : provider === 'openai'
+                  ? await runOpenAICompatiblePrompt(OPENAI_BASE_URL, openaiToken, modelId, prompt, abortCtrl.signal)
+                  : await runOpenAICompatiblePrompt(GITHUB_BASE_URL, githubToken, modelId, prompt, abortCtrl.signal);
+          // Benchmarks spend real credits: record them like any other call.
+          if (run.usage) {
+            await recordLlmUsage({
+              provider,
+              model: modelId,
+              usage: run.usage,
+              attribution: { purpose: 'benchmark', userId },
+            });
+          }
+          return run;
+        };
+
         // Warmup: silent request to load model into memory before measuring
         controller.enqueue(encode({ type: 'warmup_start' }));
         try {
-          if (provider === 'ollama') {
-            await runOllamaPrompt(modelId, 'Reply with only: OK', abortCtrl.signal);
-          } else if (provider === 'gemini') {
-            await runOpenAICompatiblePrompt(GEMINI_BASE_URL, geminiToken, modelId, 'Reply with only: OK', abortCtrl.signal);
-          } else if (provider === 'anthropic') {
-            await runAnthropicPrompt(anthropicToken, modelId, 'Reply with only: OK');
-          } else if (provider === 'openai') {
-            await runOpenAICompatiblePrompt(OPENAI_BASE_URL, openaiToken, modelId, 'Reply with only: OK', abortCtrl.signal);
-          } else {
-            await runOpenAICompatiblePrompt(GITHUB_BASE_URL, githubToken, modelId, 'Reply with only: OK', abortCtrl.signal);
-          }
+          await runPrompt('Reply with only: OK');
         } catch { /* warmup failure is non-fatal */ }
         controller.enqueue(encode({ type: 'warmup_done' }));
 
         for (const bench of BENCHMARK_PROMPTS) {
           controller.enqueue(encode({ type: 'test_start', name: bench.name, label: bench.label }));
 
-          let result: { ttft_ms: number | null; total_ms: number; chars: number; tokens: number | null; tps: number | null };
+          let result: { ttft_ms: number | null; total_ms: number; chars: number; tokens: number | null; tps: number | null; usage?: NormalizedUsage | null };
 
           try {
-            if (provider === 'ollama') {
-              result = await runOllamaPrompt(modelId, bench.prompt, abortCtrl.signal);
-            } else if (provider === 'gemini') {
-              result = await runOpenAICompatiblePrompt(GEMINI_BASE_URL, geminiToken, modelId, bench.prompt, abortCtrl.signal);
-            } else if (provider === 'anthropic') {
-              result = await runAnthropicPrompt(anthropicToken, modelId, bench.prompt);
-            } else if (provider === 'openai') {
-              result = await runOpenAICompatiblePrompt(OPENAI_BASE_URL, openaiToken, modelId, bench.prompt, abortCtrl.signal);
-            } else {
-              result = await runOpenAICompatiblePrompt(GITHUB_BASE_URL, githubToken, modelId, bench.prompt, abortCtrl.signal);
-            }
+            result = await runPrompt(bench.prompt);
           } catch (err: any) {
             controller.enqueue(encode({ type: 'test_error', name: bench.name, message: err.message }));
             continue;

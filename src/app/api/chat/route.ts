@@ -443,6 +443,9 @@ export async function POST(request: Request): Promise<Response> {
             geminiToken: googleApiKey,
             anthropicToken: anthropicApiKey,
             openaiToken: openaiApiKey,
+            userId,
+            conversationId: convId,
+            domain: effectiveDomain,
           }));
         }
 

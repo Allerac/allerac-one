@@ -80,6 +80,7 @@ Respond in JSON format:
         ],
         temperature: 0.3,
         max_tokens: 200,
+        purpose: 'orchestrator',
       });
 
       const content = response.choices[0].message.content;
@@ -153,6 +154,7 @@ Max 5 workers. Keep tasks independent and parallelizable.`;
         ],
         temperature: 0.7,
         max_tokens: 1500,
+        purpose: 'orchestrator',
       });
 
       const content = response.choices[0].message.content;
@@ -233,6 +235,7 @@ ${r.result}
         messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }],
         temperature: 0.7,
         max_tokens: 2000,
+        purpose: 'orchestrator',
       });
 
       for await (const chunk of stream) {

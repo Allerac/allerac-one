@@ -155,7 +155,7 @@ Return ONLY valid JSON, no markdown fences, no explanation outside the JSON:
     content = await generateResponse(
       '', chatPrompt, model, provider,
       tokenByProvider.github, tokenByProvider.anthropic, tokenByProvider.gemini,
-      { temperature: 0.3, maxTokens: 1200 }, tokenByProvider.openai,
+      { temperature: 0.3, maxTokens: 1200, userId: user.id, domain: domainSlug }, tokenByProvider.openai,
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

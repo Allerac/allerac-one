@@ -17,6 +17,7 @@ import { NoChatModelError, resolveChatModel } from '@/app/services/llm/chat-mode
 import { PUBLIC_DOMAINS } from '@/app/services/chat/chat-tool-registry';
 import { UserSettingsService } from '@/app/services/user/user-settings.service';
 import { domainRateLimitSettingsService } from '@/app/services/domains/domain-rate-limit-settings.service';
+import { isSpendLimitExceededError } from '@/app/services/llm/spend-limit';
 
 const chatService = new ChatService();
 const userSettingsService = new UserSettingsService();
@@ -248,6 +249,9 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
     }
     if (error instanceof ChatMessagePersistenceError) {
       return apiError('message_persistence_failed', error.message, 500);
+    }
+    if (isSpendLimitExceededError(error)) {
+      return apiError('spend_limit_exceeded', error.message, 429, { window: error.window });
     }
     return apiInternalError('POST /api/v1/conversations/:id/messages failed', error);
   } finally {

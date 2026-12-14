@@ -10,6 +10,10 @@ export function makeSegmentSummarizer(params: {
   geminiToken?: string;
   anthropicToken?: string;
   openaiToken?: string;
+  /** Who and what the summary is for, so its cost is attributed. */
+  userId?: string;
+  conversationId?: string;
+  domain?: string | null;
 }): Summarize {
   return async (transcript: string) => {
     const llm = new LLMService(params.provider as never, params.baseUrl, {
@@ -26,6 +30,10 @@ export function makeSegmentSummarizer(params: {
         { role: 'system', content: SEGMENT_SUMMARY_PROMPT },
         { role: 'user', content: transcript.slice(0, 60_000) },
       ],
+      purpose: 'summary',
+      userId: params.userId,
+      conversationId: params.conversationId,
+      domain: params.domain,
     });
     const content = data?.choices?.[0]?.message?.content;
     return typeof content === 'string' ? content : '';

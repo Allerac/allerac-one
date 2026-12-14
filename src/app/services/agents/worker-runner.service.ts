@@ -2,12 +2,9 @@ import { WorkerRunRepository, UserSettings, AgentRunRecord } from './worker-run.
 import { OrchestratorService, WorkerSpec } from './orchestrator.service';
 import { WorkerService, WorkerExecutionConfig } from './worker.service';
 import { v4 as uuid } from 'uuid';
+import { providerBaseUrl } from '@/app/services/llm/provider-credentials';
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL || 'http://host.docker.internal:11434';
-const GITHUB_BASE_URL = 'https://models.inference.ai.azure.com';
-const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
-const ANTHROPIC_BASE_URL = 'https://api.anthropic.com';
-const OPENAI_BASE_URL = 'https://api.openai.com/v1';
 
 const STALE_RUN_MAX_AGE_MINUTES = 5;
 const POLL_INTERVAL_MS = parseInt(process.env.AGENT_WORKER_POLL_MS || '3000', 10);
@@ -154,16 +151,9 @@ export class WorkerRunnerService {
         + (run.parent_run_id ? ` · continuation=${run.parent_run_id.substring(0, 8)}` : ''),
       );
 
-      const modelBaseUrl =
-        modelProvider === 'ollama'
-          ? OLLAMA_BASE_URL
-          : modelProvider === 'gemini'
-            ? GEMINI_BASE_URL
-            : modelProvider === 'anthropic'
-              ? ANTHROPIC_BASE_URL
-              : modelProvider === 'openai'
-                ? OPENAI_BASE_URL
-                : GITHUB_BASE_URL;
+      const modelBaseUrl = modelProvider === 'ollama'
+        ? OLLAMA_BASE_URL
+        : providerBaseUrl(modelProvider);
 
       // Skill-based runs always bypass the orchestrator
       if (run.skill_id) {

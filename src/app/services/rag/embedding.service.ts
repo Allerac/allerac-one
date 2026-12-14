@@ -22,13 +22,13 @@ import {
 import { assertEmbeddingRuntimeState } from './embedding-runtime.service';
 import { SystemSettingsService } from '@/app/services/system/system-settings.service';
 import { embeddingScheduler } from './embedding-scheduler';
+import { providerBaseUrl } from '@/app/services/llm/provider-credentials';
 
 const DEFAULT_MODEL = 'embeddinggemma';
 const DEFAULT_DIMENSIONS = 768;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_KEEP_ALIVE = '10m';
 const DEFAULT_OPENAI_MODEL = 'text-embedding-3-small';
-const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1';
 const DEFAULT_OPENAI_BATCH_SIZE = 96;
 
 export type EmbeddingProviderName = 'ollama' | 'openai';
@@ -84,7 +84,7 @@ function createOpenAIProvider(
   const dimensions = overrides.dimensions ?? configuredEmbeddingDimensions();
   return new OpenAIEmbeddingProvider({
     baseUrl: overrides.baseUrl
-      ?? (process.env.OPENAI_EMBEDDING_BASE_URL || DEFAULT_OPENAI_BASE_URL),
+      ?? (process.env.OPENAI_EMBEDDING_BASE_URL || providerBaseUrl('openai')),
     model,
     dimensions,
     timeoutMs: overrides.timeoutMs

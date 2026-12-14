@@ -4,6 +4,8 @@ import type {
   EmbeddingProviderResult,
   EmbeddingPurpose,
 } from './embedding-provider';
+import { providerBaseUrl } from '@/app/services/llm/provider-credentials';
+import { recordLlmUsage } from '@/app/services/llm/usage';
 
 interface OpenAIEmbeddingResponse {
   data?: Array<{ embedding?: number[]; index?: number }>;
@@ -110,9 +112,29 @@ export class OpenAIEmbeddingProvider implements EmbeddingProvider {
         }
       }
 
+      const tokenCount = data.usage?.prompt_tokens ?? data.usage?.total_tokens ?? 0;
+      if (tokenCount > 0) {
+        // A custom OPENAI_EMBEDDING_BASE_URL is some other OpenAI-compatible
+        // server: recorded, but not priced as OpenAI.
+        await recordLlmUsage({
+          provider: this.config.baseUrl === providerBaseUrl('openai') ? 'openai' : 'openai-compatible',
+          model: this.config.model,
+          usage: {
+            promptTokens: tokenCount,
+            completionTokens: 0,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            reasoningTokens: 0,
+            estimated: false,
+          },
+          attribution: { purpose: 'embedding' },
+          metadata: { inputs: texts.length },
+        });
+      }
+
       return {
         embeddings: embeddings as number[][],
-        tokenCount: data.usage?.prompt_tokens ?? data.usage?.total_tokens ?? 0,
+        tokenCount,
       };
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') {

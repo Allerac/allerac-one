@@ -285,6 +285,9 @@ async function executeChatTurn(
     geminiToken: googleApiKey,
     anthropicToken: anthropicApiKey,
     openaiToken: openaiApiKey,
+    userId: input.user.id,
+    conversationId: input.conversationId,
+    domain: input.domain,
   }));
 
   return {
