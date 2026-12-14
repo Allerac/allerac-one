@@ -98,6 +98,9 @@ export async function handleChatMessage(
     geminiToken: config.geminiToken,
     anthropicToken: config.anthropicToken,
     openaiToken: config.openaiToken,
+    userId: config.userId,
+    conversationId,
+    domain: config.domainSlug ?? 'chat',
   }));
   return result;
 }
@@ -330,6 +333,7 @@ async function handleChatTurn(
       ? { type: 'function', function: { name: 'search_web' } }
       : modelProvider !== 'gemini' ? 'auto' : undefined;
 
+  const attribution = { purpose: 'chat' as const, userId, conversationId: convId, domain: domainSlug ?? 'chat' };
   let data = await llmService.chatCompletion({
     messages: conversationMessages,
     model: selectedModel,
@@ -337,6 +341,7 @@ async function handleChatTurn(
     max_tokens: 2000,
     tools: activeTools,
     ...(initialToolChoice !== undefined && { tool_choice: initialToolChoice }),
+    ...attribution,
   });
 
   let assistantMessage = data.choices[0].message;
@@ -457,6 +462,7 @@ async function handleChatTurn(
       max_tokens: 2000,
       tools: activeTools,
       ...(modelProvider !== 'gemini' && { tool_choice: 'auto' }),
+      ...attribution,
     });
     assistantMessage = data.choices[0].message;
   }

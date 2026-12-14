@@ -1,36 +1,13 @@
-import { SystemSettingsService } from '@/app/services/system/system-settings.service';
+import { READ_ONLY_MEMORY_LLM, resolveMemoryLlmConfig } from '@/app/services/memory/memory-llm-config';
 import {
   ConversationMemoryService,
   type ConversationSummary,
 } from '@/app/services/memory/conversation-memory.service';
 
-const systemSettingsService = new SystemSettingsService();
-const readOnlyMemoryConfig = { endpoint: 'about:blank', apiKey: '', model: 'read-only' };
-
-export async function resolveMemoryLlmConfig() {
-  const settings = await systemSettingsService.loadAll();
-
-  if (settings.google_api_key) {
-    return {
-      endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-      apiKey: settings.google_api_key,
-      model: 'gemini-2.5-flash',
-    };
-  }
-
-  if (settings.github_token) {
-    return {
-      endpoint: 'https://models.inference.ai.azure.com/chat/completions',
-      apiKey: settings.github_token,
-      model: 'gpt-4o',
-    };
-  }
-
-  return null;
-}
+export { resolveMemoryLlmConfig };
 
 export function createMemoryReadService(domainSlug?: string | null) {
-  return new ConversationMemoryService(readOnlyMemoryConfig, domainSlug);
+  return new ConversationMemoryService(READ_ONLY_MEMORY_LLM, domainSlug);
 }
 
 function iso(value: Date | string | null | undefined): string | null {

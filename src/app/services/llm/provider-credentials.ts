@@ -14,6 +14,9 @@ export function providerBaseUrl(provider: ChatProvider): string {
   return BASE_URLS[provider] ?? BASE_URLS.github;
 }
 
+/** Gemini's native API (generateContent), for what the OpenAI-compatible endpoint lacks, like image output. */
+export const GEMINI_NATIVE_BASE_URL = 'https://generativelanguage.googleapis.com/v1';
+
 export interface ProviderCredentials {
   githubToken: string;
   tavilyApiKey: string | undefined;

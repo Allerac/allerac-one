@@ -11,6 +11,7 @@ import {
   type SaveDomainRateLimitInput,
 } from '@/app/services/domains/domain-rate-limit-settings.service';
 import { sendTelegramAlert } from '@/app/services/telegram/telegram-alert.service';
+import { readDomainSpend, resetSpendLimitCache } from '@/app/services/llm/spend-limit';
 import { UserSettingsService } from '@/app/services/user/user-settings.service';
 import { PUBLIC_DOMAINS } from '@/app/services/chat/chat-tool-registry';
 
@@ -70,6 +71,8 @@ export async function saveDomainRateLimitSettings(settings: SaveDomainRateLimitI
   const user = await requireCurrentUser();
   await assertDomainAccess(user, settings.domainSlug);
   await domainRateLimitSettingsService.save(settings);
+  // New spend caps apply to the next call in this process (other containers within 15s).
+  resetSpendLimitCache();
   return { success: true };
 }
 
@@ -78,6 +81,13 @@ export async function clearDomainRateLimitTelegramConfig(domainSlug: string) {
   await assertDomainAccess(user, domainSlug);
   await domainRateLimitSettingsService.clearTelegramConfig(domainSlug);
   return { success: true };
+}
+
+/** Cloud spend of a domain: rolling 24 hours and this calendar month, in USD. */
+export async function getDomainSpend(domainSlug: string) {
+  const user = await requireCurrentUser();
+  await assertDomainAccess(user, domainSlug);
+  return readDomainSpend(domainSlug);
 }
 
 export async function getDomainRateLimitUsage(domainSlug: string) {

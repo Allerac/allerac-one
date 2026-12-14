@@ -14,6 +14,14 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { authenticationErrorResponse, requireCurrentUser, UnauthorizedError } from '@/app/lib/auth-session';
 import { UserSettingsService } from '@/app/services/user/user-settings.service';
+import { providerBaseUrl } from '@/app/services/llm/provider-credentials';
+import {
+  estimateTokens,
+  recordLlmUsage,
+  usageFromAnthropic,
+  usageFromOpenAI,
+  type NormalizedUsage,
+} from '@/app/services/llm/usage';
 import * as metricActions from '@/app/actions/metrics';
 import {
   acquireOperationLimit,
@@ -23,10 +31,21 @@ import {
 const userSettingsService = new UserSettingsService();
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL || 'http://ollama:11434';
-const GITHUB_BASE_URL = 'https://models.inference.ai.azure.com';
-const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
-const ANTHROPIC_BASE_URL = 'https://api.anthropic.com';
-const OPENAI_BASE_URL = 'https://api.openai.com/v1';
+const GITHUB_BASE_URL = providerBaseUrl('github');
+const GEMINI_BASE_URL = providerBaseUrl('gemini');
+const OPENAI_BASE_URL = providerBaseUrl('openai');
+
+/** Output-only estimate for when a provider sends no usage (the image's input tokens are unknown). */
+function estimatedOutputUsage(text: string): NormalizedUsage {
+  return {
+    promptTokens: 0,
+    completionTokens: estimateTokens(text),
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    reasoningTokens: 0,
+    estimated: true,
+  };
+}
 const MAX_IMAGE_INPUT_LENGTH = 8 * 1024 * 1024;
 
 interface VisionModel {
@@ -130,10 +149,11 @@ async function testOpenAIVision(
   modelId: string,
   imageUrl: string,
   signal: AbortSignal,
-): Promise<{ success: boolean; ttft_ms: number | null; total_ms: number; description: string; error?: string }> {
+): Promise<{ success: boolean; ttft_ms: number | null; total_ms: number; description: string; error?: string; usage?: NormalizedUsage | null }> {
   const startTime = Date.now();
   let ttft: number | null = null;
   let description = '';
+  let lastUsage: unknown = null;
 
   try {
     const response = await fetch(`${baseUrl}/chat/completions`, {
@@ -154,6 +174,7 @@ async function testOpenAIVision(
           },
         ],
         stream: true,
+        ...(baseUrl !== GITHUB_BASE_URL && { stream_options: { include_usage: true } }),
         temperature: 0.7,
         max_tokens: 500,
       }),
@@ -188,6 +209,7 @@ async function testOpenAIVision(
         if (data === '[DONE]') continue;
         try {
           const parsed = JSON.parse(data);
+          if (parsed.usage) lastUsage = parsed.usage;
           const token = parsed.choices?.[0]?.delta?.content;
           if (token) {
             if (ttft === null) ttft = Date.now() - startTime;
@@ -202,6 +224,7 @@ async function testOpenAIVision(
       ttft_ms: ttft,
       total_ms: Date.now() - startTime,
       description,
+      usage: usageFromOpenAI(lastUsage) ?? estimatedOutputUsage(description),
     };
   } catch (error: any) {
     return {
@@ -218,10 +241,11 @@ async function testAnthropicVision(
   token: string,
   modelId: string,
   imageUrl: string,
-): Promise<{ success: boolean; ttft_ms: number | null; total_ms: number; description: string; error?: string }> {
+): Promise<{ success: boolean; ttft_ms: number | null; total_ms: number; description: string; error?: string; usage?: NormalizedUsage | null }> {
   const startTime = Date.now();
   let ttft: number | null = null;
   let description = '';
+  let usage: Record<string, unknown> = {};
 
   try {
     const client = new Anthropic({ apiKey: token });
@@ -242,7 +266,11 @@ async function testAnthropicVision(
     });
 
     for await (const event of stream) {
-      if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+      if (event.type === 'message_start' && event.message?.usage) {
+        usage = { ...event.message.usage };
+      } else if (event.type === 'message_delta' && event.usage) {
+        usage = { ...usage, output_tokens: event.usage.output_tokens };
+      } else if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
         if (firstChunk) {
           ttft = Date.now() - startTime;
           firstChunk = false;
@@ -256,6 +284,7 @@ async function testAnthropicVision(
       ttft_ms: ttft,
       total_ms: Date.now() - startTime,
       description,
+      usage: usageFromAnthropic(usage) ?? estimatedOutputUsage(description),
     };
   } catch (error: any) {
     return {
@@ -318,13 +347,7 @@ export async function POST(request: Request) {
             label: visionModel.label,
           }));
 
-          let result: {
-            success: boolean;
-            ttft_ms: number | null;
-            total_ms: number;
-            description: string;
-            error?: string;
-          };
+          let result: { success: boolean; ttft_ms: number | null; total_ms: number; description: string; error?: string; usage?: NormalizedUsage | null };
 
           try {
             if (visionModel.provider === 'ollama') {
@@ -356,6 +379,14 @@ export async function POST(request: Request) {
             } else {
               // anthropic
               result = await testAnthropicVision(anthropicToken, visionModel.model, imageUrl);
+            }
+            if (result.usage) {
+              await recordLlmUsage({
+                provider: visionModel.provider,
+                model: visionModel.model,
+                usage: result.usage,
+                attribution: { purpose: 'benchmark', userId: user.id },
+              });
             }
           } catch (err: any) {
             controller.enqueue(encode({

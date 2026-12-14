@@ -151,12 +151,13 @@ export async function runChatPipeline(input: RunChatPipelineInput): Promise<stri
     });
     return true;
   };
-  const complete = async (request: Parameters<LLMService['chatCompletion']>[0]) => {
+  type ChatRequest = Omit<Parameters<LLMService['chatCompletion']>[0], 'purpose' | 'domain'>;
+  const complete = async (request: ChatRequest) => {
     try {
-      return await llmService.chatCompletion({ ...request, model: activeModelId });
+      return await llmService.chatCompletion({ ...request, model: activeModelId, purpose: 'chat', domain: input.domain });
     } catch (error) {
       if (!activateFallback()) throw error;
-      return llmService.chatCompletion({ ...request, model: activeModelId });
+      return llmService.chatCompletion({ ...request, model: activeModelId, purpose: 'chat', domain: input.domain });
     }
   };
   // Only force a tool the model was actually offered (e.g. execute_shell is
@@ -300,14 +301,17 @@ export async function runChatPipeline(input: RunChatPipelineInput): Promise<stri
     assistantMessage = data.choices[0].message;
   }
 
-  // After tools ran, the model's last message usually already holds the answer:
-  // use it rather than asking again (a second call could come back empty).
-  const toolLoopText = toolRounds > 0 && !((assistantMessage.tool_calls?.length ?? 0) > 0)
+  // When the model's last message asks for no tool, it already holds the
+  // answer, with or without a tool round before it: use it rather than asking
+  // again. Asking again paid for the whole answer twice and made the person
+  // wait for both calls; it could also come back empty. Only an empty text
+  // falls through to the streamed call below.
+  const answerText = !((assistantMessage.tool_calls?.length ?? 0) > 0)
     ? messageText(assistantMessage.content)
     : '';
-  if (toolLoopText.trim()) {
-    input.emit({ type: 'token', content: toolLoopText });
-    return toolLoopText;
+  if (answerText.trim()) {
+    input.emit({ type: 'token', content: answerText });
+    return answerText;
   }
 
   // Final answer. Once tools ran, keep the same tool list (some providers reject
@@ -327,8 +331,10 @@ export async function runChatPipeline(input: RunChatPipelineInput): Promise<stri
         temperature: input.temperature ?? 0.7,
         max_tokens: input.maxTokens ?? 2000,
         ...finalToolOptions,
+        purpose: 'chat',
         userId: input.user.id,
         conversationId: input.conversationId,
+        domain: input.domain,
       })) {
         fullContent += token;
         input.emit({ type: 'token', content: token });

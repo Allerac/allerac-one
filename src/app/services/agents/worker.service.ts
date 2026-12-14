@@ -105,6 +105,7 @@ export class WorkerService {
       const toolCallHistory: string[] = [];
       const toolResults: string[] = [];
 
+      const attribution = { purpose: 'agent' as const, userId, domain: config.domainSlug ?? null };
       let response = await llmService.chatCompletion({
         model: selectedModel,
         messages,
@@ -112,6 +113,7 @@ export class WorkerService {
         max_tokens: 4000,
         tools: availableTools,
         tool_choice: 'auto',
+        ...attribution,
       });
 
       let assistantMessage = response.choices[0].message;
@@ -229,6 +231,7 @@ export class WorkerService {
           max_tokens: 4000,
           tools: availableTools,
           tool_choice: 'auto',
+          ...attribution,
         });
 
         assistantMessage = response.choices[0].message;

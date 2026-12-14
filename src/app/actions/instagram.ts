@@ -4,6 +4,7 @@ import { InstagramCredentialsService } from '@/app/services/instagram/instagram-
 import { InstagramGraphService } from '@/app/services/instagram/instagram-graph.service';
 import { getImageUploadService } from '@/app/services/image-upload';
 import { LLMService } from '@/app/services/llm/llm.service';
+import { providerBaseUrl } from '@/app/services/llm/provider-credentials';
 import { UserSettingsService } from '@/app/services/user/user-settings.service';
 import { SystemSettingsService } from '@/app/services/system/system-settings.service';
 import { InstagramTool } from '@/app/tools/instagram.tool';
@@ -52,24 +53,24 @@ async function resolveLLMConfig(userId: string, provider: LLMProviderType): Prom
     case 'gemini':
       return {
         token: settings?.google_api_key || sysSettings.google_api_key || '',
-        baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        baseUrl: providerBaseUrl('gemini'),
       };
     case 'anthropic':
       return {
         token: settings?.anthropic_api_key || sysSettings.anthropic_api_key || '',
-        baseUrl: 'https://api.anthropic.com',
+        baseUrl: providerBaseUrl('anthropic'),
       };
     case 'openai':
       return {
         token: settings?.openai_api_key || sysSettings.openai_api_key || process.env.OPENAI_API_KEY || '',
-        baseUrl: 'https://api.openai.com/v1',
+        baseUrl: providerBaseUrl('openai'),
       };
     case 'ollama':
       return { token: '', baseUrl: '/api/ollama' };
     default:
       return {
         token: settings?.github_token || sysSettings.github_token || process.env.GITHUB_TOKEN || '',
-        baseUrl: 'https://models.inference.ai.azure.com',
+        baseUrl: providerBaseUrl('github'),
       };
   }
 }
@@ -302,6 +303,9 @@ export async function generateCaption(
       model: modelId,
       temperature: 0.7,
       max_tokens: 200,
+      purpose: 'social',
+      userId,
+      domain: 'social',
     });
 
     const caption = response.choices[0]?.message?.content || '';
@@ -353,6 +357,9 @@ export async function generateTags(
       model: modelId,
       temperature: 0.6,
       max_tokens: 150,
+      purpose: 'social',
+      userId,
+      domain: 'social',
     });
 
     const tags = response.choices[0]?.message?.content || '';

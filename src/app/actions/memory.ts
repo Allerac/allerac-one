@@ -3,29 +3,15 @@
 import { ConversationMemoryService } from '@/app/services/memory/conversation-memory.service';
 import { memoryReadDomain } from '@/app/services/memory/memory-scope';
 import { ConversationSummary } from '@/app/services/memory/conversation-memory.service';
-import { SystemSettingsService } from '@/app/services/system/system-settings.service';
 import { assertDomainAccess, requireCurrentUser } from '@/app/lib/auth-session';
 import pool from '@/app/clients/db';
 import { instructionDistillerService } from '@/app/services/memory/instruction-distiller.service';
+import { resolveMemoryLlmConfig } from '@/app/services/memory/memory-llm-config';
 
-const systemSettingsService = new SystemSettingsService();
 
 async function resolveLLMConfig() {
-    const settings = await systemSettingsService.loadAll();
-    if (settings.google_api_key) {
-        return {
-            endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-            apiKey: settings.google_api_key,
-            model: 'gemini-2.5-flash',
-        };
-    }
-    if (settings.github_token) {
-        return {
-            endpoint: 'https://models.inference.ai.azure.com/chat/completions',
-            apiKey: settings.github_token,
-            model: 'gpt-4o',
-        };
-    }
+    const config = await resolveMemoryLlmConfig();
+    if (config) return config;
     throw new Error('No LLM API key configured. Please add a Google or GitHub key in Settings.');
 }
 
