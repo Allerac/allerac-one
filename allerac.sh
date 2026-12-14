@@ -355,6 +355,8 @@ write_manifest() {
     commit=$(git -C "$INSTALL_DIR" rev-parse HEAD 2>/dev/null || echo "unknown")
     commit_date=$(git -C "$INSTALL_DIR" log -1 --format=%ci 2>/dev/null || echo "unknown")
     release=$(git -C "$INSTALL_DIR" tag --points-at HEAD --sort=-version:refname 2>/dev/null | head -n 1)
+    # Same rule as update.sh: describe from the latest tag, "unreleased" only without tags.
+    [ -n "$release" ] || release=$(git -C "$INSTALL_DIR" describe --tags 2>/dev/null || true)
     [ -n "$release" ] || release="unreleased"
     product_line=$(detect_product_line_value)
     schema_version=$(get_schema_version)

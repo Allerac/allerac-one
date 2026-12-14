@@ -40,13 +40,13 @@ Units through the host, like from the rest of your network.
 ## Modules and profiles per Unit
 
 Each Unit can run a different set of optional modules with `ALLERAC_PROFILE`
-(`all`, `personal`, `openworld`, `alleracweb`) or an explicit `ALLERAC_MODULES`
+(`all`, `personal`, `openworld`, `alleracweb`, `academy`) or an explicit `ALLERAC_MODULES`
 list. `install.sh`, `update.sh` and `allerac.sh` derive the module Compose
 profiles from it (e.g. `health` for health-worker) and merge them with the
 Unit's own `COMPOSE_PROFILES`; a `COMPOSE_PROFILES` set in the calling shell
 wins as is. Plain `docker compose --env-file .env.<unit> up -d` does not do
 this, so add `health` to `COMPOSE_PROFILES` there yourself. Public Units
-should set `ALLERAC_PROFILE=openworld` or `alleracweb` (nothing set means `all`,
+should set `ALLERAC_PROFILE=openworld`, `alleracweb` or `academy` (nothing set means `all`,
 which starts health-worker). Example env files live in `deploy/profiles/`.
 See [modules-and-profiles.md](modules-and-profiles.md).
 
@@ -68,8 +68,8 @@ curl -s http://localhost:8081/api/v1/version
 git push -u origin unit/openworld    # publish the Unit branch once
 ```
 
-`new-unit.sh` changes nothing outside the new worktree and never starts or
-pushes anything. It:
+`new-unit.sh` changes nothing outside the new worktree except the Units
+registry (see below), and never starts or pushes anything. It:
 
 - refuses names starting with `allerac` (reserved for the primary Unit, whose
   scripts match `allerac-*` containers), names already used by an env file,
@@ -80,9 +80,45 @@ pushes anything. It:
   `ALLERAC_UNIT`, `ALLERAC_PROFILE`, `DEPLOY_BRANCH=unit/<name>`, `APP_URL`,
   closed registration, and every host port shifted by the first free offset
   (`APP_PORT=8081`, `8082`, ...; executor dev ports in blocks of 20);
-- selects the lean public override, and for `openworld`/`alleracweb` also
+- selects the lean public override, and for `openworld`/`alleracweb`/`academy` also
   `docker-compose.no-ollama.yml` (see below; `--with-ollama` to keep it,
   `--full` for every service).
+
+### Units registry
+
+After a Unit is created successfully, `new-unit.sh` adds it to the host
+registry `$ALLERAC_UNITS_DIR/units-registry.json` (default
+`~/allerac-units/units-registry.json`, mode 644). It lists the Units created on
+this host and holds no secrets:
+
+```json
+{
+  "version": 1,
+  "units": [
+    {
+      "name": "tutor",
+      "profile": "academy",
+      "hostname": "tutor.allerac.ai",
+      "appPort": 8083,
+      "branch": "unit/tutor",
+      "worktree": "/home/allerac/allerac-units/tutor",
+      "createdAt": "2026-12-10T18:00:00Z"
+    }
+  ]
+}
+```
+
+- `--dry-run` writes nothing; it prints the entry it would add.
+- An existing entry with the same `name` is replaced, so a name never appears
+  twice. Entries are sorted by name, and the file is replaced atomically.
+- If the registry is not valid (invalid JSON or unexpected shape), the script
+  saves a copy as `units-registry.json.invalid-<timestamp>`, starts a new
+  registry with the new Unit and prints a warning.
+- The registry is updated with `python3`. If `python3` is missing or the
+  registry cannot be written, the script prints a warning and the Unit is
+  still created.
+- Units created before this registry existed are not listed automatically; add
+  them with `units-inventory.sh register` (next section).
 
 A new Unit's database has no account at all (the legacy `dev@local.host`
 bootstrap admin is no longer created, see migration 140): the first account
@@ -101,6 +137,240 @@ Other rules:
 - Each Unit builds its own images. Expect build time and disk to grow per Unit.
 - A Unit can still live in the primary checkout with `--env-file .env.<unit>`,
   but then both share files and `git pull`; prefer a worktree.
+
+### Units inventory (host collector)
+
+`scripts/units/units-inventory.sh` runs on the host, as the user that owns the
+Units, and only reads. It has two subcommands.
+
+**`register <name>`** adds an existing Unit to the registry (backfill), with the
+same entry format, atomic write and malformed-file handling as `new-unit.sh`.
+`<name>` must match `^[a-z0-9][a-z0-9_-]{0,62}$` and the port must be an integer
+from 1 to 65535. An entry with the same name is replaced. Profile, port,
+hostname and branch not given as flags are read from the Unit's `.env`
+(`ALLERAC_PROFILE`, `APP_PORT`, `APP_URL`, `DEPLOY_BRANCH`; no other key is
+read), and the script refuses an `.env` whose `ALLERAC_UNIT` is another name.
+`--dry-run` prints the entry and writes nothing.
+
+```bash
+# Worktree at ~/allerac-units/<name> with its .env: nothing else to pass
+scripts/units/units-inventory.sh register openworld --dry-run
+scripts/units/units-inventory.sh register openworld
+
+# Anything else: say it
+scripts/units/units-inventory.sh register web --worktree /path/to/web \
+  --profile alleracweb --hostname web.example.com --port 8082
+```
+
+**`collect`** (the default) writes `units-inventory.json` for the main
+installation and every registered Unit. By default it goes to
+`$ALLERAC_UNITS_DIR/inventory/` (`~/allerac-units/inventory/`), a directory of
+its own, because that directory is what a later step mounts read-only into the
+app. The file is replaced atomically (temp file + `mv`, mode 644), and the
+registry is never modified. Run it by hand:
+
+```bash
+ALLERAC_SERVER_NAME=edinburgh scripts/units/units-inventory.sh --dry-run   # print only
+ALLERAC_SERVER_NAME=edinburgh scripts/units/units-inventory.sh             # write the file
+```
+
+Per row (main installation first, then Units by name) it records: name, role
+(`main` or `unit`), profile, app port, hostname, branch and short commit
+(`git -C <worktree>`), an overall `status`, the containers (service, state,
+health), the newest backup and a live probe. Anything it cannot determine is
+`null`; one Unit failing never stops the run.
+
+- `status`: `running` (every container up, none unhealthy), `degraded` (some
+  container is down, restarting or unhealthy), `stopped` (nothing running,
+  including a registered Unit with no containers) or `unknown` (Docker could
+  not be queried). One-shot services that exited with code 0, such as
+  `migrations`, are listed but do not count.
+- Containers come from `docker ps -a --filter label=com.docker.compose.project=<unit>`
+  and only its names, state and status are read. `docker inspect` is never run,
+  so no container environment variable is read.
+- `lastBackup` (`at`, `source`, `sizeBytes`) is the newest `*.sql.gz` / `*.sql`
+  file by modification time, found by file metadata only (contents are never
+  read). Folders: `<main>/backups` (main installation, `source` `allerac.sh` or
+  `pre-update`), `/home/allerac/backups` (main installation, host cron, `source`
+  `cron`; override with `ALLERAC_CRON_BACKUP_DIR`), and `<unit worktree>/backups/<unit>`
+  and `<main>/backups/<unit>` for a Unit. `null` when none is found. The in-app
+  backup volume is not on a host path and is not scanned.
+- `probe` is `curl http://127.0.0.1:<port>/api/v1/version` run on the host
+  (Units publish on 127.0.0.1 only): `reachable` plus `release`, `commit` and
+  `builtAt`, nothing else. `--no-probe` skips it.
+- The only `.env` values read are `ALLERAC_UNIT`, `ALLERAC_PROFILE`, `APP_PORT`,
+  `APP_URL` and `DEPLOY_BRANCH` of the main installation, line by line (the file
+  is never sourced). No secret is copied.
+
+Settings: `ALLERAC_SERVER_NAME` (name of this host, default its hostname),
+`ALLERAC_MAIN_DIR` (main installation, default `$INSTALL_DIR`, else `~/allerac-one`),
+`ALLERAC_UNITS_DIR`, `ALLERAC_UNITS_INVENTORY_DIR`; each also has a flag (see
+`--help`). Running the collector on a schedule is a separate step: for now it
+is a manual command, and a missing or stale file does not affect any Unit.
+
+Sample of the output (shortened):
+
+```json
+{
+  "schemaVersion": 1,
+  "server": "edinburgh",
+  "generatedAt": "2026-12-10T20:25:00Z",
+  "units": [
+    {
+      "name": "openworld",
+      "role": "unit",
+      "profile": "openworld",
+      "appPort": 8081,
+      "hostname": "openworld.example.com",
+      "branch": "unit/openworld",
+      "commit": "1a2b3c4",
+      "status": "running",
+      "worktree": "/home/allerac/allerac-units/openworld",
+      "containers": [{ "service": "app", "state": "running", "health": "healthy" }],
+      "lastBackup": { "at": "2026-12-10T02:30:00Z", "source": "allerac.sh", "sizeBytes": 12345678 },
+      "probe": { "reachable": true, "release": "v1.2.3", "commit": "1a2b3c4", "builtAt": "2026-12-01T10:00:00Z" }
+    }
+  ]
+}
+```
+
+### Enabling the Units view
+
+The main installation can show the Units of its host in Monitor, through the
+admin-only `GET /api/admin/units`. It is off by default. Turning it on is a
+host change of the main installation only; never do it on a public Unit
+(openworld, alleracweb, academy).
+
+1. **Write the inventory** as the user that owns the Units, and check the file
+   exists (see *Units inventory (host collector)*):
+
+   ```bash
+   ALLERAC_SERVER_NAME=edinburgh scripts/units/units-inventory.sh
+   ls -ld ~/allerac-units/inventory ~/allerac-units/inventory/units-inventory.json
+   ```
+
+   The app runs as uid 1001 inside the container, so the inventory directory
+   must be traversable by others and the file readable by others. The collector
+   writes the file with mode 644 and creates the directory with the current
+   umask, which gives 755 with the usual umask 022. Repeat the collector run
+   whenever you want fresh data, or schedule it (see *Scheduling the
+   collector* below).
+
+2. **Add the optional override** `docker-compose.units-view.yml`. It mounts the
+   inventory directory read-only into the `app` container at
+   `/app/units-inventory` and mounts nothing else (no Docker socket, no backup
+   folders). Add these lines to the **main** `.env`:
+
+   ```bash
+   # Only if the main .env has no COMPOSE_FILE line yet; otherwise append
+   # ":docker-compose.units-view.yml" to the existing list.
+   COMPOSE_FILE=docker-compose.yml:docker-compose.units-view.yml
+   ALLERAC_UNITS_VIEW_ENABLED=true
+   ALLERAC_SERVER_NAME=edinburgh
+   # Optional, only if the collector writes somewhere else:
+   # ALLERAC_UNITS_INVENTORY_HOST_DIR=/home/allerac/allerac-units/inventory
+   ```
+
+   `allerac.sh` and `update.sh` read `COMPOSE_FILE` from the env file, so later
+   updates keep the override. If `COMPOSE_FILE` is set in the shell instead of
+   the env file, it is not remembered by the scripts. The inventory directory
+   must exist before the app starts (`create_host_path: false` makes Compose
+   fail instead of creating an empty directory owned by root).
+
+3. **Recreate the app container** so it gets the new mount and settings, from
+   the main installation directory:
+
+   ```bash
+   docker compose up -d --no-deps app
+   ```
+
+   Use the same `-f` list if you run Compose by hand. Recreating `app` briefly
+   interrupts the main installation; the other services are not touched.
+
+4. **Check**: as an admin, `GET /api/admin/units` answers 200 with the Units.
+   Without a session, or with the flag off, it answers 404.
+
+To turn it off, remove `docker-compose.units-view.yml` from `COMPOSE_FILE`, set
+`ALLERAC_UNITS_VIEW_ENABLED=false` (or remove it) and recreate `app` again.
+
+### Scheduling the collector
+
+By default the inventory is only as fresh as the last manual collector run.
+`scripts/units/install-collector-timer.sh` schedules
+`units-inventory.sh collect` for the current user, without sudo. Run it as the
+user that owns the Units, from the main installation directory.
+
+The default method is a **crontab** entry of that user. A systemd `--user`
+timer is also supported (`--method systemd`), but it only keeps running after
+logout or a reboot if linger is enabled for the user, and enabling linger needs
+sudo once (`sudo loginctl enable-linger <user>`, run by a user with sudo). Use
+cron unless there is a reason not to.
+
+`install` and `uninstall` only print what they would do unless `--apply` is
+given. The managed crontab entry sits between two marker comments, so running
+`install` again replaces it and leaves every other crontab line alone.
+
+Each scheduled run:
+
+- runs the collector under `flock`, so if a run is still going the next tick
+  skips instead of overlapping. The collector writes `units-inventory.json`
+  atomically (temp file + `mv`), so the app never reads a partial file;
+- reads the registry each time, so a Unit created by `new-unit.sh` (which
+  registers it) shows up on the next run. A Unit created without `new-unit.sh`
+  needs `units-inventory.sh register <name>` first;
+- appends its output to `<inventory-dir>/collector.log`, trimmed to the last
+  500 lines.
+
+1. **Preview** (changes nothing):
+
+   ```bash
+   scripts/units/install-collector-timer.sh status
+   scripts/units/install-collector-timer.sh install --server-name edinburgh
+   ```
+
+   Use the same server name as `ALLERAC_SERVER_NAME` of the main installation.
+   Without it, scheduled runs use the hostname. `--interval MINUTES` (1-59,
+   default 5) changes the interval.
+
+2. **Install**:
+
+   ```bash
+   scripts/units/install-collector-timer.sh install --server-name edinburgh --apply
+   crontab -l    # shows the allerac-units-collector block
+   ```
+
+3. **Verify**: wait for the next tick (up to 5 minutes), then
+
+   ```bash
+   scripts/units/install-collector-timer.sh status
+   ls -l ~/allerac-units/inventory/units-inventory.json
+   tail ~/allerac-units/inventory/collector.log
+   ```
+
+   `status` shows the installed schedule and how long ago the inventory was
+   written. The UNITS tab picks up the new file on its next refresh.
+
+4. **Remove**:
+
+   ```bash
+   scripts/units/install-collector-timer.sh uninstall            # preview
+   scripts/units/install-collector-timer.sh uninstall --apply
+   ```
+
+   The inventory file is left as it is.
+
+With systemd instead of cron:
+
+```bash
+scripts/units/install-collector-timer.sh install --method systemd --server-name edinburgh --apply
+systemctl --user list-timers allerac-units-collector.timer
+scripts/units/install-collector-timer.sh uninstall --method systemd --apply
+```
+
+The paths written into the schedule are absolute paths of the repository and
+the home directory at install time. Paths with characters other than letters,
+digits, `/`, `.`, `_` and `-` are refused. If the repository moves, run
+`install --apply` again from the new location.
 
 ### Unit branches
 
@@ -208,6 +478,26 @@ Then add the `alleracweb` public hostname to the tunnel, register the Unit's own
 admin, re-enter the provider key, point the website Worker's
 `ALLERAC_ONE_BASE_URL` at the new hostname (the imported key hash keeps the
 widget token valid), and smoke-test the widget.
+
+### Example: the academy Unit
+
+The text-only `academy` bot answers lesson questions for the Allerac Academy
+site. It is a fresh Unit (nothing to move), named `tutor` so it is not confused
+with the site itself:
+
+```bash
+cd ~/allerac-one && git fetch origin
+scripts/units/new-unit.sh tutor --profile academy --hostname tutor.allerac.ai --dry-run
+scripts/units/new-unit.sh tutor --profile academy --hostname tutor.allerac.ai
+cd ~/allerac-units/tutor
+docker compose up -d --build
+```
+
+Then add the public hostname to the tunnel, register the Unit's own admin,
+create the bot account with access to the `academy` domain only, enter the
+provider key, and generate the bot's `chat:write` key from `/academy`. The
+daily request cap of the shared bot account is `RATE_LIMIT_PUBLIC_CHAT_REQUESTS`
+(see `deploy/profiles/academy.env`) or the per-domain value on `/academy`.
 
 ### Retire a public domain on the old Unit
 

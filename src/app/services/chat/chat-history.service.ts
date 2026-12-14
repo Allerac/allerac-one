@@ -6,6 +6,7 @@
  * their own tables and are never searched.
  */
 import pool from '@/app/clients/db';
+import { PUBLIC_DOMAINS } from './public-domains';
 import { EmbeddingService } from '@/app/services/rag/embedding.service';
 
 export const PAGE_SIZE = 50;
@@ -19,7 +20,7 @@ export const MAX_SEMANTIC_DISTANCE = 0.6;
 const RRF_K = 60;
 
 /** Domains whose conversations are not part of the agent chat (own UIs or public). */
-export const NON_AGENT_DOMAINS = ['tickets', 'code', 'job', 'openworld', 'alleracweb'];
+export const NON_AGENT_DOMAINS = ['tickets', 'code', 'job', ...PUBLIC_DOMAINS];
 
 // ---------------------------------------------------------------- cursors
 

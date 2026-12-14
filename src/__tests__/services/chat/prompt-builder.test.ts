@@ -58,12 +58,12 @@ describe('buildChatSystemPrompt', () => {
     expect(prompt).toContain('RAG');
   });
 
-  test('excludes private account context and persistence guidance from public domains', () => {
+  test.each(['alleracweb', 'academy'])('excludes private account context and persistence guidance from the %s public domain', (domain) => {
     const prompt = buildChatSystemPrompt({
       unitIdentity: undefined,
       user,
       locale: 'pt',
-      domain: 'alleracweb',
+      domain,
       userLocation: 'PRIVATE_LOCATION_CANARY',
       tavilyConfigured: true,
       userInstructions: 'PRIVATE_INSTRUCTION_CANARY',

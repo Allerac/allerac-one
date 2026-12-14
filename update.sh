@@ -373,6 +373,9 @@ echo -e "${YELLOW}[3/9]${NC} Generating build information..."
 export COMMIT_HASH=$(git rev-parse HEAD)
 export BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 export RELEASE_VERSION=$(git tag --points-at HEAD --sort=-version:refname | head -n 1)
+# No tag exactly on HEAD: describe it from the latest tag (v0.0.22-236-g4719299).
+# "unreleased" only when the repository has no tags at all.
+[ -n "$RELEASE_VERSION" ] || RELEASE_VERSION=$(git describe --tags 2>/dev/null || true)
 [ -n "$RELEASE_VERSION" ] || RELEASE_VERSION="unreleased"
 echo "   Commit: ${COMMIT_HASH:0:7}"
 echo "   Date:   $BUILD_DATE"

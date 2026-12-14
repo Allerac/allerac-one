@@ -39,7 +39,7 @@ export const RESERVED_AGENT_SLUGS: ReadonlySet<string> = new Set([
   // default bot and agents UI
   'chat', 'agent', 'agents', 'self', 'new', 'edit', 'settings', 'default', 'all', 'none',
   // legacy domains (migrations 034-082 and later)
-  'alleracweb', 'benchmark', 'bridge', 'channels', 'code', 'design', 'email', 'health', 'jobs',
+  'academy', 'alleracweb', 'benchmark', 'bridge', 'channels', 'code', 'design', 'email', 'health', 'jobs',
   'learn', 'memory', 'music', 'notes', 'openworld', 'robot-assistant', 'sales', 'search',
   'social', 'space', 'tickets',
   // top-level app routes

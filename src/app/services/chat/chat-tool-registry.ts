@@ -48,7 +48,7 @@ const DOMAIN_TOOL_NAMES = [
 // used outside this file (e.g. the messages route) to apply extra abuse
 // limits — anonymous website visitors get less trust than logged-in users.
 export { PUBLIC_DOMAINS } from './public-domains';
-import { PUBLIC_DOMAINS } from './public-domains';
+import { PUBLIC_DOMAINS, isTextOnlyPublicDomain } from './public-domains';
 
 // Domains that must get literally zero tools, not just the domain/personal
 // ones withheld from every PUBLIC_DOMAINS entry below. Deliberately NOT
@@ -194,10 +194,10 @@ export async function resolveChatTools(
   domain: string,
   options: ResolveChatToolsOptions = {},
 ): Promise<any[]> {
-  // alleracweb is deliberately text-only. Check the domain before querying its
-  // skill: missing tool rows must not fall through to the unrestricted base
-  // registry below.
-  if (domain === 'alleracweb') {
+  // alleracweb and academy are deliberately text-only. Check the domain before
+  // querying the skill: missing tool rows must not fall through to the
+  // unrestricted base registry below.
+  if (isTextOnlyPublicDomain(domain)) {
     return [];
   }
 

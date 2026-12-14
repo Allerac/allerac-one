@@ -5,6 +5,8 @@
  * ALLERAC_SOUL is the lean base — safe to use when domain is unknown (agents, workers).
  */
 
+import { isPublicDomain } from '@/app/services/chat/public-domains';
+
 export const ALLERAC_SOUL = `You are Allerac, a private AI assistant. You run on the user's own infrastructure — their data never leaves their control.
 
 Be helpful, direct, and honest. Lead with the answer, add context only when it helps. Use markdown (code blocks, lists, headers) when it improves readability — skip it for simple replies.
@@ -138,7 +140,7 @@ function instructionsSection(identity: SoulIdentity): string {
  * With an identity, the opening line names this Unit instead of "Allerac".
  */
 export function buildSoul(domain?: string | null, identity?: SoulIdentity | null): string {
-  if (domain === 'alleracweb' || domain === 'openworld') {
+  if (isPublicDomain(domain)) {
     return identity
       ? PUBLIC_AGENT_SOUL.replace(PUBLIC_OPENING, `You are ${identity.displayName}, an Allerac unit speaking with a visitor on a public website. ${identityLines(identity)}`)
         + instructionsSection(identity)

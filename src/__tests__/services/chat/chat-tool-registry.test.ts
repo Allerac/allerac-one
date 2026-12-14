@@ -74,6 +74,15 @@ describe('resolveChatTools', () => {
     expect(mockedGetSkillTools).not.toHaveBeenCalled();
   });
 
+  test('gives academy exactly zero tools even when its skill assignment is missing', async () => {
+    mockedGetSkillTools.mockResolvedValue([]);
+
+    const tools = await resolveChatTools('academy-skill', 'academy');
+
+    expect(tools).toEqual([]);
+    expect(mockedGetSkillTools).not.toHaveBeenCalled();
+  });
+
   test('omits executor-backed tools unless shell access is explicitly allowed', async () => {
     mockedGetSkillTools.mockResolvedValue([]);
 

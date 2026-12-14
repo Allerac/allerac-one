@@ -14,7 +14,7 @@ import {
   isToolEnabled,
 } from '@/modules/registry';
 
-const KNOWN = ['health', 'music', 'email', 'social', 'openworld', 'alleracweb'];
+const KNOWN = ['health', 'music', 'email', 'social', 'openworld', 'alleracweb', 'academy'];
 
 describe('resolveModuleSelection', () => {
   test('defaults to every module (profile all) when nothing is set', () => {
@@ -33,6 +33,7 @@ describe('resolveModuleSelection', () => {
     ['personal', ['health', 'music', 'email', 'social']],
     ['openworld', ['openworld']],
     ['alleracweb', ['alleracweb']],
+    ['academy', ['academy']],
     [' Personal ', ['health', 'music', 'email', 'social']],
   ])('profile %p', (profile, expected) => {
     const selection = resolveModuleSelection(KNOWN, { ALLERAC_PROFILE: profile });
@@ -85,7 +86,7 @@ describe('module registry', () => {
       expect(['core', 'external', 'personal']).toContain(m.group);
       expect(m.nav.every((n) => m.domains.includes(n.key))).toBe(true);
     }
-    expect(MODULES.filter((m) => m.group === 'external').map((m) => m.id).sort()).toEqual(['alleracweb', 'openworld']);
+    expect(MODULES.filter((m) => m.group === 'external').map((m) => m.id).sort()).toEqual(['academy', 'alleracweb', 'openworld']);
   });
 
   test('default (nothing set) disables nothing', () => {
@@ -115,7 +116,7 @@ describe('module registry', () => {
 
   test('personal profile keeps personal modules and hides external ones', () => {
     const env = { ALLERAC_PROFILE: 'personal' };
-    expect(getDisabledDomainSlugs(env).sort()).toEqual(['alleracweb', 'openworld']);
+    expect(getDisabledDomainSlugs(env).sort()).toEqual(['academy', 'alleracweb', 'openworld']);
     expect(getDisabledToolNames(env)).toEqual([]);
   });
 });
