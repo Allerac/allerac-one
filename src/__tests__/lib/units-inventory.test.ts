@@ -8,6 +8,7 @@ import {
   isUnitsViewEnabled,
   MAX_CONTAINERS_PER_UNIT,
   MAX_INVENTORY_BYTES,
+  MAX_SPEND_PROVIDERS,
   MAX_UNITS,
   UNITS_INVENTORY_FILE,
   parseUnitsInventory,
@@ -108,7 +109,7 @@ describe('parseUnitsInventory', () => {
     expect(Object.keys(inv).sort()).toEqual(['droppedUnits', 'generatedAt', 'schemaVersion', 'server', 'units']);
     expect(Object.keys(inv.units[1]).sort()).toEqual([
       'appPort', 'branch', 'commit', 'containers', 'hostname', 'lastBackup', 'name',
-      'probe', 'profile', 'role', 'status', 'worktree',
+      'probe', 'profile', 'role', 'spend', 'status', 'worktree',
     ]);
   });
 
@@ -234,6 +235,58 @@ describe('parseUnitsInventory', () => {
     }
     expect(parsed({ ...base, units: [{ ...unit, probe: { reachable: false, release: null, commit: null, builtAt: null } }] })
       .units[0].probe.reachable).toBe(false);
+  });
+
+  it('reads the LLM spend totals, and null without them (inventory from an older collector)', async () => {
+    const base = await fixtureObject();
+    expect(parsed(base).units.map((u) => u.spend)).toEqual([null, null, null, null]);
+
+    const unit = (base.units as Array<Record<string, unknown>>)[1];
+    const spend = {
+      last24hUsd: 0.035908,
+      monthUsd: 1.25,
+      monthRequests: 42,
+      providers: [
+        { provider: 'anthropic', monthUsd: 1.2, monthRequests: 30, prompt: 'secret' },
+        { provider: 'bad name', monthUsd: 1, monthRequests: 1 },
+        { provider: 'openai', monthUsd: -1, monthRequests: 1 },
+        { provider: 'gemini', monthUsd: 0.05, monthRequests: 1.5 },
+        'x',
+        { provider: 'ollama', monthUsd: 0, monthRequests: 1 },
+      ],
+      userId: 'secret',
+    };
+    const read = parsed({ ...base, units: [{ ...unit, spend }] }).units[0].spend;
+    expect(read).toEqual({
+      last24hUsd: 0.035908,
+      monthUsd: 1.25,
+      monthRequests: 42,
+      providers: [
+        { provider: 'anthropic', monthUsd: 1.2, monthRequests: 30 },
+        { provider: 'ollama', monthUsd: 0, monthRequests: 1 },
+      ],
+    });
+    expect(JSON.stringify(read)).not.toContain('secret');
+  });
+
+  it('drops spend with an unusable total and caps the providers', async () => {
+    const base = await fixtureObject();
+    const unit = (base.units as Array<Record<string, unknown>>)[1];
+    const ok = { last24hUsd: 0, monthUsd: 0, monthRequests: 0, providers: [] };
+    const spendOf = (spend: unknown) => parsed({ ...base, units: [{ ...unit, spend }] }).units[0].spend;
+    for (const spend of [
+      null, 'x', [], {},
+      { ...ok, last24hUsd: -0.01 },
+      { ...ok, monthUsd: '1.25' },
+      { ...ok, monthUsd: 2e9 },
+      { ...ok, monthRequests: 1.5 },
+      { ...ok, monthRequests: -1 },
+    ]) {
+      expect(spendOf(spend)).toBeNull();
+    }
+    expect(spendOf({ ...ok, providers: 'x' })).toEqual(ok);
+    const many = Array.from({ length: MAX_SPEND_PROVIDERS + 4 }, (_, i) => ({ provider: `p${i}`, monthUsd: 1, monthRequests: 1 }));
+    expect(spendOf({ ...ok, providers: many })?.providers).toHaveLength(MAX_SPEND_PROVIDERS);
   });
 
   it('ignores a server name that is not a plain name', async () => {

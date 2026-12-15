@@ -71,7 +71,16 @@ list the model as known-unpriced and set its price by hand.
 
 Logs → Metrics: cost today and this month, and this month's spend by model,
 user, purpose and domain. A `~` before a model's tokens means some of its calls
-were estimated.
+were estimated. Each Unit has its own database, so this is the spend of the
+Unit you are looking at only.
+
+Every Unit of a server at once: Monitor → Units on the main installation shows
+each Unit's spend this month and in the last 24 hours, the total of all of
+them, and, when a Unit is expanded, its spend by provider. The host collector
+reads it from each Unit's database (see `multi-unit.md`, *Units inventory*),
+so it is as fresh as the last collector run (every 5 minutes when scheduled).
+This is the number to compare with a provider's bill when several Units share
+one key.
 
 The `tokens_usage` table answers anything else, e.g. the cost of each domain
 today:

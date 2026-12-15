@@ -22,6 +22,7 @@ const COLORS = {
   dim: '#666',
   text: '#b0bec5',
   accent: '#8be9fd',
+  spend: '#f1fa8c',
 };
 
 const NOT_AVAILABLE: Record<string, string> = {
@@ -64,6 +65,35 @@ export function formatVersion(unit: Pick<UnitsApiUnit, 'version'>): string {
   const commit = shortCommit(unit.version.commit);
   if (release && commit) return `${release} · ${commit}`;
   return release ?? commit ?? '—';
+}
+
+/** USD with cents, or four decimals below a dollar so small test spend still shows. */
+export function formatUsd(usd: number): string {
+  if (usd === 0) return '$0.00';
+  if (usd < 0.001) return '<$0.001';
+  return usd < 1 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`;
+}
+
+export interface SpendTotals {
+  last24hUsd: number;
+  monthUsd: number;
+  /** Units whose snapshot has spend. */
+  reporting: number;
+  total: number;
+}
+
+/** Sum of the spend of every unit that has it in the snapshot. */
+export function spendTotals(units: Pick<UnitsApiUnit, 'spend'>[]): SpendTotals {
+  let last24hUsd = 0;
+  let monthUsd = 0;
+  let reporting = 0;
+  for (const unit of units) {
+    if (!unit.spend) continue;
+    last24hUsd += unit.spend.last24hUsd;
+    monthUsd += unit.spend.monthUsd;
+    reporting += 1;
+  }
+  return { last24hUsd, monthUsd, reporting, total: units.length };
 }
 
 function formatBackup(backup: UnitsApiUnit['lastBackup']): string {
@@ -162,6 +192,7 @@ export default function UnitsTab() {
   const { data, fetchedAt } = state;
   const ageMs = data.snapshotAgeMs === null ? null : data.snapshotAgeMs + Math.max(0, now - fetchedAt);
   const stale = ageMs !== null && ageMs > STALE_AFTER_MS;
+  const totals = spendTotals(data.units);
 
   return (
     <Panel>
@@ -198,11 +229,25 @@ export default function UnitsTab() {
         </p>
       )}
 
+      {totals.reporting > 0 && (
+        <div
+          data-testid="units-spend-total"
+          style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 18px', alignItems: 'baseline', marginBottom: 12, fontSize: 11 }}
+        >
+          <span style={{ color: COLORS.dim, letterSpacing: '0.04em' }}>LLM SPEND, ALL UNITS</span>
+          <span><span style={{ color: COLORS.spend }}>{formatUsd(totals.monthUsd)}</span> this month</span>
+          <span><span style={{ color: COLORS.spend }}>{formatUsd(totals.last24hUsd)}</span> last 24 h</span>
+          {totals.reporting < totals.total && (
+            <span style={{ color: COLORS.dim }}>({totals.reporting} of {totals.total} units reporting)</span>
+          )}
+        </div>
+      )}
+
       <div className="overflow-x-auto">
         <table className="block md:table w-full" style={{ borderCollapse: 'collapse', fontSize: 11, textAlign: 'left' }}>
           <thead className="hidden md:table-header-group">
             <tr style={{ color: COLORS.dim, borderBottom: '1px solid #222' }}>
-              {['UNIT', 'ROLE', 'PROFILE', 'PORT', 'HOSTNAME', 'STATUS', 'HEALTH', 'VERSION', 'BRANCH', 'LAST BACKUP'].map(h => (
+              {['UNIT', 'ROLE', 'PROFILE', 'PORT', 'HOSTNAME', 'STATUS', 'HEALTH', 'LLM SPEND', 'VERSION', 'BRANCH', 'LAST BACKUP'].map(h => (
                 <th key={h} className="md:whitespace-nowrap" style={{ padding: '4px 6px', fontWeight: 500 }}>{h}</th>
               ))}
             </tr>
@@ -216,7 +261,8 @@ export default function UnitsTab() {
       </div>
 
       <p style={{ color: COLORS.dim, fontSize: 10, marginTop: 14 }}>
-        Read-only. Click a unit to see its containers. Refreshes every 30 s.
+        Read-only. Click a unit to see its containers and spend by provider. Spend is in USD as each unit
+        priced its calls, as of the snapshot. Refreshes every 30 s.
       </p>
     </Panel>
   );
@@ -319,6 +365,14 @@ function UnitRow({ unit, open, onToggle }: { unit: UnitsApiUnit; open: boolean; 
             </span>
           ) : '—'}
         </Cell>
+        <Cell label="LLM SPEND" nowrap>
+          {unit.spend ? (
+            <span data-testid={`unit-spend-${unit.name}`} style={{ display: 'inline-flex', flexDirection: 'column' }}>
+              <span><span style={{ color: COLORS.spend }}>{formatUsd(unit.spend.monthUsd)}</span> month</span>
+              <span style={{ fontSize: 10, color: COLORS.dim }}>{formatUsd(unit.spend.last24hUsd)} last 24 h</span>
+            </span>
+          ) : <span style={{ color: COLORS.dim }}>—</span>}
+        </Cell>
         <Cell label="VERSION" minWidth={110}>{formatVersion(unit)}</Cell>
         <Cell label="BRANCH" minWidth={120}>
           {unit.branch ?? '—'}
@@ -330,7 +384,7 @@ function UnitRow({ unit, open, onToggle }: { unit: UnitsApiUnit; open: boolean; 
       </tr>
       {open && (
         <tr data-testid={`unit-containers-${unit.name}`} className="block md:table-row" style={{ background: '#0b0b0b' }}>
-          <td className="block md:table-cell" colSpan={10} style={{ padding: '6px 8px 10px 24px' }}>
+          <td className="block md:table-cell" colSpan={11} style={{ padding: '6px 8px 10px 24px' }}>
             {items.length === 0 ? (
               <span style={{ color: COLORS.dim }}>{c ? 'No containers found.' : 'No container data in the snapshot.'}</span>
             ) : (
@@ -353,6 +407,19 @@ function UnitRow({ unit, open, onToggle }: { unit: UnitsApiUnit; open: boolean; 
                   </li>
                 ))}
               </ul>
+            )}
+            {unit.spend && (
+              <div data-testid={`unit-spend-providers-${unit.name}`} style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: '4px 18px' }}>
+                <span style={{ color: COLORS.dim }}>LLM spend this month ({unit.spend.monthRequests} calls):</span>
+                {unit.spend.providers.length === 0 ? (
+                  <span style={{ color: COLORS.dim }}>none</span>
+                ) : unit.spend.providers.map(p => (
+                  <span key={p.provider}>
+                    {p.provider} <span style={{ color: p.monthUsd > 0 ? COLORS.spend : COLORS.dim }}>{formatUsd(p.monthUsd)}</span>
+                    <span style={{ color: COLORS.dim }}> · {p.monthRequests}</span>
+                  </span>
+                ))}
+              </div>
             )}
           </td>
         </tr>

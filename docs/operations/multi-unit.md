@@ -177,8 +177,8 @@ ALLERAC_SERVER_NAME=edinburgh scripts/units/units-inventory.sh             # wri
 Per row (main installation first, then Units by name) it records: name, role
 (`main` or `unit`), profile, app port, hostname, branch and short commit
 (`git -C <worktree>`), an overall `status`, the containers (service, state,
-health), the newest backup and a live probe. Anything it cannot determine is
-`null`; one Unit failing never stops the run.
+health), the newest backup, a live probe and the LLM spend. Anything it cannot
+determine is `null`; one Unit failing never stops the run.
 
 - `status`: `running` (every container up, none unhealthy), `degraded` (some
   container is down, restarting or unhealthy), `stopped` (nothing running,
@@ -187,7 +187,7 @@ health), the newest backup and a live probe. Anything it cannot determine is
   `migrations`, are listed but do not count.
 - Containers come from `docker ps -a --filter label=com.docker.compose.project=<unit>`
   and only its names, state and status are read. `docker inspect` is never run,
-  so no container environment variable is read.
+  so no container environment variable is read by the collector.
 - `lastBackup` (`at`, `source`, `sizeBytes`) is the newest `*.sql.gz` / `*.sql`
   file by modification time, found by file metadata only (contents are never
   read). Folders: `<main>/backups` (main installation, `source` `allerac.sh` or
@@ -198,6 +198,18 @@ health), the newest backup and a live probe. Anything it cannot determine is
 - `probe` is `curl http://127.0.0.1:<port>/api/v1/version` run on the host
   (Units publish on 127.0.0.1 only): `reachable` plus `release`, `commit` and
   `builtAt`, nothing else. `--no-probe` skips it.
+- `spend` is the Unit's LLM spend from its own `tokens_usage` table:
+  `last24hUsd` (rolling 24 hours, the window of the domain daily caps),
+  `monthUsd` and `monthRequests` (since the 1st, UTC), and `providers` (this
+  month by provider, most expensive first). It is USD as each Unit priced its
+  calls, so a Unit that has not been updated to the current pricing still
+  reports what its own version recorded. The collector reads it with one fixed
+  `SELECT` run by `docker exec` in the Unit's running `db` container, as that
+  container's database user over the local socket (no password is read or
+  needed), in a read-only transaction with a 5 s statement timeout. Only sums
+  and counts come back, never a row, a user or a prompt. `null` when the `db`
+  container is not running or the query fails. `--no-spend` skips it, and then
+  no `docker exec` is run at all.
 - The only `.env` values read are `ALLERAC_UNIT`, `ALLERAC_PROFILE`, `APP_PORT`,
   `APP_URL` and `DEPLOY_BRANCH` of the main installation, line by line (the file
   is never sourced). No secret is copied.
@@ -228,7 +240,11 @@ Sample of the output (shortened):
       "worktree": "/home/allerac/allerac-units/openworld",
       "containers": [{ "service": "app", "state": "running", "health": "healthy" }],
       "lastBackup": { "at": "2026-12-10T02:30:00Z", "source": "allerac.sh", "sizeBytes": 12345678 },
-      "probe": { "reachable": true, "release": "v1.2.3", "commit": "1a2b3c4", "builtAt": "2026-12-01T10:00:00Z" }
+      "probe": { "reachable": true, "release": "v1.2.3", "commit": "1a2b3c4", "builtAt": "2026-12-01T10:00:00Z" },
+      "spend": {
+        "last24hUsd": 0.0359, "monthUsd": 0.266, "monthRequests": 75,
+        "providers": [{ "provider": "gemini", "monthUsd": 0.2291, "monthRequests": 46 }]
+      }
     }
   ]
 }

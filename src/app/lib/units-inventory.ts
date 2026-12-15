@@ -17,6 +17,9 @@ export const DEFAULT_UNITS_INVENTORY_DIR = '/app/units-inventory';
 export const MAX_INVENTORY_BYTES = 256 * 1024;
 export const MAX_UNITS = 64;
 export const MAX_CONTAINERS_PER_UNIT = 64;
+export const MAX_SPEND_PROVIDERS = 16;
+/** Largest spend amount accepted (USD); anything above is treated as unreadable. */
+export const MAX_SPEND_USD = 1e9;
 export const SCHEMA_VERSION = 1;
 
 const UNIT_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
@@ -54,6 +57,26 @@ export interface UnitProbe {
   builtAt: string | null;
 }
 
+export interface UnitSpendProvider {
+  provider: string;
+  monthUsd: number;
+  monthRequests: number;
+}
+
+/**
+ * LLM spend of a Unit, from its own tokens_usage table, read by the collector
+ * with a read-only query. USD as the Unit priced each call.
+ */
+export interface UnitSpend {
+  /** Rolling last 24 hours, the same window as the domain daily caps. */
+  last24hUsd: number;
+  /** Since the 1st of this month (UTC). */
+  monthUsd: number;
+  monthRequests: number;
+  /** This month, most expensive first. */
+  providers: UnitSpendProvider[];
+}
+
 export interface InventoryUnit {
   name: string;
   role: UnitRole;
@@ -67,6 +90,8 @@ export interface InventoryUnit {
   containers: UnitContainer[];
   lastBackup: UnitBackup | null;
   probe: UnitProbe;
+  /** null when the collector could not read it (or ran with --no-spend). */
+  spend: UnitSpend | null;
 }
 
 export interface UnitsInventory {
@@ -167,6 +192,36 @@ function parseProbe(value: unknown): UnitProbe {
   };
 }
 
+function usdOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_SPEND_USD
+    ? value
+    : null;
+}
+
+function countOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function parseSpend(value: unknown): UnitSpend | null {
+  if (!isRecord(value)) return null;
+  const last24hUsd = usdOrNull(value.last24hUsd);
+  const monthUsd = usdOrNull(value.monthUsd);
+  const monthRequests = countOrNull(value.monthRequests);
+  if (last24hUsd === null || monthUsd === null || monthRequests === null) return null;
+  const providers: UnitSpendProvider[] = [];
+  for (const item of Array.isArray(value.providers) ? value.providers : []) {
+    if (providers.length >= MAX_SPEND_PROVIDERS) break;
+    if (!isRecord(item)) continue;
+    const provider = matchString(item.provider, LABEL_RE);
+    const usd = usdOrNull(item.monthUsd);
+    const requests = countOrNull(item.monthRequests);
+    if (provider !== null && usd !== null && requests !== null) {
+      providers.push({ provider, monthUsd: usd, monthRequests: requests });
+    }
+  }
+  return { last24hUsd, monthUsd, monthRequests, providers };
+}
+
 /** A unit, or null when its name or role is not usable (the unit is then dropped). */
 function parseUnit(value: unknown): InventoryUnit | null {
   if (!isRecord(value)) return null;
@@ -189,6 +244,7 @@ function parseUnit(value: unknown): InventoryUnit | null {
     containers: parseContainers(value.containers),
     lastBackup: parseBackup(value.lastBackup),
     probe: parseProbe(value.probe),
+    spend: parseSpend(value.spend),
   };
 }
 

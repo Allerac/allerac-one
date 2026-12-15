@@ -26,6 +26,7 @@
 #   --cron-backup-dir  host cron backups of the main installation
 #                      (default $ALLERAC_CRON_BACKUP_DIR, else /home/allerac/backups)
 #   --no-probe         do not request /api/v1/version of each Unit
+#   --no-spend         do not read the LLM spend totals of each Unit
 #   --dry-run|--stdout print the JSON instead of writing it
 #
 # register options (a value not given is read from the Unit's .env, allowlisted keys only):
@@ -38,6 +39,10 @@
 #
 # Never read or written: any .env value outside ALLERAC_UNIT, ALLERAC_PROFILE,
 # APP_PORT, APP_URL, DEPLOY_BRANCH; backup contents; `docker inspect` output.
+# The LLM spend totals come from one fixed SELECT run with `docker exec` in each
+# Unit's running db container, in a read-only transaction, as the database user
+# of that container (no password involved): only sums and counts come back,
+# never a row, a user or a prompt.
 # See docs/operations/multi-unit.md.
 set -euo pipefail
 
@@ -182,7 +187,7 @@ with open(sys.argv[2], "w") as f:
 cmd_collect() {
     local server="${ALLERAC_SERVER_NAME:-}" main_dir="${ALLERAC_MAIN_DIR:-${INSTALL_DIR:-$HOME/allerac-one}}"
     local main_name=allerac main_env="" inv_dir="${ALLERAC_UNITS_INVENTORY_DIR:-}"
-    local cron_dir="${ALLERAC_CRON_BACKUP_DIR:-/home/allerac/backups}" probe=1 dry_run=0
+    local cron_dir="${ALLERAC_CRON_BACKUP_DIR:-/home/allerac/backups}" probe=1 spend=1 dry_run=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --server-name) server="${2:-}"; shift 2 ;;
@@ -193,6 +198,7 @@ cmd_collect() {
             --inventory-dir) inv_dir="${2:-}"; shift 2 ;;
             --cron-backup-dir) cron_dir="${2:-}"; shift 2 ;;
             --no-probe) probe=0; shift ;;
+            --no-spend) spend=0; shift ;;
             --dry-run|--stdout) dry_run=1; shift ;;
             *) die "unknown option: $1" ;;
         esac
@@ -204,7 +210,7 @@ cmd_collect() {
 
     local json
     json="$(UI_SERVER="$server" UI_REGISTRY="$UNITS_DIR/units-registry.json" UI_MAIN_DIR="$main_dir" \
-        UI_MAIN_NAME="$main_name" UI_MAIN_ENV="$main_env" UI_CRON_DIR="$cron_dir" UI_PROBE="$probe" \
+        UI_MAIN_NAME="$main_name" UI_MAIN_ENV="$main_env" UI_CRON_DIR="$cron_dir" UI_PROBE="$probe" UI_SPEND="$spend" \
         python3 - <<'PY'
 import datetime, json, os, re, socket, subprocess, sys
 
@@ -327,7 +333,8 @@ def containers_of(project):
         else:
             health = None
         out.append({"service": service, "state": state, "health": health,
-                    "_done": state == "exited" and low.startswith("exited (0)")})
+                    "_done": state == "exited" and low.startswith("exited (0)"),
+                    "_name": cname})
     out.sort(key=lambda c: c["service"])
     return out, True
 
@@ -368,6 +375,66 @@ def probe_of(port):
             "builtAt": short(d.get("builtAt"))}
 
 
+# LLM spend of one Unit, from its own tokens_usage table. Columns that every
+# version of the schema has, so a Unit that has not been updated yet still
+# answers. Money is USD as each Unit priced it when the call was made.
+SPEND_SQL = (
+    "SELECT json_build_object("
+    "'last24hUsd', COALESCE(SUM(estimated_cost_usd) FILTER (WHERE timestamp >= NOW() - INTERVAL '24 hours'), 0), "
+    "'monthUsd', COALESCE(SUM(estimated_cost_usd) FILTER (WHERE timestamp >= date_trunc('month', NOW())), 0), "
+    "'monthRequests', COUNT(*) FILTER (WHERE timestamp >= date_trunc('month', NOW())), "
+    "'providers', COALESCE((SELECT json_agg(p ORDER BY p.\"monthUsd\" DESC, p.provider) FROM ("
+    "SELECT provider, COALESCE(SUM(estimated_cost_usd), 0) AS \"monthUsd\", COUNT(*) AS \"monthRequests\" "
+    "FROM tokens_usage WHERE timestamp >= date_trunc('month', NOW()) "
+    "GROUP BY provider ORDER BY 2 DESC LIMIT 16) p), '[]'::json)"
+    ") FROM tokens_usage "
+    "WHERE timestamp >= LEAST(NOW() - INTERVAL '24 hours', date_trunc('month', NOW()))"
+)
+PSQL = 'exec psql -X -q -A -t -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"'
+MAX_USD = 1e9
+
+
+def money(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return round(value, 6) if 0 <= value <= MAX_USD else None
+
+
+def count(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 10**12 else None
+
+
+def spend_of(db_container):
+    """LLM spend totals of a Unit, or None (no running db, an error, or anything unexpected)."""
+    if E.get("UI_SPEND") != "1" or not db_container:
+        return None
+    r = run(["docker", "exec", "-e", "PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000",
+             db_container, "sh", "-c", PSQL, "sh", SPEND_SQL], 20)
+    if r is None or r.returncode != 0:
+        return None
+    try:
+        # psql prints the one value alone (-A -t), though json_agg may wrap it over lines.
+        d = json.loads(r.stdout.strip() or "null")
+    except ValueError:
+        d = None
+    if not isinstance(d, dict):
+        return None
+    out = {"last24hUsd": money(d.get("last24hUsd")), "monthUsd": money(d.get("monthUsd")),
+           "monthRequests": count(d.get("monthRequests"))}
+    if any(v is None for v in out.values()):
+        return None
+    providers = []
+    for p in d.get("providers") if isinstance(d.get("providers"), list) else []:
+        if not isinstance(p, dict) or len(providers) >= 16:
+            continue
+        name, usd, reqs = p.get("provider"), money(p.get("monthUsd")), count(p.get("monthRequests"))
+        if isinstance(name, str) and LABEL_RE.match(name) and usd is not None and reqs is not None:
+            providers.append({"provider": name, "monthUsd": usd, "monthRequests": reqs})
+    out["providers"] = providers
+    return out
+
+
 def newest_backup(dirs):
     best = None
     for path, forced in dirs:
@@ -403,6 +470,7 @@ def newest_backup(dirs):
 def observe(row, project, backup_dirs):
     containers, ok = containers_of(project)
     branch, commit = git_info(row["worktree"])
+    db = next((c["_name"] for c in containers if c["service"] == "db" and c["state"] == "running"), None)
     row.update({
         "branch": branch,
         "commit": commit,
@@ -410,6 +478,7 @@ def observe(row, project, backup_dirs):
         "containers": [{k: v for k, v in c.items() if not k.startswith("_")} for c in containers],
         "lastBackup": newest_backup(backup_dirs),
         "probe": probe_of(row["appPort"]),
+        "spend": spend_of(db),
     })
     return row
 
@@ -444,7 +513,7 @@ def main():
     except Exception as exc:  # one failing row never aborts the run
         warn("could not inspect the main installation: %s" % type(exc).__name__)
         main_row.update({"branch": None, "commit": None, "status": "unknown", "containers": [],
-                         "lastBackup": None, "probe": probe_of(None)})
+                         "lastBackup": None, "probe": probe_of(None), "spend": None})
         rows.append(main_row)
 
     reg = E["UI_REGISTRY"]
@@ -488,11 +557,11 @@ def main():
         except Exception as exc:
             warn("could not inspect Unit '%s': %s" % (name, type(exc).__name__))
             row.update({"branch": None, "commit": None, "status": "unknown", "containers": [],
-                        "lastBackup": None, "probe": probe_of(None)})
+                        "lastBackup": None, "probe": probe_of(None), "spend": None})
             rows.append(row)
 
     order = ["name", "role", "profile", "appPort", "hostname", "branch", "commit", "status",
-             "worktree", "containers", "lastBackup", "probe"]
+             "worktree", "containers", "lastBackup", "probe", "spend"]
     units = [rows[0]] + sorted(rows[1:], key=lambda r: r["name"])
     doc = {
         "schemaVersion": 1,
