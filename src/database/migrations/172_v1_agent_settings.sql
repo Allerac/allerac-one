@@ -3,7 +3,7 @@
 -- Pause state is outside release rollback: a rollback never unpauses an agent.
 
 CREATE TABLE IF NOT EXISTS agent_pause_state (
-  domain_slug TEXT PRIMARY KEY REFERENCES domains(slug) ON DELETE CASCADE,
+  domain_slug TEXT PRIMARY KEY,
   paused BOOLEAN NOT NULL DEFAULT FALSE,
   custom_message TEXT,
   updated_by UUID REFERENCES users(id) ON DELETE SET NULL,
@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS agent_pause_state (
 );
 
 CREATE TABLE IF NOT EXISTS agent_v1_config (
-  domain_slug TEXT PRIMARY KEY REFERENCES domains(slug) ON DELETE CASCADE,
+  domain_slug TEXT PRIMARY KEY,
   tools_json JSONB NOT NULL DEFAULT '{}'::jsonb,
   rules_json JSONB NOT NULL DEFAULT '{}'::jsonb,
   updated_by UUID REFERENCES users(id) ON DELETE SET NULL,
