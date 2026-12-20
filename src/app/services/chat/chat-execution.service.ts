@@ -258,6 +258,8 @@ async function executeChatTurn(
     provider: input.provider,
     modelBaseUrl,
     modelId: input.modelId,
+    ...(releaseRuntime?.model?.temperature != null ? { temperature: releaseRuntime.model.temperature } : {}),
+    ...(releaseRuntime?.model?.maxTokens != null ? { maxTokens: releaseRuntime.model.maxTokens } : {}),
     githubToken,
     googleApiKey,
     anthropicApiKey,
