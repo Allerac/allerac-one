@@ -51,7 +51,7 @@ export default function V1AlleracApiApp() {
             <p className="v1-xs v1-muted" style={{ margin: '0 0 12px' }}>
               Control-plane access, separate from each agent&apos;s public API keys. External control-plane access is read-only (status, spend, metrics, conversations); write actions require API review.
             </p>
-            <ControlApiAccessTab isDarkMode={false} hideHeader />
+            <ControlApiAccessTab isDarkMode={false} hideHeader inlineConfirm />
           </V1Card>
 
           <div className="v1-col" style={{ width: 420, flex: '0 0 auto', maxWidth: '100%' }}>
