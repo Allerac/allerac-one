@@ -48,8 +48,8 @@ async function copyRevision(client: Queryable, revisionId: string, domain: strin
     [domain],
   )).rows[0];
   await client.query(
-    `INSERT INTO knowledge_revision_items (revision_id, document_id, version_id)
-     SELECT $1, document_id, version_id FROM knowledge_revision_items WHERE revision_id = $2`,
+    `INSERT INTO knowledge_revision_items (revision_id, document_id, version_id, disabled)
+     SELECT $1, document_id, version_id, disabled FROM knowledge_revision_items WHERE revision_id = $2`,
     [created.id, revisionId],
   );
   return String(created.id);
@@ -276,11 +276,11 @@ export async function draftKnowledgeChanged(client: Queryable, domain: string): 
   if (!active.id) return false;
   const diff = await client.query(
     `SELECT 1 FROM (
-       (SELECT document_id, version_id FROM knowledge_revision_items WHERE revision_id = $1
-        EXCEPT SELECT document_id, version_id FROM knowledge_revision_items WHERE revision_id = $2)
+       (SELECT document_id, version_id, disabled FROM knowledge_revision_items WHERE revision_id = $1
+        EXCEPT SELECT document_id, version_id, disabled FROM knowledge_revision_items WHERE revision_id = $2)
        UNION ALL
-       (SELECT document_id, version_id FROM knowledge_revision_items WHERE revision_id = $2
-        EXCEPT SELECT document_id, version_id FROM knowledge_revision_items WHERE revision_id = $1)
+       (SELECT document_id, version_id, disabled FROM knowledge_revision_items WHERE revision_id = $2
+        EXCEPT SELECT document_id, version_id, disabled FROM knowledge_revision_items WHERE revision_id = $1)
      ) x LIMIT 1`,
     [draft, active.id],
   );
@@ -323,8 +323,50 @@ export interface KnowledgeSourceRow {
   uploadedAt: string | null;
   inPublished: boolean;
   inDraft: boolean;
+  disabledInPublished: boolean;
+  disabledInDraft: boolean;
   draftChanged: boolean;
   deleted: boolean;
+}
+
+/** Disables or re-enables a source in the draft revision without deleting it. Deletion always wins. */
+export async function setKnowledgeSourceDisabled(
+  domain: string,
+  documentId: string,
+  disabled: boolean,
+): Promise<boolean> {
+  if (!isKnowledgeEnabled()) return false;
+  const draft = await ensureKnowledgeState(domain);
+  if (!draft) return false;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await lockDomain(client, domain);
+    const tomb = await client.query(
+      'SELECT 1 FROM knowledge_source_tombstones WHERE domain_slug = $1 AND document_id = $2',
+      [domain, documentId],
+    );
+    if (tomb.rows.length > 0) {
+      await client.query('ROLLBACK');
+      return false;
+    }
+    const upd = await client.query(
+      'UPDATE knowledge_revision_items SET disabled = $3 WHERE revision_id = $1 AND document_id = $2 RETURNING document_id',
+      [draft, documentId, disabled],
+    );
+    if (upd.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return false;
+    }
+    await client.query('UPDATE agent_knowledge_state SET updated_at = NOW() WHERE domain_slug = $1', [domain]);
+    await client.query('COMMIT');
+    return true;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : v ? String(v) : null);
@@ -340,8 +382,15 @@ export async function listKnowledgeSources(domain: string): Promise<{ managed: b
     `SELECT d.id, d.filename, d.source_type, d.status, d.file_size, d.uploaded_at,
             EXISTS (SELECT 1 FROM knowledge_revision_items i WHERE i.revision_id = $2 AND i.document_id = d.id) AS in_published,
             EXISTS (SELECT 1 FROM knowledge_revision_items i WHERE i.revision_id = $3 AND i.document_id = d.id) AS in_draft,
-            (SELECT i.version_id FROM knowledge_revision_items i WHERE i.revision_id = $3 AND i.document_id = d.id)
-              IS DISTINCT FROM (SELECT i.version_id FROM knowledge_revision_items i WHERE i.revision_id = $2 AND i.document_id = d.id) AS draft_changed,
+            COALESCE((SELECT i.disabled FROM knowledge_revision_items i WHERE i.revision_id = $2 AND i.document_id = d.id), FALSE) AS disabled_in_published,
+            COALESCE((SELECT i.disabled FROM knowledge_revision_items i WHERE i.revision_id = $3 AND i.document_id = d.id), FALSE) AS disabled_in_draft,
+            (
+              (SELECT i.version_id FROM knowledge_revision_items i WHERE i.revision_id = $3 AND i.document_id = d.id)
+                IS DISTINCT FROM (SELECT i.version_id FROM knowledge_revision_items i WHERE i.revision_id = $2 AND i.document_id = d.id)
+              OR
+              COALESCE((SELECT i.disabled FROM knowledge_revision_items i WHERE i.revision_id = $3 AND i.document_id = d.id), FALSE)
+                IS DISTINCT FROM COALESCE((SELECT i.disabled FROM knowledge_revision_items i WHERE i.revision_id = $2 AND i.document_id = d.id), FALSE)
+            ) AS draft_changed,
             EXISTS (SELECT 1 FROM knowledge_source_tombstones t WHERE t.domain_slug = $1 AND t.document_id = d.id) AS deleted
      FROM documents d
      WHERE d.domain_slug = $1 AND d.source_type <> 'note'
@@ -361,6 +410,8 @@ export async function listKnowledgeSources(domain: string): Promise<{ managed: b
       uploadedAt: iso(r.uploaded_at),
       inPublished: r.in_published === true,
       inDraft: r.in_draft === true,
+      disabledInPublished: r.disabled_in_published === true,
+      disabledInDraft: r.disabled_in_draft === true,
       draftChanged: draft !== null && r.draft_changed === true,
       deleted: r.deleted === true,
     })),
@@ -375,7 +426,7 @@ export async function retrievalTest(revisionId: string, domain: string, embeddin
      FROM knowledge_revision_items i
      JOIN knowledge_document_versions v ON v.id = i.version_id
      JOIN knowledge_document_version_chunks c ON c.version_id = i.version_id
-     WHERE i.revision_id = $2 AND c.embedding IS NOT NULL
+     WHERE i.revision_id = $2 AND NOT i.disabled AND c.embedding IS NOT NULL
        AND NOT EXISTS (SELECT 1 FROM knowledge_source_tombstones t WHERE t.domain_slug = $3 AND t.document_id = i.document_id)
      ORDER BY c.embedding <=> $1::vector
      LIMIT $4`,

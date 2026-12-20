@@ -81,7 +81,7 @@ export class VectorSearchService {
            FROM knowledge_revision_items ri
            JOIN knowledge_document_version_chunks vc ON vc.version_id = ri.version_id
            JOIN documents d ON d.id = ri.document_id
-           WHERE ri.revision_id = $5
+           WHERE ri.revision_id = $5 AND NOT ri.disabled
              AND d.status = 'completed'
              AND d.uploaded_by = $2
              AND vc.embedding IS NOT NULL

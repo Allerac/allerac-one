@@ -193,6 +193,7 @@ export class KnowledgeSearchService {
           FROM knowledge_revision_items ri
           JOIN knowledge_document_version_chunks vc ON vc.version_id = ri.version_id
           WHERE ri.revision_id = '${revision.replace(/[^0-9a-f-]/gi, '')}'
+            AND NOT ri.disabled
             AND NOT EXISTS (SELECT 1 FROM knowledge_source_tombstones t WHERE t.document_id = ri.document_id))
          UNION ALL
          (SELECT lc.id, lc.document_id, lc.content, lc.embedding

@@ -11,6 +11,8 @@ interface Source {
   uploadedAt: string | null;
   inPublished: boolean;
   inDraft: boolean;
+  disabledInPublished?: boolean;
+  disabledInDraft?: boolean;
   draftChanged: boolean;
   deleted: boolean;
 }
@@ -28,6 +30,9 @@ const button: React.CSSProperties = { fontSize: 12, padding: '2px 8px', marginRi
 function stateOf(s: Source): string {
   if (s.deleted) return 'deleted';
   if (s.status !== 'completed') return s.status;
+  if (s.disabledInDraft && s.disabledInPublished) return 'disabled (published)';
+  if (s.disabledInDraft && !s.disabledInPublished) return 'disabled in draft (not published)';
+  if (!s.disabledInDraft && s.disabledInPublished) return 're-enabled in draft';
   if (s.inDraft && !s.inPublished) return 'draft only (not published)';
   if (s.inDraft && s.draftChanged) return 'updated in draft';
   if (s.inPublished && !s.inDraft) return 'removed from draft';
@@ -66,6 +71,18 @@ export default function V1Knowledge({ domain }: { domain: string }) {
     form.set('file', file);
     const res = await fetch(base, { method: 'POST', body: form });
     setStatus(res.ok ? 'Source added to the draft.' : `Could not add the source (${res.status}).`);
+    await load();
+  };
+
+  const toggleDisabled = async (s: Source) => {
+    const next = !s.disabledInDraft;
+    const res = await fetch(`${base}/sources/${s.documentId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ disabled: next }),
+    });
+    if (!res.ok) { setStatus(`Update failed (${res.status}).`); return; }
+    setStatus(next ? 'Source disabled in draft (not retrieved once published).' : 'Source re-enabled in draft.');
     await load();
   };
 
