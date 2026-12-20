@@ -5,6 +5,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import pool from '@/app/clients/db';
 import { requireCurrentAdmin } from '@/app/lib/auth-session';
+import { isBackupRotationEnabled, runBackupRotation } from '@/app/lib/v1-backup-rotation';
 
 const BACKUP_DIR = process.env.BACKUP_DIR || '/app/backups';
 const BACKUP_FILENAME_PATTERN = /^allerac-backup-[a-zA-Z0-9.-]{1,180}\.sql$/;
@@ -156,6 +157,8 @@ export async function createBackup(): Promise<BackupResult> {
       throw error;
     }
 
+    if (isBackupRotationEnabled()) { void runBackupRotation().catch(() => undefined); }
+
     // Get file stats
     const stats = await fs.stat(backupPath);
 
@@ -189,6 +192,7 @@ export async function listBackups(): Promise<BackupInfo[]> {
   await requireCurrentAdmin();
   try {
     await ensureBackupDir();
+    if (isBackupRotationEnabled()) { await runBackupRotation().catch(() => undefined); }
 
     const files = await fs.readdir(BACKUP_DIR);
     const backups: BackupInfo[] = [];
