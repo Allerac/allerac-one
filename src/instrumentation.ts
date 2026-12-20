@@ -45,6 +45,10 @@ export async function register() {
       // Control Tower heartbeat: liveness and status of paired Units (federation P4d).
       const { startControlTowerHeartbeat } = await import('./federation/control-tower.heartbeat');
       void startControlTowerHeartbeat();
+
+      // V1: daily 30-day purge of public conversations (flag-gated).
+      const { startConversationPurge } = await import('./app/lib/v1-traces');
+      startConversationPurge();
     }
   }
 }

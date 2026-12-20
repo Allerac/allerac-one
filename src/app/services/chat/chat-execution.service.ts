@@ -1,3 +1,4 @@
+import { observeTraceEvent, saveTrace } from '@/app/lib/v1-traces';
 import { currentReleaseContext, recordMessageRelease, resolveReleaseInstructions } from '@/app/lib/v1-releases';
 import { resolveTimeZone } from '@/app/lib/timezone';
 import { acquireConversationLock, loadPrimaryPromptHistory, scheduleCompaction, type Summarize } from './primary-conversation';
@@ -105,6 +106,7 @@ async function executeChatTurn(
   const emit = (event: Record<string, any>) => {
     if (event.type === 'model_fallback' && typeof event.model === 'string') answeredBy = { id: event.model, fallback: true };
     events.push(event);
+    observeTraceEvent(event);
     input.emit?.(event);
   };
 
@@ -277,6 +279,7 @@ async function executeChatTurn(
   }
 
   await recordMessageRelease(input.conversationId, currentReleaseContext()?.releaseId ?? null);
+  await saveTrace(input.conversationId, input.domain, answeredBy.id, input.provider);
 
   if (activeSkill) {
     try {

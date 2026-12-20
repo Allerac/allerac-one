@@ -1,3 +1,4 @@
+import { runWithTrace } from '@/app/lib/v1-traces';
 import { runWithReleaseContext } from '@/app/lib/v1-releases';
 import { cookies } from 'next/headers';
 import { z } from 'zod';
@@ -102,10 +103,10 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
   // of 429. No-op unless the budget flag is on.
   const budget: BudgetContext = { publicPath: true, mode: 'normal' };
   // V1 releases: each public answer records the release it used. No-op unless the releases flag is on.
-  return runWithReleaseContext({ releaseId: null }, () => runWithBudgetContext(budget, () => runWithKeyAttribution(
+  return runWithTrace(null, () => runWithReleaseContext({ releaseId: null }, () => runWithBudgetContext(budget, () => runWithKeyAttribution(
     { apiKeyId: null, source: 'public' },
     () => postMessage(request, context, budget),
-  )));
+  ))));
 }
 
 async function postMessage(request: Request, context: RouteContext, budget: BudgetContext): Promise<Response> {

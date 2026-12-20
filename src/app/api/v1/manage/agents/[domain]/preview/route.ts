@@ -1,3 +1,4 @@
+import { runWithTrace } from '@/app/lib/v1-traces';
 import { z } from 'zod';
 import { apiAuthError, apiData, apiError, apiInternalError } from '../../../../_lib/responses';
 import { getDraft, runWithReleaseContext } from '@/app/lib/v1-releases';
@@ -53,7 +54,7 @@ export async function POST(request: Request, context: Context): Promise<Response
     }
 
     const instructions = parsed.data.instructions ?? (await getDraft(domain)).instructions;
-    const result = await runWithReleaseContext({ previewInstructions: instructions, releaseId: null }, () =>
+    const result = await runWithTrace(domain, () => runWithReleaseContext({ previewInstructions: instructions, releaseId: null }, () =>
       executeChatMessage({
         user: { id: admin.id, email: '', name: '', is_admin: true, created_at: new Date() },
         conversationId: conversationId!,
@@ -63,7 +64,7 @@ export async function POST(request: Request, context: Context): Promise<Response
         provider,
         locale: (parsed.data.locale ?? 'en').split('-')[0],
       }),
-    );
+    ));
     return apiData({ preview: { conversationId: result.conversationId, content: result.content } });
   } catch (error) {
     return apiAuthError(error) ?? apiInternalError('POST preview failed', error);
