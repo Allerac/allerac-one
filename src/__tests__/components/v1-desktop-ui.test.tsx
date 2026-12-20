@@ -101,7 +101,7 @@ describe('V1 Start menu style', () => {
     expect(item.style.borderWidth).toBe('0px');
     expect(item.style.backgroundColor).toBe('transparent');
     fireEvent.mouseEnter(item);
-    expect(item.style.backgroundColor).toBe('rgb(67, 56, 202)');
+    expect(item.style.backgroundColor).toBe('rgb(76, 29, 149)');
     expect(item.style.color).toBe('rgb(255, 255, 255)');
     fireEvent.mouseLeave(item);
     expect(item.style.backgroundColor).toBe('transparent');

@@ -147,7 +147,7 @@ function StartMenuItem({ icon, label, onClick }: { icon: string; label: string; 
       style={{
         display: 'flex', alignItems: 'center', gap: 10,
         width: '100%', padding: '5px 12px',
-        backgroundColor: hovered ? '#4338ca' : 'transparent',
+        backgroundColor: hovered ? '#4c1d95' : 'transparent',
         borderWidth: 0, borderStyle: 'none', cursor: 'pointer',
         fontSize: 11, fontFamily: 'Arial, sans-serif',
         color: hovered ? '#fff' : '#000', textAlign: 'left',
