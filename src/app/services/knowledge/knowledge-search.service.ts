@@ -24,6 +24,7 @@ import pool from '@/app/clients/db';
 import { isDomainEnabled } from '@/modules/registry';
 import { EmbeddingService } from '@/app/services/rag/embedding.service';
 import { domainAccessSql } from './note-related.service';
+import { searchableRevision } from '@/app/lib/v1-knowledge';
 
 export const KNOWLEDGE_SOURCE_TYPES = ['note', 'document', 'memory'] as const;
 export type KnowledgeSourceType = typeof KNOWLEDGE_SOURCE_TYPES[number];
@@ -184,12 +185,26 @@ export class KnowledgeSearchService {
       ...(types.includes('document') ? ['upload', 'crawler'] : []),
       ...(types.includes('note') ? ['note'] : []),
     ];
+    // V1 knowledge: a managed domain searches the knowledge revision of the
+    // answer's release (the draft for a preview), minus deleted sources.
+    const revision = await searchableRevision(ctx.domainSlug);
+    const chunkSource = revision
+      ? `(SELECT vc.version_id AS id, ri.document_id, vc.content, vc.embedding
+          FROM knowledge_revision_items ri
+          JOIN knowledge_document_version_chunks vc ON vc.version_id = ri.version_id
+          WHERE ri.revision_id = '${revision.replace(/[^0-9a-f-]/gi, '')}'
+            AND NOT EXISTS (SELECT 1 FROM knowledge_source_tombstones t WHERE t.document_id = ri.document_id))
+         UNION ALL
+         (SELECT lc.id, lc.document_id, lc.content, lc.embedding
+          FROM document_chunks lc JOIN documents ld ON ld.id = lc.document_id
+          WHERE ld.source_type = 'note')`
+      : 'document_chunks';
     // Nearest chunks first (can use the HNSW index), then one row per source.
     const candidateLimit = Math.max(50, ctx.limit * 10);
     const result = await pool.query(
       `WITH nearest AS (
          SELECT dc.document_id, dc.content, dc.embedding <=> $1::vector AS distance
-         FROM document_chunks dc
+         FROM ${chunkSource} dc
          JOIN documents d ON d.id = dc.document_id
          LEFT JOIN user_notes n ON d.source_type = 'note' AND n.id = d.source_id AND n.user_id = d.uploaded_by
          WHERE d.uploaded_by = $2

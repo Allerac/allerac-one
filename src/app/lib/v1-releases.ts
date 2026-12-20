@@ -191,8 +191,11 @@ export async function publishDraft(
       throw new Error('The draft has no instructions to publish.');
     }
     if (activeRow && activeRow.instructions === instructions) {
-      await client.query('COMMIT');
-      return mapRelease(activeRow);
+      // V1 knowledge: unchanged instructions still publish when the draft knowledge changed.
+      if (!(await (await import('@/app/lib/v1-knowledge')).draftKnowledgeChanged(client, domain))) {
+        await client.query('COMMIT');
+        return mapRelease(activeRow);
+      }
     }
     const next = Number((await client.query(
       'SELECT COALESCE(MAX(version), 0) + 1 AS v FROM agent_config_releases WHERE domain_slug = $1',
@@ -212,6 +215,8 @@ export async function publishDraft(
       `INSERT INTO agent_config_release_events (domain_slug, release_id, action, actor_id) VALUES ($1, $2, 'publish', $3)`,
       [domain, inserted.id, userId],
     );
+    // V1 knowledge: the release takes the draft knowledge revision. No-op while off.
+    await (await import('@/app/lib/v1-knowledge')).attachKnowledgeOnPublish(client, domain, inserted.id);
     await client.query('COMMIT');
     invalidateActiveReleaseCache(domain);
     return (await listReleases(domain)).find((r) => r.id === inserted.id)!;

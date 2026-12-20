@@ -240,6 +240,9 @@ export class DocumentService {
    * This is meant to be called asynchronously (fire-and-forget).
    */
   async processDocumentContent(documentId: string, text: string): Promise<void> {
+    // V1 knowledge: snapshot the domain's current knowledge before this new
+    // document is stored, so it only reaches the draft. No-op while off.
+    await snapshotKnowledgeBeforeNewDocument(documentId);
     try {
       // Split into chunks
       const chunks = this.splitTextIntoChunks(text);
@@ -249,6 +252,9 @@ export class DocumentService {
 
       // Update document status to completed
       await this.updateDocumentStatus(documentId, 'completed');
+
+      // V1 knowledge: a new upload of a managed domain goes to the draft revision.
+      await stageUploadedDocument(documentId);
     } catch (error) {
       console.error('Error processing document content:', error);
 
@@ -403,6 +409,15 @@ export class DocumentService {
    */
   async deleteDocument(documentId: string, userId: string): Promise<void> {
     try {
+      // V1 knowledge: deletion always wins, recorded before the row goes away.
+      const { tombstoneSource, isKnowledgeEnabled } = await import('@/app/lib/v1-knowledge');
+      if (isKnowledgeEnabled()) {
+        const owned = await pool.query(
+          `SELECT 1 FROM documents WHERE id = $1 AND uploaded_by = $2 AND source_type <> 'note'`,
+          [documentId, userId],
+        );
+        if (owned.rowCount) await tombstoneSource(documentId, userId);
+      }
       const result = await pool.query(
         `DELETE FROM documents WHERE id = $1 AND uploaded_by = $2 AND source_type <> 'note'`,
         [documentId, userId]
@@ -413,5 +428,37 @@ export class DocumentService {
     } catch (error: any) {
       throw new Error(`Failed to delete document: ${error.message}`);
     }
+  }
+}
+
+/**
+ * V1 knowledge: when the document belongs to a knowledge-managed domain, its
+ * chunks are copied into the draft revision and removed from the live chunks,
+ * so published answers do not see it before publish. No-op while the flag is off.
+ */
+async function stageUploadedDocument(documentId: string): Promise<void> {
+  try {
+    const knowledge = await import('@/app/lib/v1-knowledge');
+    if (!knowledge.isKnowledgeEnabled()) return;
+    const doc = (await pool.query('SELECT domain_slug, source_type FROM documents WHERE id = $1', [documentId])).rows[0];
+    if (!doc?.domain_slug || doc.source_type === 'note') return;
+    if (!(await knowledge.isKnowledgeManaged(doc.domain_slug))) return;
+    if (await knowledge.stageLiveDocumentInDraft(documentId, doc.source_type === 'crawler' ? 'crawler' : 'upload')) {
+      await pool.query('DELETE FROM document_chunks WHERE document_id = $1', [documentId]);
+    }
+  } catch (error) {
+    console.error('[v1-knowledge] Could not stage an uploaded document in the draft:', error);
+  }
+}
+
+async function snapshotKnowledgeBeforeNewDocument(documentId: string): Promise<void> {
+  try {
+    const knowledge = await import('@/app/lib/v1-knowledge');
+    if (!knowledge.isKnowledgeEnabled()) return;
+    const doc = (await pool.query('SELECT domain_slug, source_type FROM documents WHERE id = $1', [documentId])).rows[0];
+    if (!doc?.domain_slug || doc.source_type === 'note') return;
+    await knowledge.isKnowledgeManaged(doc.domain_slug);
+  } catch (error) {
+    console.error('[v1-knowledge] Could not snapshot knowledge before a new document:', error);
   }
 }

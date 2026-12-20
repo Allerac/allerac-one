@@ -1,0 +1,31 @@
+import { z } from 'zod';
+import { apiAuthError, apiData, apiError, apiInternalError } from '../../../../../_lib/responses';
+import { EmbeddingService } from '@/app/services/rag/embedding.service';
+import { ensureKnowledgeState, listKnowledgeSources, retrievalTest } from '@/app/lib/v1-knowledge';
+import { requireKnowledgeAdmin } from '../_guard';
+
+export const dynamic = 'force-dynamic';
+type Context = { params: Promise<{ domain: string }> };
+
+const schema = z.object({ query: z.string().min(1).max(2000), revision: z.enum(['draft', 'published']).default('draft') });
+
+/** Shows which chunks the agent would find for a question, without generating an answer. */
+export async function POST(request: Request, context: Context): Promise<Response> {
+  try {
+    const { domain } = await context.params;
+    const admin = await requireKnowledgeAdmin(domain);
+    if (admin instanceof Response) return admin;
+    const parsed = schema.safeParse(await request.json().catch(() => ({})));
+    if (!parsed.success) return apiError('validation_error', 'Invalid retrieval test', 400);
+    const draft = await ensureKnowledgeState(domain);
+    if (!draft) return apiError('not_managed', 'This agent has no managed knowledge yet.', 409);
+    const list = await listKnowledgeSources(domain);
+    const revision = parsed.data.revision === 'draft' ? draft : list.publishedRevisionId;
+    if (!revision) return apiData({ revision: parsed.data.revision, hits: [] });
+    const { embedding } = await new EmbeddingService().generateEmbedding(parsed.data.query);
+    const hits = await retrievalTest(revision, domain, `[${embedding.join(',')}]`, 5);
+    return apiData({ revision: parsed.data.revision, revisionId: revision, hits });
+  } catch (error) {
+    return apiAuthError(error) ?? apiInternalError('POST retrieval test failed', error);
+  }
+}

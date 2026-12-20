@@ -49,6 +49,10 @@ export async function register() {
       // V1: daily 30-day purge of public conversations (flag-gated).
       const { startConversationPurge } = await import('./app/lib/v1-traces');
       startConversationPurge();
+
+      // V1: local re-index jobs for knowledge (flag-gated).
+      const { startReindexWorker } = await import('./app/lib/v1-knowledge');
+      startReindexWorker();
     }
   }
 }

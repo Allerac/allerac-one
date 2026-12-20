@@ -8,6 +8,7 @@
 
 import pool from '@/app/clients/db';
 import { EmbeddingService } from './embedding.service';
+import { searchableRevision } from '@/app/lib/v1-knowledge';
 
 export interface SearchResult {
   chunkId: string;
@@ -71,16 +72,35 @@ export class VectorSearchService {
       console.log('[RAG] Querying DB with:', { userId, threshold: 1 - similarityThreshold, limit });
 
       const domainSlug = options.domainSlug ?? null;
-      const res = await pool.query(
-        'SELECT * FROM search_document_chunks($1, $2, $3, $4, $5)',
-        [
-          embeddingString,
-          userId,
-          1 - similarityThreshold,
-          limit,
-          domainSlug,
-        ]
-      );
+      // V1 knowledge: a managed domain searches its release's knowledge revision.
+      const revision = await searchableRevision(domainSlug);
+      const res = revision
+        ? await pool.query(
+          `SELECT vc.version_id AS chunk_id, ri.document_id, vc.content,
+                  (vc.embedding <=> $1::vector) AS distance, vc.metadata, d.filename AS document_filename
+           FROM knowledge_revision_items ri
+           JOIN knowledge_document_version_chunks vc ON vc.version_id = ri.version_id
+           JOIN documents d ON d.id = ri.document_id
+           WHERE ri.revision_id = $5
+             AND d.status = 'completed'
+             AND d.uploaded_by = $2
+             AND vc.embedding IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM knowledge_source_tombstones t WHERE t.document_id = ri.document_id)
+             AND (vc.embedding <=> $1::vector) < $3
+           ORDER BY vc.embedding <=> $1::vector
+           LIMIT $4`,
+          [embeddingString, userId, 1 - similarityThreshold, limit, revision],
+        )
+        : await pool.query(
+          'SELECT * FROM search_document_chunks($1, $2, $3, $4, $5)',
+          [
+            embeddingString,
+            userId,
+            1 - similarityThreshold,
+            limit,
+            domainSlug,
+          ]
+        );
 
       console.log('[RAG] Results found:', res.rows.length, res.rows.map((r: any) => ({ filename: r.document_filename, distance: r.distance })));
 
