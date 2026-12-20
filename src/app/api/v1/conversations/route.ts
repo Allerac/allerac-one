@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { ChatService } from '@/app/services/database/chat.service';
 import { requireApiUser } from '../_lib/auth';
 import { conversationDto } from '../_lib/conversations';
+import { attributeConversation, currentKeyAttribution, runWithKeyAttribution } from '@/app/lib/v1-attribution';
 import { apiAuthError, apiData, apiError, apiInternalError } from '../_lib/responses';
 
 const chatService = new ChatService();
@@ -35,6 +36,13 @@ export async function GET(request: Request): Promise<Response> {
 }
 
 export async function POST(request: Request): Promise<Response> {
+  return runWithKeyAttribution(
+    { apiKeyId: null, source: 'public' },
+    () => createConversation(request),
+  );
+}
+
+async function createConversation(request: Request): Promise<Response> {
   try {
     const user = await requireApiUser('chat:write', request);
     const parsed = createConversationSchema.safeParse(await request.json());
@@ -51,6 +59,8 @@ export async function POST(request: Request): Promise<Response> {
     if (!id) {
       return apiError('internal_error', 'Failed to create conversation', 500);
     }
+
+    await attributeConversation(id, currentKeyAttribution()?.apiKeyId ?? null);
 
     const conversation = await chatService.getConversationForUser(id, user.id);
     return apiData({

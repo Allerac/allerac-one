@@ -1,5 +1,6 @@
 // Metrics service for tracking API calls, tokens usage, and performance
 
+import { currentKeyAttribution } from '@/app/lib/v1-attribution';
 import pool from '@/app/clients/db';
 import { catalogRates, isFreeProvider, type PriceSource } from '@/app/services/llm/pricing';
 
@@ -74,14 +75,18 @@ export class MetricsService {
    * Log token usage for LLM calls
    */
   async logTokenUsage(entry: TokenUsageEntry): Promise<void> {
+    // V1 per-key attribution (migration 166), only inside an attributed API request.
+    const attribution = currentKeyAttribution();
+    const attributionColumns = attribution ? ', api_key_id, usage_source' : '';
+    const attributionValues = attribution ? ', $18, $19' : '';
     try {
       await pool.query(
         `INSERT INTO tokens_usage (
           model, provider, prompt_tokens, completion_tokens, total_tokens,
           estimated_cost_usd, user_id, session_id, conversation_id, metadata,
           cache_read_tokens, cache_write_tokens, reasoning_tokens, usage_estimated,
-          cost_status, purpose, domain_slug
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+          cost_status, purpose, domain_slug${attributionColumns}
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17${attributionValues})`,
         [
           entry.model,
           entry.provider,
@@ -100,6 +105,7 @@ export class MetricsService {
           entry.cost_status ?? null,
           entry.purpose ?? null,
           entry.domain_slug ?? null,
+          ...(attribution ? [attribution.apiKeyId, attribution.source] : []),
         ]
       );
     } catch (err) {

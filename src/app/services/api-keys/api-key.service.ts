@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import pool from '@/app/clients/db';
 import type { User } from '@/app/services/auth/auth.service';
 import { hasScope, isServiceAllowedScope, unknownScopes } from './api-key-scopes';
+import { currentKeyAttribution, recordPublicKeyUsage } from '@/app/lib/v1-attribution';
 
 const TOKEN_PREFIX = 'alr_live_';
 const TOKEN_RANDOM_BYTES = 32;
@@ -188,10 +189,17 @@ export class ApiKeyService {
 
     if (isService) {
       await this.recordUsage(row.key_id, row.principal_id, requiredScope, allowed);
+    } else {
+      // V1: per-key usage rows for public and legacy keys (flag-gated, best effort).
+      await recordPublicKeyUsage(row.key_id, requiredScope, allowed);
     }
     if (!allowed) {
       throw new ApiKeyMissingScopeError(requiredScope);
     }
+
+    // V1: the key of this request, for per-key attribution (flag-gated context).
+    const attribution = currentKeyAttribution();
+    if (attribution) attribution.apiKeyId = row.key_id;
 
     await pool.query(
       'UPDATE control_api_keys SET last_used_at = NOW() WHERE id = $1',

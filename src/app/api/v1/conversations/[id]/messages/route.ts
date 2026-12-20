@@ -4,6 +4,11 @@ import { ChatService } from '@/app/services/database/chat.service';
 import { assertDomainAccess } from '@/app/lib/auth-session';
 import { requireApiUser } from '../../../_lib/auth';
 import { messageDto } from '../../../_lib/conversations';
+import {
+  attributeLatestUserMessage,
+  currentKeyAttribution,
+  runWithKeyAttribution,
+} from '@/app/lib/v1-attribution';
 import { apiAuthError, apiData, apiError, apiInternalError } from '../../../_lib/responses';
 import { CHAT_PROVIDERS } from '@/app/services/chat/chat-request-parser';
 import {
@@ -75,6 +80,15 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
 }
 
 export async function POST(request: Request, context: RouteContext): Promise<Response> {
+  // V1 per-key attribution: usage rows written while handling this request carry
+  // the API key that sent the message. No-op unless the attribution flag is on.
+  return runWithKeyAttribution(
+    { apiKeyId: null, source: 'public' },
+    () => postMessage(request, context),
+  );
+}
+
+async function postMessage(request: Request, context: RouteContext): Promise<Response> {
   let limitResult: ReturnType<typeof acquireOperationLimit> | null = null;
   let publicLimitResult: ReturnType<typeof acquireOperationLimit> | null = null;
   try {
@@ -229,6 +243,8 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
       postContext: parsed.data.postContext,
       emit: event => events.push(event),
     });
+
+    await attributeLatestUserMessage(id, currentKeyAttribution()?.apiKeyId ?? null);
 
     return apiData({
       message: {
