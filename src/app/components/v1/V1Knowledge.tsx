@@ -117,7 +117,14 @@ export default function V1Knowledge({ domain }: { domain: string }) {
               <td style={{ padding: 3 }}>{s.sourceType}</td>
               <td style={{ padding: 3 }}>{stateOf(s)}</td>
               <td style={{ padding: 3 }}>{s.uploadedAt ? s.uploadedAt.slice(0, 16).replace('T', ' ') : ''}</td>
-              <td style={{ padding: 3 }}><button type="button" style={button} onClick={() => void remove(s.documentId)}>Delete</button></td>
+              <td style={{ padding: 3 }}>
+                {!s.deleted && s.inDraft && (
+                  <button type="button" data-testid="v1-knowledge-toggle-disable" style={button} onClick={() => void toggleDisabled(s)}>
+                    {s.disabledInDraft ? 'Enable' : 'Disable'}
+                  </button>
+                )}
+                {!s.deleted && <button type="button" style={button} onClick={() => void remove(s.documentId)}>Delete</button>}
+              </td>
             </tr>
           ))}
         </tbody>

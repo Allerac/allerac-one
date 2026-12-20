@@ -3,8 +3,9 @@
 import { useEffect, useRef, useState } from 'react';
 
 interface LogEntry {
-  id: number;
-  timestamp: string;
+  id?: number;
+  ts?: string;
+  timestamp?: string;
   level: string;
   context?: string;
   message: string;
@@ -96,8 +97,8 @@ export default function V1AgentLogs({ domain }: { domain: string }) {
           <div style={{ color: '#9ca3af' }}>No log entries matching &ldquo;{domain}&rdquo; yet. New entries stream in real time.</div>
         ) : (
           filtered.map((e, i) => (
-            <div key={`${e.id}-${i}`} style={{ color: e.level === 'error' ? '#fca5a5' : e.level === 'warn' ? '#fde68a' : '#e5e7eb' }}>
-              [{e.timestamp}] [{e.level.toUpperCase()}]{e.context ? ` [${e.context}]` : ''} {e.message}
+            <div key={`${e.id ?? i}-${i}`} style={{ color: e.level === 'error' ? '#fca5a5' : e.level === 'warn' ? '#fde68a' : '#e5e7eb' }}>
+              [{e.ts ?? e.timestamp ?? ''}] [{e.level.toUpperCase()}]{e.context ? ` [${e.context}]` : ''} {e.message}
             </div>
           ))
         )}

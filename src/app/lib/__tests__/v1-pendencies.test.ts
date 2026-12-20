@@ -34,8 +34,8 @@ describe('V1 pendencies — flags off & pure helpers', () => {
   });
 
   test('matchesAgentLog matches both hyphenated and normalized domain slugs', () => {
-    expect(matchesAgentLog({ id: 1, timestamp: '', level: 'info', context: 'ChatRoute', message: 'alleracweb answered' }, 'allerac-web')).toBe(true);
-    expect(matchesAgentLog({ id: 2, timestamp: '', level: 'info', context: 'ChatRoute', message: 'openworld answered' }, 'alleracweb')).toBe(false);
+    expect(matchesAgentLog({ id: 1, ts: '12:00:00.000', level: 'info', context: 'ChatRoute', message: 'alleracweb answered' }, 'allerac-web')).toBe(true);
+    expect(matchesAgentLog({ id: 2, ts: '12:00:01.000', level: 'info', context: 'ChatRoute', message: 'openworld answered' }, 'alleracweb')).toBe(false);
   });
 });
 
