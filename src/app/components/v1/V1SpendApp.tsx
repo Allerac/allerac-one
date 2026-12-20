@@ -319,24 +319,26 @@ export default function V1SpendApp() {
                   <option value="openai">OpenAI</option>
                 </select>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                <div className="v1-field">
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8 }}>
+                <div className="v1-field" style={{ minWidth: 0 }}>
                   <label className="v1-label" htmlFor="v1-rec-recorded">Recorded (USD)</label>
                   <input
                     id="v1-rec-recorded"
                     aria-label="Recorded USD"
                     className="v1-input"
+                    style={{ width: '100%', minWidth: 0, boxSizing: 'border-box' }}
                     value={recorded}
                     onChange={(e) => setRecorded(e.target.value)}
                     placeholder="0.00"
                   />
                 </div>
-                <div className="v1-field">
+                <div className="v1-field" style={{ minWidth: 0 }}>
                   <label className="v1-label" htmlFor="v1-rec-billed">Billed (USD)</label>
                   <input
                     id="v1-rec-billed"
                     aria-label="Billed USD"
                     className="v1-input"
+                    style={{ width: '100%', minWidth: 0, boxSizing: 'border-box' }}
                     value={billed}
                     onChange={(e) => setBilled(e.target.value)}
                     placeholder="0.00"
