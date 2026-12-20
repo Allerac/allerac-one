@@ -12,6 +12,49 @@ import {
   V1Switch,
 } from './v1-ui';
 
+/** Allowed Max tokens range, matching the draft API validation (min 64, max 128000). */
+const MAX_TOKENS_MIN = 64;
+const MAX_TOKENS_MAX = 128000;
+
+const DRAFT_FIELD_LABELS: Record<string, string> = {
+  instructions: 'Instructions',
+  tools: 'Tools',
+  rules: 'Rules',
+  model: 'Model settings',
+  baseRevision: 'Draft revision',
+};
+
+/** Turns a 400 draft response into a readable reason, without exposing internals. */
+function describeSaveFailure(status: number, body: unknown): string {
+  const error = (body as { error?: { message?: unknown; details?: unknown } } | null)?.error;
+  const details = error?.details as { formErrors?: unknown; fieldErrors?: Record<string, unknown> } | undefined;
+  const reasons: string[] = [];
+  if (details && typeof details === 'object') {
+    if (Array.isArray(details.formErrors)) {
+      for (const m of details.formErrors) if (typeof m === 'string') reasons.push(m);
+    }
+    if (details.fieldErrors && typeof details.fieldErrors === 'object') {
+      for (const [field, msgs] of Object.entries(details.fieldErrors)) {
+        if (!Array.isArray(msgs) || msgs.length === 0) continue;
+        const label = DRAFT_FIELD_LABELS[field] ?? field;
+        reasons.push(`${label}: ${msgs.filter((m) => typeof m === 'string').join(', ')}`);
+      }
+    }
+  }
+  if (reasons.length > 0) return `Save failed (${status}): ${reasons.join('; ')}.`;
+  if (typeof error?.message === 'string' && error.message) return `Save failed (${status}): ${error.message}.`;
+  return `Save failed (${status}).`;
+}
+
+function maxTokensProblem(value: string): string | null {
+  if (value.trim() === '') return null;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < MAX_TOKENS_MIN || n > MAX_TOKENS_MAX) {
+    return `Max tokens must be a whole number between ${MAX_TOKENS_MIN} and ${MAX_TOKENS_MAX}.`;
+  }
+  return null;
+}
+
 interface ReleaseModel { primaryModelId: string | null; temperature: number | null; maxTokens: number | null }
 interface Draft {
   domainSlug: string;
@@ -114,6 +157,12 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
 
   const saveDraft = async () => {
     if (!draft) return;
+    const tokensProblem = maxTokensProblem(maxTokens);
+    if (tokensProblem) {
+      setMessageTone('bad');
+      setMessage(`Save failed: ${tokensProblem}`);
+      return;
+    }
     const res = await fetch(`${base}/draft`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -138,7 +187,7 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
     }
     if (!res.ok) {
       setMessageTone('bad');
-      setMessage(`Save failed (${res.status}).`);
+      setMessage(describeSaveFailure(res.status, body));
       return;
     }
     hydrateFromDraft(body.data.draft);
@@ -474,7 +523,17 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
                   onChange={(e) => setMaxTokens(e.target.value)}
                   placeholder="default"
                   style={{ width: 96 }}
+                  aria-describedby="v1-max-tokens-hint"
+                  aria-invalid={maxTokensProblem(maxTokens) ? true : undefined}
                 />
+                <div id="v1-max-tokens-hint" className="v1-xs v1-muted" style={{ marginTop: 4 }}>
+                  Whole number from {MAX_TOKENS_MIN} to {MAX_TOKENS_MAX}. Leave empty for the default.
+                </div>
+                {maxTokensProblem(maxTokens) && (
+                  <div className="v1-xs" role="alert" style={{ marginTop: 2, color: '#b91c1c' }}>
+                    {maxTokensProblem(maxTokens)}
+                  </div>
+                )}
               </dd>
 
               <dt>Monthly budget</dt>
