@@ -359,7 +359,7 @@ export async function resolveDomainSkillId(domain: string): Promise<{ skillId: s
   return { skillId: null, domainSlug: domain };
 }
 
-export async function loadAgentConfigData(domain: string, _userId?: string): Promise<AgentConfigData> {
+export async function loadAgentConfigData(domain: string): Promise<AgentConfigData> {
   const [{ skillId, domainSlug }, draft, budgetRes] = await Promise.all([
     resolveDomainSkillId(domain),
     getDraft(domain).catch(() => null),

@@ -204,7 +204,7 @@ describeDb('V1 agent page DB integration (throwaway PostgreSQL)', () => {
     const active = await getActiveRelease(domain);
     expect(active?.id).toBe(rel1.id);
 
-    const cfg = await loadAgentConfigData(domain, adminUserId);
+    const cfg = await loadAgentConfigData(domain);
     expect(cfg.skillId).toBeTruthy();
 
     const header = await loadAgentHeaderData(domain, adminUserId);

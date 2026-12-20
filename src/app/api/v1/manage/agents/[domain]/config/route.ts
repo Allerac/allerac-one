@@ -10,7 +10,7 @@ export async function GET(_request: Request, ctx: { params: Promise<{ domain: st
     const { domain } = await ctx.params;
     const admin = await requireReleaseAdmin(domain);
     if (admin instanceof Response) return admin;
-    return apiData({ config: await loadAgentConfigData(domain, admin.id) });
+    return apiData({ config: await loadAgentConfigData(domain) });
   } catch (e) {
     return apiAuthError(e) ?? apiInternalError('GET agent config failed', e);
   }

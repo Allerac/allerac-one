@@ -52,7 +52,7 @@ export default function V1MonitorConversations({ domain, initialConversationId =
     const body = await res.json();
     setMessages(body.data.messages);
     setTraces(body.data.traces);
-  }, [domain]);
+  }, []);
 
   useEffect(() => { const t = setTimeout(() => { void loadList(); }, 0); return () => clearTimeout(t); }, [loadList]);
 
@@ -83,7 +83,7 @@ export default function V1MonitorConversations({ domain, initialConversationId =
         .catch(() => {});
     }, 0);
     return () => clearTimeout(t);
-  }, []);
+  }, [domain]);
 
   useEffect(() => {
     if (!initialConversationId) return;
