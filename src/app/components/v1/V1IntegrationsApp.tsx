@@ -2,17 +2,26 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import type { IntegrationItem } from '@/app/lib/v1-system-apps';
-
-const cell: React.CSSProperties = { padding: '4px 8px', borderBottom: '1px solid #ddd', textAlign: 'left' };
-const btn: React.CSSProperties = { fontSize: 12, padding: '2px 8px' };
+import {
+  V1AppHeader,
+  V1Badge,
+  V1Button,
+  V1Card,
+  V1Notice,
+} from './v1-ui';
 
 export default function V1IntegrationsApp() {
   const [items, setItems] = useState<IntegrationItem[]>([]);
   const [status, setStatus] = useState('');
+  const [statusTone, setStatusTone] = useState<'info' | 'ok' | 'bad'>('info');
 
   const load = useCallback(async () => {
     const res = await fetch('/api/v1/system-apps/integrations', { cache: 'no-store' });
-    if (!res.ok) { setStatus(`Could not load integrations (${res.status}).`); return; }
+    if (!res.ok) {
+      setStatusTone('bad');
+      setStatus(`Could not load integrations (${res.status}).`);
+      return;
+    }
     setItems((await res.json()).data.integrations);
   }, []);
 
@@ -24,8 +33,13 @@ export default function V1IntegrationsApp() {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ provider: item.id, enabled: !item.enabled }),
     });
-    if (!res.ok) { setStatus(`Could not update ${item.label} (${res.status}).`); return; }
+    if (!res.ok) {
+      setStatusTone('bad');
+      setStatus(`Could not update ${item.label} (${res.status}).`);
+      return;
+    }
     setItems((await res.json()).data.integrations);
+    setStatusTone('ok');
     setStatus(`${item.label} ${!item.enabled ? 'enabled' : 'disabled'} on this server.`);
   };
 
@@ -33,46 +47,84 @@ export default function V1IntegrationsApp() {
   const optional = items.filter((i) => i.group === 'optional');
 
   return (
-    <main data-testid="v1-app-integrations-page" style={{ padding: 16, fontFamily: 'Arial, sans-serif', fontSize: 13, overflowY: 'auto', flex: 1, minHeight: 0 }}>
-      <h1 style={{ fontSize: 18, margin: '0 0 8px' }}>Integrations</h1>
-      <p style={{ fontSize: 12, color: '#555', marginTop: 0 }}>
-        Recommended integrations are ready to configure. Optional integrations use personal accounts and are off by default.
-      </p>
+    <div data-testid="v1-app-integrations-page" className="v1-page">
+      <V1AppHeader
+        title="Integrations"
+        subtitle="Recommended and optional integrations"
+      />
 
-      <h2 style={{ fontSize: 15, marginTop: 14 }}>Recommended</h2>
-      <table data-testid="v1-integrations-recommended" style={{ fontSize: 12, borderCollapse: 'collapse', width: '100%', maxWidth: 960 }}>
-        <thead><tr><th style={cell}>Integration</th><th style={cell}>Configured</th><th style={cell}>Connections</th></tr></thead>
-        <tbody>
-          {recommended.map((i) => (
-            <tr key={i.id}>
-              <td style={cell}>{i.label}</td>
-              <td style={cell}>{i.configured ? 'Configured (masked)' : 'Not configured'}</td>
-              <td style={cell}>{i.connections}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <main className="v1-main">
+        {status && (
+          <div data-testid="v1-integrations-status">
+            <V1Notice tone={statusTone} role="status">{status}</V1Notice>
+          </div>
+        )}
 
-      <h2 style={{ fontSize: 15, marginTop: 18 }}>Optional (off by default)</h2>
-      <table data-testid="v1-integrations-optional" style={{ fontSize: 12, borderCollapse: 'collapse', width: '100%', maxWidth: 960 }}>
-        <thead><tr><th style={cell}>Integration</th><th style={cell}>Server enabled</th><th style={cell}>Configured</th><th style={cell}>Warning</th><th style={cell}>Action</th></tr></thead>
-        <tbody>
-          {optional.map((i) => (
-            <tr key={i.id}>
-              <td style={cell}>{i.label}</td>
-              <td style={cell}>{i.enabled ? 'Enabled' : 'Off'}</td>
-              <td style={cell}>{i.configured ? 'Yes' : 'No'}</td>
-              <td style={{ ...cell, color: '#7c2d12' }}>{i.warning}</td>
-              <td style={cell}>
-                <button type="button" style={btn} onClick={() => void toggle(i)}>
-                  {i.enabled ? 'Disable' : 'Enable'}
-                </button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {status && <p data-testid="v1-integrations-status" style={{ fontSize: 12, marginTop: 10 }}>{status}</p>}
-    </main>
+        <V1Card title="Recommended" subtitle="Ready to configure">
+          <table data-testid="v1-integrations-recommended" className="v1-table">
+            <thead>
+              <tr>
+                <th>Integration</th>
+                <th>Configured</th>
+                <th className="v1-num">Connections</th>
+              </tr>
+            </thead>
+            <tbody>
+              {recommended.map((i) => (
+                <tr key={i.id}>
+                  <td style={{ fontWeight: 500 }}>{i.label}</td>
+                  <td>
+                    <V1Badge tone={i.configured ? 'ok' : 'neutral'}>
+                      {i.configured ? 'Configured (masked)' : 'Not configured'}
+                    </V1Badge>
+                  </td>
+                  <td className="v1-num">{i.connections}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </V1Card>
+
+        <V1Card title="Optional" subtitle="off by default">
+          <V1Notice tone="warn" className="v1-small" role="note">
+            These integrations use a connected personal account. When enabled for a public agent, the public can query that data.
+          </V1Notice>
+          <div style={{ marginTop: 10, overflowX: 'auto' }}>
+            <table data-testid="v1-integrations-optional" className="v1-table">
+              <thead>
+                <tr>
+                  <th>Integration</th>
+                  <th>Server enabled</th>
+                  <th>Configured</th>
+                  <th className="v1-num">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {optional.map((i) => (
+                  <tr key={i.id}>
+                    <td style={{ fontWeight: 500 }}>{i.label}</td>
+                    <td>
+                      <V1Badge tone={i.enabled ? 'ok' : 'neutral'}>
+                        {i.enabled ? 'Enabled' : 'Off'}
+                      </V1Badge>
+                    </td>
+                    <td>
+                      <V1Badge tone={i.configured ? 'ok' : 'neutral'}>
+                        {i.configured ? 'Configured' : 'Not configured'}
+                      </V1Badge>
+                    </td>
+                    <td className="v1-num">
+                      <V1Button size="sm" onClick={() => void toggle(i)}>
+                        {i.enabled ? 'Disable' : 'Enable'}
+                      </V1Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </V1Card>
+      </main>
+    </div>
   );
 }

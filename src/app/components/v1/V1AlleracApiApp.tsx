@@ -3,8 +3,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import ControlApiAccessTab from '@/app/components/system/ControlApiAccessTab';
 import type { AuditLogRow } from '@/app/lib/v1-system-apps';
-
-const cell: React.CSSProperties = { padding: '4px 8px', borderBottom: '1px solid #ddd', textAlign: 'left' };
+import {
+  V1AppHeader,
+  V1Badge,
+  V1Card,
+  V1EmptyState,
+  V1Notice,
+} from './v1-ui';
 
 const RESOURCES: Array<[string, string, string]> = [
   ['GET /api/v1/unit', 'Unit status, health and profile', 'manage:status'],
@@ -27,50 +32,91 @@ export default function V1AlleracApiApp() {
   useEffect(() => { const t = setTimeout(() => { void load(); }, 0); return () => clearTimeout(t); }, [load]);
 
   return (
-    <main data-testid="v1-app-allerac-api-page" style={{ padding: 16, fontFamily: 'Arial, sans-serif', fontSize: 13, overflowY: 'auto', flex: 1, minHeight: 0 }}>
-      <h1 style={{ fontSize: 18, margin: '0 0 8px' }}>Allerac API</h1>
-      <p style={{ fontSize: 12, color: '#555', marginTop: 0 }}>
-        Control-plane access for managing and reading the server by API. Separate from each agent&apos;s public API keys.
-        In V1, external control-plane access is read-only (status, spend, metrics, conversations); write actions require API review.
-      </p>
+    <div data-testid="v1-app-allerac-api-page" className="v1-page">
+      <V1AppHeader
+        title="Allerac API"
+        subtitle="Control-plane access for managing and reading the server by API"
+      />
 
-      <h2 style={{ fontSize: 15, marginTop: 16 }}>Admin API keys</h2>
-      <div style={{ maxWidth: 960, border: '1px solid #ccc', padding: 12, background: '#fff' }}>
-        <ControlApiAccessTab isDarkMode={false} />
-      </div>
+      <main className="v1-main">
+        {error && <V1Notice tone="bad" role="alert">{error}</V1Notice>}
 
-      <h2 style={{ fontSize: 15, marginTop: 20 }}>Exposed resources</h2>
-      <table data-testid="v1-allerac-api-resources" style={{ fontSize: 12, borderCollapse: 'collapse', width: '100%', maxWidth: 960 }}>
-        <thead><tr><th style={cell}>Endpoint</th><th style={cell}>Description</th><th style={cell}>Access</th></tr></thead>
-        <tbody>
-          {RESOURCES.map(([ep, desc, scope]) => (
-            <tr key={ep}>
-              <td style={cell}><code>{ep}</code></td>
-              <td style={cell}>{desc}</td>
-              <td style={cell}>{scope}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+        <div className="v1-row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
+          <V1Card
+            title="Admin API keys"
+            badge={<V1Badge tone="neutral">Read-only in V1</V1Badge>}
+            className="v1-grow"
+            style={{ minWidth: 380 }}
+          >
+            <p className="v1-xs v1-muted" style={{ margin: '0 0 12px' }}>
+              Control-plane access, separate from each agent&apos;s public API keys. External control-plane access is read-only (status, spend, metrics, conversations); write actions require API review.
+            </p>
+            <ControlApiAccessTab isDarkMode={false} hideHeader />
+          </V1Card>
 
-      <h2 style={{ fontSize: 15, marginTop: 20 }}>Audit log</h2>
-      {error && <p>{error}</p>}
-      <table data-testid="v1-allerac-api-audit" style={{ fontSize: 12, borderCollapse: 'collapse', width: '100%', maxWidth: 960 }}>
-        <thead><tr><th style={cell}>Time</th><th style={cell}>Scope</th><th style={cell}>Operation</th><th style={cell}>Target</th><th style={cell}>Outcome</th><th style={cell}>HTTP</th></tr></thead>
-        <tbody>
-          {audit.length === 0 && <tr><td style={cell} colSpan={6}>No control-plane audit entries yet.</td></tr>}
-          {audit.map((r) => (
-            <tr key={r.id}>
-              <td style={cell}>{r.at ? r.at.slice(0, 19).replace('T', ' ') : ''}</td>
-              <td style={cell}>{r.scope}</td>
-              <td style={cell}>{r.operation}</td>
-              <td style={cell}>{r.target ?? ''}</td>
-              <td style={cell}>{r.outcome}</td>
-              <td style={cell}>{r.httpStatus ?? ''}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </main>
+          <div className="v1-col" style={{ width: 420, flex: '0 0 auto', maxWidth: '100%' }}>
+            <V1Card title="Exposed resources">
+              <div style={{ overflowX: 'auto' }}>
+                <table data-testid="v1-allerac-api-resources" className="v1-table">
+                  <thead>
+                    <tr>
+                      <th>Endpoint</th>
+                      <th>Access</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {RESOURCES.map(([ep, desc, scope]) => (
+                      <tr key={ep}>
+                        <td>
+                          <div><code className="v1-code">{ep}</code></div>
+                          <div className="v1-xs v1-muted">{desc}</div>
+                        </td>
+                        <td className="v1-xs">{scope}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </V1Card>
+
+            <V1Card title="Audit log">
+              {audit.length === 0 ? (
+                <div data-testid="v1-allerac-api-audit">
+                  <V1EmptyState title="No control-plane audit entries yet." />
+                </div>
+              ) : (
+                <div style={{ overflowX: 'auto' }}>
+                  <table data-testid="v1-allerac-api-audit" className="v1-table">
+                    <thead>
+                      <tr>
+                        <th>Time</th>
+                        <th>Scope</th>
+                        <th>Operation</th>
+                        <th>Outcome</th>
+                        <th className="v1-num">HTTP</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {audit.map((r) => (
+                        <tr key={r.id}>
+                          <td className="v1-muted">{r.at ? r.at.slice(0, 19).replace('T', ' ') : ''}</td>
+                          <td>{r.scope}</td>
+                          <td>
+                            <div>{r.operation}</div>
+                            {r.target && <div className="v1-xs v1-muted">{r.target}</div>}
+                          </td>
+                          <td>{r.outcome}</td>
+                          <td className="v1-num">{r.httpStatus ?? ''}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </V1Card>
+          </div>
+        </div>
+      </main>
+    </div>
   );
 }

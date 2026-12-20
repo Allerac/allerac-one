@@ -15,6 +15,7 @@ interface ControlApiKeyDto {
 
 interface ControlApiAccessTabProps {
   isDarkMode: boolean;
+  hideHeader?: boolean;
 }
 
 const SCOPE_GROUPS = [
@@ -162,7 +163,7 @@ function formatDate(value: string | null): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
-export default function ControlApiAccessTab({ isDarkMode }: ControlApiAccessTabProps) {
+export default function ControlApiAccessTab({ isDarkMode, hideHeader = false }: ControlApiAccessTabProps) {
   const [keys, setKeys] = useState<ControlApiKeyDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -287,13 +288,15 @@ export default function ControlApiAccessTab({ isDarkMode }: ControlApiAccessTabP
 
   return (
     <div className={`space-y-6 ${text}`}>
-      <div>
-        <h3 className={`text-base font-semibold ${text}`}>Allerac API Access</h3>
-        <p className={`mt-1 text-sm ${muted}`}>
-          Connect devices, applications, CLI clients, and automations to your account.
-          Each key belongs to you and can be revoked independently.
-        </p>
-      </div>
+      {!hideHeader && (
+        <div>
+          <h3 className={`text-base font-semibold ${text}`}>Allerac API Access</h3>
+          <p className={`mt-1 text-sm ${muted}`}>
+            Connect devices, applications, CLI clients, and automations to your account.
+            Each key belongs to you and can be revoked independently.
+          </p>
+        </div>
+      )}
 
       {error && (
         <div className={`rounded-md border p-3 text-sm ${isDarkMode ? 'border-red-500/40 bg-red-900/20 text-red-300' : 'border-red-200 bg-red-50 text-red-700'}`}>
