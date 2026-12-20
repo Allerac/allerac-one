@@ -1,5 +1,6 @@
 import { runWithTrace } from '@/app/lib/v1-traces';
 import { runWithReleaseContext } from '@/app/lib/v1-releases';
+import { getAgentPause, isAgentPauseEnabled } from '@/app/lib/v1-agent-page';
 import { cookies } from 'next/headers';
 import { z } from 'zod';
 import { ChatService } from '@/app/services/database/chat.service';
@@ -136,6 +137,20 @@ async function postMessage(request: Request, context: RouteContext, budget: Budg
       is_admin: user.isAdmin,
       created_at: new Date(),
     }, domain);
+
+    if (isAgentPauseEnabled()) {
+      const pause = await getAgentPause(domain);
+      if (pause.paused) {
+        const cookieStore = await cookies();
+        const requestLocale = parsed.data.locale ?? cookieStore.get('locale')?.value;
+        const msg = pause.customMessage?.trim() || pauseMessage(requestLocale);
+        return apiData({
+          conversationId: id,
+          message: { id: null, role: 'assistant', content: msg, createdAt: new Date().toISOString() },
+          meta: { mode: 'paused' },
+        }, { status: 201 });
+      }
+    }
 
     const isPublicDomain = PUBLIC_DOMAINS.includes(domain);
 
