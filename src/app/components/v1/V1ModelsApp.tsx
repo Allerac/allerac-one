@@ -66,7 +66,7 @@ export default function V1ModelsApp() {
                   <tr key={p.id}>
                     <td style={{ fontWeight: 500 }}>{p.label}</td>
                     <td>
-                      <V1Badge tone={p.configured ? 'ok' : 'neutral'}>
+                      <V1Badge tone={p.connected === false ? 'bad' : p.configured ? 'ok' : 'neutral'}>
                         {p.detail || (p.configured ? 'Configured' : 'Not configured')}
                       </V1Badge>
                     </td>
