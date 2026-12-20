@@ -2,14 +2,24 @@
 
 import { useState } from 'react';
 import V1TracePanel, { type V1TraceRecord } from './V1TracePanel';
+import {
+  V1Badge,
+  V1Button,
+  V1Card,
+  V1EmptyState,
+  V1Notice,
+  V1Segmented,
+} from './v1-ui';
 
 interface Turn {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  mode?: 'draft' | 'published';
   messageId?: string | null;
   trace?: V1TraceRecord | null;
   flagId?: string | null;
+  flagNote?: string | null;
   sentToImprovement?: boolean;
 }
 
@@ -17,15 +27,21 @@ export default function V1AgentTest({ domain, tracesEnabled }: { domain: string;
   const [turns, setTurns] = useState<Turn[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [input, setInput] = useState('');
-  const [testDraft, setTestDraft] = useState(true);
+  const [mode, setMode] = useState<'draft' | 'published'>('draft');
   const [busy, setBusy] = useState(false);
   const [selectedTurnId, setSelectedTurnId] = useState<string | null>(null);
   const [status, setStatus] = useState('');
+  const [statusTone, setStatusTone] = useState<'info' | 'ok' | 'bad'>('info');
+  const [flaggingTurnId, setFlaggingTurnId] = useState<string | null>(null);
+  const [flagReason, setFlagReason] = useState('');
 
   const resetConversation = () => {
     setTurns([]);
     setConversationId(null);
     setSelectedTurnId(null);
+    setFlaggingTurnId(null);
+    setFlagReason('');
+    setStatusTone('info');
     setStatus('Started a new test conversation.');
   };
 
@@ -35,6 +51,7 @@ export default function V1AgentTest({ domain, tracesEnabled }: { domain: string;
     if (!text || busy) return;
     setBusy(true);
     setStatus('');
+    const currentMode = mode;
     const userTurnId = `u-${Date.now()}`;
     setTurns((prev) => [...prev, { id: userTurnId, role: 'user', content: text }]);
     setInput('');
@@ -44,12 +61,13 @@ export default function V1AgentTest({ domain, tracesEnabled }: { domain: string;
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: text,
-          mode: testDraft ? 'draft' : 'published',
+          mode: currentMode,
           conversationId: conversationId ?? undefined,
         }),
       });
       const body = await res.json();
       if (!res.ok) {
+        setStatusTone('bad');
         setStatus(`Test failed (${res.status}): ${body?.error?.message ?? 'unknown error'}`);
         return;
       }
@@ -60,150 +78,234 @@ export default function V1AgentTest({ domain, tracesEnabled }: { domain: string;
         id: aId,
         role: 'assistant',
         content: p.content,
+        mode: currentMode,
         messageId: p.messageId ?? null,
         trace: p.trace ?? null,
       }]);
       setSelectedTurnId(aId);
     } catch (err) {
+      setStatusTone('bad');
       setStatus(`Request failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setBusy(false);
     }
   };
 
-  const flagAnswer = async (turn: Turn) => {
-    if (!turn.messageId) { setStatus('No saved message id to flag.'); return; }
-    const note = window.prompt('Why is this answer bad? (optional)') ?? null;
+  const submitFlag = async (turn: Turn) => {
+    if (!turn.messageId) {
+      setStatusTone('bad');
+      setStatus('No saved message id to flag.');
+      return;
+    }
+    const note = flagReason.trim() || null;
     const res = await fetch('/api/v1/monitor/flags', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ messageId: turn.messageId, note }),
     });
-    if (!res.ok) { setStatus(`Flag failed (${res.status}).`); return; }
+    if (!res.ok) {
+      setStatusTone('bad');
+      setStatus(`Flag failed (${res.status}).`);
+      return;
+    }
     const body = await res.json();
     const flagId = body.data?.flag?.id ?? body.data?.id ?? null;
-    setTurns((prev) => prev.map((t) => (t.id === turn.id ? { ...t, flagId } : t)));
+    setTurns((prev) => prev.map((t) => (t.id === turn.id ? { ...t, flagId, flagNote: note } : t)));
+    setFlaggingTurnId(null);
+    setFlagReason('');
+    setStatusTone('ok');
     setStatus('Answer flagged. You can now send it to the improvement chat in Configure.');
   };
 
   const sendToImprovement = async (turn: Turn) => {
     if (!turn.flagId) return;
     const res = await fetch(`/api/v1/monitor/flags/${turn.flagId}/improvement`, { method: 'POST' });
-    if (!res.ok) { setStatus(`Could not send to improvement (${res.status}).`); return; }
+    if (!res.ok) {
+      setStatusTone('bad');
+      setStatus(`Could not send to improvement (${res.status}).`);
+      return;
+    }
     setTurns((prev) => prev.map((t) => (t.id === turn.id ? { ...t, sentToImprovement: true } : t)));
+    setStatusTone('ok');
     setStatus('Sent to the improvement chat (visible in Configure).');
   };
 
   const assistantTurns = turns.filter((t) => t.role === 'assistant');
-  const activeTrace = (turns.find((t) => t.id === selectedTurnId) ?? assistantTurns[assistantTurns.length - 1])?.trace ?? null;
+  const activeTurn = turns.find((t) => t.id === selectedTurnId) ?? assistantTurns[assistantTurns.length - 1] ?? null;
+  const activeTrace = activeTurn?.trace ?? null;
   const totalIn = assistantTurns.reduce((s, t) => s + (t.trace?.promptTokens ?? 0), 0);
   const totalOut = assistantTurns.reduce((s, t) => s + (t.trace?.completionTokens ?? 0), 0);
   const totalCost = assistantTurns.reduce((s, t) => s + (t.trace?.costUsd ?? 0), 0);
 
   return (
-    <div data-testid="v1-agent-test" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, border: '1px solid #ccc', padding: 10, background: '#fafafa' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', fontSize: 13 }}>
-          <label>
-            <input
-              type="checkbox"
-              data-testid="v1-test-draft-toggle"
-              checked={testDraft}
-              onChange={(e) => setTestDraft(e.target.checked)}
-            />{' '}
-            <strong>Test the draft</strong> (unpublished instructions; uncheck to test published release)
-          </label>
-          <span style={{ fontSize: 12, color: '#555' }}>Test spend is tagged as <code>test</code>.</span>
+    <div data-testid="v1-agent-test" className="v1-col">
+      {/* Mode bar */}
+      <div className="v1-sticky-bar">
+        <span className="v1-label" style={{ margin: 0 }}>Testing:</span>
+        <div data-testid="v1-test-draft-toggle">
+          <V1Segmented
+            ariaLabel="Test target"
+            value={mode}
+            onChange={setMode}
+            options={[
+              { value: 'draft', label: 'Draft' },
+              { value: 'published', label: 'Published' },
+            ]}
+          />
         </div>
-        <button type="button" data-testid="v1-test-new-conv" onClick={resetConversation} style={{ fontSize: 12, padding: '4px 10px' }}>
-          New conversation
-        </button>
+        <span className="v1-xs v1-muted">
+          {mode === 'draft'
+            ? 'Draft = unpublished instructions. Test spend is tagged as '
+            : 'Published = live release. Test spend is tagged as '}
+          <code className="v1-code">test</code>.
+        </span>
+        <div className="v1-ml-auto">
+          <V1Button data-testid="v1-test-new-conv" onClick={resetConversation}>
+            New conversation
+          </V1Button>
+        </div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(320px, 1.4fr) minmax(260px, 1fr)', gap: 16 }}>
+      {status && (
+        <div data-testid="v1-test-status">
+          <V1Notice tone={statusTone} role="status">{status}</V1Notice>
+        </div>
+      )}
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(360px, 1.5fr) minmax(280px, 1fr)', gap: 14, alignItems: 'start' }}>
         {/* Chat panel */}
-        <section style={{ border: '1px solid #ccc', padding: 12, display: 'flex', flexDirection: 'column', minHeight: 420 }}>
-          <h2 style={{ fontSize: 14, margin: '0 0 8px 0' }}>Admin test chat</h2>
-          <div data-testid="v1-test-messages" style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 10 }}>
+        <V1Card title="Test chat" style={{ display: 'flex', flexDirection: 'column', minHeight: 460 }}>
+          <div data-testid="v1-test-messages" className="v1-chat-list" style={{ flex: 1, marginBottom: 12 }}>
             {turns.length === 0 && (
-              <p style={{ fontSize: 13, color: '#555', margin: 0 }}>
-                Send a message to test <strong>{domain}</strong> through the real chat pipeline.
-              </p>
+              <V1EmptyState
+                title={`Test ${domain}`}
+                description="Send a message below to test the agent through the real chat pipeline and inspect its execution trace."
+              />
             )}
-            {turns.map((t) => (
-              <div
-                key={t.id}
-                onClick={() => { if (t.role === 'assistant') setSelectedTurnId(t.id); }}
-                style={{
-                  border: '1px solid #ddd',
-                  padding: 8,
-                  background: t.role === 'user' ? '#f8f9fa' : (selectedTurnId === t.id ? '#eef4ff' : '#fff'),
-                  fontSize: 13,
-                }}
-              >
-                <div style={{ fontSize: 11, color: '#555', marginBottom: 4 }}>
-                  <strong>{t.role === 'user' ? 'You' : domain}</strong>
-                </div>
-                <div style={{ whiteSpace: 'pre-wrap' }}>{t.content}</div>
-                {t.role === 'assistant' && tracesEnabled && t.messageId && (
-                  <div style={{ marginTop: 6, display: 'flex', gap: 8 }}>
-                    {!t.flagId ? (
-                      <button type="button" onClick={(e) => { e.stopPropagation(); void flagAnswer(t); }} style={{ fontSize: 12, padding: '2px 8px' }}>
-                        Flag as bad
-                      </button>
-                    ) : (
-                      <>
-                        <span style={{ fontSize: 12, color: '#a00' }}>Flagged</span>
-                        <button type="button" onClick={(e) => { e.stopPropagation(); void sendToImprovement(t); }} style={{ fontSize: 12, padding: '2px 8px' }}>
-                          {t.sentToImprovement ? 'Sent to improvement chat' : 'Send to improvement chat'}
-                        </button>
-                      </>
-                    )}
+            {turns.map((t) => {
+              const isUser = t.role === 'user';
+              const isSelected = !isUser && activeTurn?.id === t.id;
+              return (
+                <div
+                  key={t.id}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: isUser ? 'flex-end' : 'flex-start',
+                    gap: 4,
+                  }}
+                >
+                  <div
+                    onClick={() => { if (!isUser) setSelectedTurnId(t.id); }}
+                    className={`v1-bubble ${isUser ? 'v1-bubble-user' : 'v1-bubble-assistant'} ${isSelected ? 'v1-bubble-selected' : ''}`.trim()}
+                    style={{ cursor: isUser ? 'default' : 'pointer' }}
+                  >
+                    <div className="v1-bubble-who">
+                      {isUser ? 'You' : `${domain} · ${t.mode ?? mode}`}
+                    </div>
+                    <div>{t.content}</div>
                   </div>
-                )}
-              </div>
-            ))}
+
+                  {!isUser && (
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', maxWidth: '82%' }}>
+                      {t.flagId ? (
+                        <>
+                          <V1Badge tone="warn">
+                            Flagged{t.flagNote ? `: ${t.flagNote}` : ''}
+                          </V1Badge>
+                          <V1Button
+                            size="sm"
+                            disabled={t.sentToImprovement}
+                            onClick={() => void sendToImprovement(t)}
+                          >
+                            {t.sentToImprovement ? 'Sent to improvement chat' : 'Send to improvement chat'}
+                          </V1Button>
+                        </>
+                      ) : flaggingTurnId === t.id ? (
+                        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                          <input
+                            type="text"
+                            aria-label="Flag reason"
+                            className="v1-input"
+                            style={{ minWidth: 220 }}
+                            placeholder="Why is this answer bad? (optional)"
+                            value={flagReason}
+                            onChange={(e) => setFlagReason(e.target.value)}
+                          />
+                          <V1Button size="sm" variant="primary" onClick={() => void submitFlag(t)}>
+                            Save flag
+                          </V1Button>
+                          <V1Button size="sm" onClick={() => { setFlaggingTurnId(null); setFlagReason(''); }}>
+                            Cancel
+                          </V1Button>
+                        </div>
+                      ) : (
+                        <V1Button
+                          size="sm"
+                          disabled={!t.messageId}
+                          onClick={() => { setFlaggingTurnId(t.id); setFlagReason(''); }}
+                        >
+                          Flag as bad
+                        </V1Button>
+                      )}
+                      {t.trace && (
+                        <V1Button size="sm" onClick={() => setSelectedTurnId(t.id)}>
+                          View trace
+                        </V1Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
-          <form onSubmit={(e) => { void send(e); }} style={{ display: 'flex', gap: 8 }}>
+          <form onSubmit={(e) => { void send(e); }} className="v1-composer">
             <input
               type="text"
               data-testid="v1-test-input"
+              className="v1-input v1-grow"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Ask the agent something..."
-              style={{ flex: 1, fontSize: 13, padding: '6px 8px' }}
               disabled={busy}
             />
-            <button type="submit" data-testid="v1-test-send" disabled={busy || !input.trim()} style={{ fontSize: 13, padding: '6px 14px' }}>
-              {busy ? 'Sending...' : 'Send'}
-            </button>
+            <V1Button type="submit" variant="primary" data-testid="v1-test-send" disabled={busy || !input.trim()}>
+              {busy ? 'Sending…' : 'Send'}
+            </V1Button>
           </form>
-          {status && <p data-testid="v1-test-status" style={{ fontSize: 12, color: '#333', margin: '8px 0 0 0' }}>{status}</p>}
-        </section>
+        </V1Card>
 
-        {/* Trace & session totals panel */}
-        <aside style={{ border: '1px solid #ccc', padding: 12, display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div>
-            <h2 style={{ fontSize: 14, margin: '0 0 6px 0' }}>Session totals</h2>
-            <dl style={{ margin: 0, fontSize: 12, display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '4px 10px' }}>
-              <dt style={{ color: '#555' }}>Messages</dt><dd style={{ margin: 0 }}>{turns.length}</dd>
-              <dt style={{ color: '#555' }}>Tokens</dt><dd style={{ margin: 0 }}>{totalIn} in / {totalOut} out</dd>
-              <dt style={{ color: '#555' }}>Est. cost</dt><dd style={{ margin: 0 }}>${totalCost.toFixed(6)}</dd>
-              <dt style={{ color: '#555' }}>Mode</dt><dd style={{ margin: 0 }}>{testDraft ? 'Draft preview' : 'Published release'}</dd>
+        {/* Right column: Session totals + Trace */}
+        <aside className="v1-col">
+          <V1Card title="Session totals">
+            <dl className="v1-kv">
+              <dt>Messages</dt>
+              <dd>{turns.length}</dd>
+              <dt>Tokens</dt>
+              <dd>{totalIn} in / {totalOut} out</dd>
+              <dt>Est. cost</dt>
+              <dd>${totalCost.toFixed(6)}</dd>
+              <dt>Mode</dt>
+              <dd>
+                <V1Badge tone={mode === 'draft' ? 'draft' : 'ok'}>
+                  {mode === 'draft' ? 'Draft preview' : 'Published release'}
+                </V1Badge>
+              </dd>
             </dl>
-          </div>
+          </V1Card>
 
-          <div>
-            <h2 style={{ fontSize: 14, margin: '0 0 6px 0' }}>Latest trace</h2>
+          <V1Card title="Trace" subtitle="selected answer">
             {!tracesEnabled ? (
-              <p style={{ fontSize: 12, color: '#555' }}>Traces flag is off.</p>
+              <div className="v1-small v1-muted">Traces flag is off.</div>
             ) : activeTrace ? (
-              <V1TracePanel trace={activeTrace} open />
+              <V1TracePanel trace={activeTrace} collapsible={false} />
             ) : (
-              <p style={{ fontSize: 12, color: '#555' }}>Send a message to inspect its execution trace (model, attempts, tools, latency, tokens, cost).</p>
+              <div className="v1-small v1-muted">
+                Send a message to inspect its execution trace (model, attempts, tools, latency, tokens, cost).
+              </div>
             )}
-          </div>
+          </V1Card>
         </aside>
       </div>
     </div>

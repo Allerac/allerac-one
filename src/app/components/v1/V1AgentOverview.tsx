@@ -4,6 +4,13 @@ import Link from 'next/link';
 import { useState } from 'react';
 import type { AgentOverviewData } from '@/app/lib/v1-agent-page';
 import { formatAge, formatUsd } from './v1-format';
+import {
+  V1Badge,
+  V1Button,
+  V1Card,
+  V1EmptyState,
+  V1Notice,
+} from './v1-ui';
 
 interface Props {
   unit: string;
@@ -16,6 +23,8 @@ export default function V1AgentOverview({ unit, initial, spendHref, tracesEnable
   const [paused, setPaused] = useState(initial.pause.paused);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+
+  const base = `/agents/${encodeURIComponent(unit)}`;
 
   const togglePause = async () => {
     setBusy(true);
@@ -40,120 +49,181 @@ export default function V1AgentOverview({ unit, initial, spendHref, tracesEnable
   const maxDay = Math.max(1, ...initial.activity.daily7d.map((d) => d.count));
 
   return (
-    <div data-testid="v1-agent-overview" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Kill switch */}
-      <section style={{ border: '1px solid #ccc', padding: 12, background: paused ? '#fff8e1' : '#fafafa', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-        <div>
-          <strong>Status control:</strong>{' '}
-          {paused ? 'Agent is paused — public callers receive the pause message.' : 'Agent is live.'}
-          {msg && <span style={{ marginLeft: 10, fontSize: 12, color: '#333' }}>{msg}</span>}
+    <div data-testid="v1-agent-overview" className="v1-col">
+      {/* Status control strip */}
+      <div
+        className="v1-card"
+        style={{
+          padding: '10px 16px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 10,
+          background: paused ? '#fff8e1' : '#fff',
+          borderColor: paused ? '#f0d48a' : undefined,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <V1Badge tone={paused ? 'warn' : 'ok'}>{paused ? 'Paused' : 'Live'}</V1Badge>
+          <span className="v1-small">
+            {paused
+              ? 'Agent is paused — public callers receive the pause message.'
+              : 'Public callers get answers from the live version.'}
+          </span>
+          {msg && <span className="v1-xs v1-muted">{msg}</span>}
         </div>
-        <button
-          type="button"
+        <V1Button
           data-testid="v1-pause-toggle"
           disabled={busy}
           onClick={() => { void togglePause(); }}
-          style={{ padding: '6px 12px', fontSize: 13, cursor: 'pointer' }}
         >
-          {busy ? 'Saving...' : paused ? 'Resume agent' : 'Pause agent'}
-        </button>
-      </section>
+          {busy ? 'Saving…' : paused ? 'Resume agent' : 'Pause agent'}
+        </V1Button>
+      </div>
 
       {/* Alerts */}
       {initial.alerts.length > 0 && (
-        <section data-testid="v1-overview-alerts" style={{ border: '1px solid #d9534f', background: '#fdf2f2', padding: 12 }}>
-          <h2 style={{ fontSize: 14, margin: '0 0 6px 0', color: '#a00' }}>Alerts</h2>
-          <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
-            {initial.alerts.map((a, i) => <li key={i}>{a}</li>)}
-          </ul>
-        </section>
+        <div data-testid="v1-overview-alerts">
+          <V1Notice tone="bad" role="alert">
+            <strong>Alerts</strong>
+            <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+              {initial.alerts.map((a, i) => <li key={i}>{a}</li>)}
+            </ul>
+          </V1Notice>
+        </div>
       )}
 
       {/* 3-column summary */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 }}>
-        <section style={{ border: '1px solid #ddd', padding: 12 }}>
-          <h2 style={{ fontSize: 14, margin: '0 0 8px 0' }}>Health</h2>
-          <dl style={{ margin: 0, fontSize: 13, display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '4px 12px' }}>
-            <dt style={{ color: '#555' }}>Unit status</dt><dd style={{ margin: 0 }}>{initial.health.status} ({initial.health.reachable ? 'reachable' : 'unreachable'})</dd>
-            <dt style={{ color: '#555' }}>Published release</dt><dd style={{ margin: 0 }}>{initial.health.activeReleaseVersion ? `v${initial.health.activeReleaseVersion}` : 'unmanaged'}</dd>
-            <dt style={{ color: '#555' }}>Inventory snapshot</dt><dd style={{ margin: 0 }}>{formatAge(initial.health.snapshotAgeMs)}</dd>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 14 }}>
+        <V1Card title="Health">
+          <dl className="v1-kv">
+            <dt>Unit status</dt>
+            <dd style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span>{initial.health.status}</span>
+              <V1Badge tone={initial.health.reachable ? 'ok' : 'bad'}>
+                {initial.health.reachable ? 'reachable' : 'unreachable'}
+              </V1Badge>
+            </dd>
+            <dt>Published release</dt>
+            <dd style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <V1Badge tone={initial.health.activeReleaseVersion ? 'ok' : 'neutral'}>
+                {initial.health.activeReleaseVersion ? `v${initial.health.activeReleaseVersion}` : 'unmanaged'}
+              </V1Badge>
+              {!initial.health.activeReleaseVersion && (
+                <span className="v1-xs v1-muted">no managed release yet</span>
+              )}
+            </dd>
+            <dt>Inventory snapshot</dt>
+            <dd>{formatAge(initial.health.snapshotAgeMs)}</dd>
           </dl>
-        </section>
+        </V1Card>
 
-        <section style={{ border: '1px solid #ddd', padding: 12 }}>
-          <h2 style={{ fontSize: 14, margin: '0 0 8px 0' }}>Spend ({initial.spend.timeZone})</h2>
-          <dl style={{ margin: 0, fontSize: 13, display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '4px 12px' }}>
-            <dt style={{ color: '#555' }}>Today</dt><dd style={{ margin: 0 }}>{formatUsd(initial.spend.todayUsd)}</dd>
-            <dt style={{ color: '#555' }}>This month</dt>
-            <dd style={{ margin: 0 }}>
+        <V1Card title="Spend" subtitle={initial.spend.timeZone}>
+          <dl className="v1-kv">
+            <dt>Today</dt>
+            <dd>{formatUsd(initial.spend.todayUsd)}</dd>
+            <dt>This month</dt>
+            <dd>
               {formatUsd(initial.spend.monthUsd)}
               {initial.spend.budgetUsd != null ? ` / ${formatUsd(initial.spend.budgetUsd)}` : ' (no cap)'}
             </dd>
-            <dt style={{ color: '#555' }}>Projected month</dt><dd style={{ margin: 0 }}>{formatUsd(initial.spend.projectedMonthUsd)}</dd>
-            <dt style={{ color: '#555' }}>Avg / conversation</dt>
-            <dd style={{ margin: 0 }}>{initial.spend.avgCostPerConversation != null ? formatUsd(initial.spend.avgCostPerConversation) : 'n/a'}</dd>
+            <dt>Projected month</dt>
+            <dd>{formatUsd(initial.spend.projectedMonthUsd)}</dd>
+            <dt>Avg / conversation</dt>
+            <dd>{initial.spend.avgCostPerConversation != null ? formatUsd(initial.spend.avgCostPerConversation) : 'n/a'}</dd>
           </dl>
-          <div style={{ marginTop: 8, fontSize: 12 }}>
-            <Link href={spendHref} style={{ color: '#0366d6' }}>Manage budget in Spend &rarr;</Link>
+          <div style={{ marginTop: 10 }}>
+            <Link href={spendHref} className="v1-link v1-small">Manage budget in Spend &rarr;</Link>
           </div>
-        </section>
+        </V1Card>
 
-        <section style={{ border: '1px solid #ddd', padding: 12 }}>
-          <h2 style={{ fontSize: 14, margin: '0 0 8px 0' }}>Activity</h2>
-          <dl style={{ margin: 0, fontSize: 13, display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '4px 12px' }}>
-            <dt style={{ color: '#555' }}>Conversations today</dt><dd style={{ margin: 0 }}>{initial.activity.conversationsToday}</dd>
-            <dt style={{ color: '#555' }}>Last 7 days</dt><dd style={{ margin: 0 }}>{initial.activity.conversations7d}</dd>
-            <dt style={{ color: '#555' }}>Avg response time</dt><dd style={{ margin: 0 }}>{initial.activity.avgResponseMs != null ? `${initial.activity.avgResponseMs} ms` : 'n/a'}</dd>
-            <dt style={{ color: '#555' }}>Error rate (7d)</dt><dd style={{ margin: 0 }}>{initial.activity.errorRatePct != null ? `${initial.activity.errorRatePct}%` : 'n/a'}</dd>
+        <V1Card title="Activity">
+          <dl className="v1-kv">
+            <dt>Conversations today</dt>
+            <dd>{initial.activity.conversationsToday}</dd>
+            <dt>Last 7 days</dt>
+            <dd>{initial.activity.conversations7d}</dd>
+            <dt>Avg response time</dt>
+            <dd>{initial.activity.avgResponseMs != null ? `${initial.activity.avgResponseMs} ms` : 'n/a'}</dd>
+            <dt>Error rate (7d)</dt>
+            <dd>{initial.activity.errorRatePct != null ? `${initial.activity.errorRatePct}%` : 'n/a'}</dd>
           </dl>
           {initial.activity.daily7d.length > 0 && (
-            <div style={{ display: 'flex', alignItems: 'flex-end', gap: 4, height: 36, marginTop: 8 }} aria-label="7-day conversation volume">
+            <div
+              style={{ display: 'flex', alignItems: 'flex-end', gap: 4, height: 36, marginTop: 10 }}
+              aria-label="7-day conversation volume"
+            >
               {initial.activity.daily7d.map((d) => (
-                <div key={d.day} title={`${d.day}: ${d.count}`} style={{ flex: 1, background: '#555', height: `${Math.max(10, Math.round((d.count / maxDay) * 100))}%` }} />
+                <div
+                  key={d.day}
+                  title={`${d.day}: ${d.count}`}
+                  style={{
+                    flex: 1,
+                    background: '#c9b8ea',
+                    borderRadius: '2px 2px 0 0',
+                    height: `${Math.max(10, Math.round((d.count / maxDay) * 100))}%`,
+                  }}
+                />
               ))}
             </div>
           )}
-        </section>
+        </V1Card>
       </div>
 
       {/* Last 5 conversations */}
-      <section style={{ border: '1px solid #ddd', padding: 12 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-          <h2 style={{ fontSize: 14, margin: 0 }}>Last 5 conversations</h2>
-          {tracesEnabled && (
-            <Link href={`/agents/${encodeURIComponent(unit)}/monitor`} style={{ fontSize: 12, color: '#0366d6' }}>
+      <V1Card
+        title="Last 5 conversations"
+        actions={
+          tracesEnabled ? (
+            <Link href={`${base}/monitor`} className="v1-link v1-small">
               Open Monitor &rarr;
             </Link>
-          )}
-        </div>
+          ) : undefined
+        }
+      >
         {initial.recentConversations.length === 0 ? (
-          <p style={{ fontSize: 13, color: '#555', margin: 0 }}>No conversations recorded yet.</p>
+          <V1EmptyState
+            title="No conversations recorded yet."
+            description="Public conversations appear here once the agent's API receives calls."
+            actions={
+              <>
+                <Link href={`${base}/test`} className="v1-btn">Open Test</Link>
+                <Link href={`${base}/publish`} className="v1-btn">Check API access in Publish</Link>
+              </>
+            }
+          />
         ) : (
-          <table style={{ width: '100%', fontSize: 13, borderCollapse: 'collapse' }}>
+          <table className="v1-table">
             <thead>
-              <tr style={{ textAlign: 'left', borderBottom: '1px solid #ccc' }}>
-                <th style={{ padding: '4px 8px 4px 0' }}>Title</th>
-                <th style={{ padding: '4px 8px' }}>Messages</th>
-                <th style={{ padding: '4px 8px' }}>Last activity</th>
-                <th style={{ padding: '4px 0' }}>Monitor</th>
+              <tr>
+                <th>Title</th>
+                <th className="v1-num">Messages</th>
+                <th>Last activity</th>
+                <th className="v1-num">Monitor</th>
               </tr>
             </thead>
             <tbody>
               {initial.recentConversations.map((c) => (
-                <tr key={c.id} style={{ borderBottom: '1px solid #eee' }}>
-                  <td style={{ padding: '4px 8px 4px 0' }}>
-                    {c.title || '(untitled)'}
-                    {c.flagged && <span style={{ marginLeft: 6, color: '#a00', fontSize: 11 }}>[flagged]</span>}
+                <tr key={c.id}>
+                  <td>
+                    <span style={{ fontWeight: 500 }}>{c.title || '(untitled)'}</span>{' '}
+                    {c.flagged && <V1Badge tone="warn">Flagged</V1Badge>}
                   </td>
-                  <td style={{ padding: '4px 8px' }}>{c.messageCount}</td>
-                  <td style={{ padding: '4px 8px', color: '#555' }}>{c.lastMessageAt ? new Date(c.lastMessageAt).toLocaleString() : 'n/a'}</td>
-                  <td style={{ padding: '4px 0' }}>
+                  <td className="v1-num">{c.messageCount}</td>
+                  <td className="v1-muted">
+                    {c.lastMessageAt ? new Date(c.lastMessageAt).toLocaleString() : 'n/a'}
+                  </td>
+                  <td className="v1-num">
                     {tracesEnabled ? (
-                      <Link href={`/agents/${encodeURIComponent(unit)}/monitor?conversation=${encodeURIComponent(c.id)}`} style={{ color: '#0366d6' }}>
+                      <Link
+                        href={`${base}/monitor?conversation=${encodeURIComponent(c.id)}`}
+                        className="v1-link"
+                      >
                         Inspect
                       </Link>
                     ) : (
-                      <span style={{ color: '#999' }}>Monitor off</span>
+                      <span className="v1-muted">Monitor off</span>
                     )}
                   </td>
                 </tr>
@@ -161,7 +231,37 @@ export default function V1AgentOverview({ unit, initial, spendHref, tracesEnable
             </tbody>
           </table>
         )}
-      </section>
+      </V1Card>
+
+      {/* Next steps */}
+      <V1Card title="Next steps">
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14 }}>
+          <div>
+            <Link href={`${base}/test`} className="v1-link" style={{ fontWeight: 'bold', fontSize: 13 }}>
+              Test
+            </Link>
+            <div className="v1-xs v1-muted" style={{ marginTop: 2 }}>
+              Send a message and inspect the trace.
+            </div>
+          </div>
+          <div>
+            <Link href={`${base}/configure`} className="v1-link" style={{ fontWeight: 'bold', fontSize: 13 }}>
+              Configure
+            </Link>
+            <div className="v1-xs v1-muted" style={{ marginTop: 2 }}>
+              Edit instructions, tools, model and rules in the draft.
+            </div>
+          </div>
+          <div>
+            <Link href={`${base}/publish`} className="v1-link" style={{ fontWeight: 'bold', fontSize: 13 }}>
+              Publish
+            </Link>
+            <div className="v1-xs v1-muted" style={{ marginTop: 2 }}>
+              Review the diff, manage API keys, and test public access.
+            </div>
+          </div>
+        </div>
+      </V1Card>
     </div>
   );
 }
