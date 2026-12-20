@@ -1,3 +1,4 @@
+import { isEnabledManageScope } from '@/app/lib/v1-control-plane';
 // Control API v1 API-key scopes.
 //
 // Deny by default:
@@ -63,7 +64,8 @@ export type ControlApiScope = (typeof CONTROL_API_SCOPES)[number];
 const KNOWN_SCOPES: ReadonlySet<string> = new Set(CONTROL_API_SCOPES);
 
 export function isKnownScope(scope: unknown): scope is ControlApiScope {
-  return typeof scope === 'string' && KNOWN_SCOPES.has(scope);
+  // V1 management scopes are known only while the control-plane flag is on.
+  return (typeof scope === 'string' && KNOWN_SCOPES.has(scope)) || isEnabledManageScope(scope);
 }
 
 export function unknownScopes(scopes: readonly string[]): string[] {

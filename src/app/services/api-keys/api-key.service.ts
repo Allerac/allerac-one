@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import pool from '@/app/clients/db';
 import type { User } from '@/app/services/auth/auth.service';
 import { hasScope, isServiceAllowedScope, unknownScopes } from './api-key-scopes';
+import { isControlPlaneEnabled, isControlPlaneKind, isManageScope } from '@/app/lib/v1-control-plane';
 import { currentKeyAttribution, recordPublicKeyUsage } from '@/app/lib/v1-attribution';
 
 const TOKEN_PREFIX = 'alr_live_';
@@ -90,8 +91,20 @@ export class ApiKeyService {
     if (unknown.length > 0) {
       throw new ApiKeyInvalidScopesError(`Unknown scope(s): ${unknown.join(', ')}`);
     }
+    const wantsManage = params.scopes.some(scope => isManageScope(scope));
+    if (wantsManage && !params.principalId) {
+      // V1 D2: management scopes belong to control-plane principals only.
+      throw new ApiKeyInvalidScopesError('Management scopes can only be issued to a control-plane principal.');
+    }
     if (params.principalId) {
-      const disallowed = params.scopes.filter(scope => !isServiceAllowedScope(scope));
+      let controlPlane = false;
+      if (wantsManage && isControlPlaneEnabled()) {
+        const kind = await pool.query('SELECT kind FROM service_principals WHERE id = $1', [params.principalId]);
+        controlPlane = isControlPlaneKind(kind.rows[0]?.kind);
+      }
+      const disallowed = controlPlane
+        ? params.scopes.filter(scope => !isManageScope(scope))
+        : params.scopes.filter(scope => !isServiceAllowedScope(scope));
       if (disallowed.length > 0) {
         throw new ApiKeyInvalidScopesError(`Scope(s) not allowed for service keys: ${disallowed.join(', ')}`);
       }
@@ -184,8 +197,21 @@ export class ApiKeyService {
     const isService = Boolean(row.principal_id);
     // Deny by default: empty scope lists and unknown scopes grant nothing.
     // Service keys are additionally limited to the service allow-list.
-    const allowed = hasScope(row.scopes, requiredScope)
-      && (!isService || isServiceAllowedScope(requiredScope));
+    let allowed: boolean;
+    if (isManageScope(requiredScope)) {
+      // V1 D2: manage:* is granted only to control-plane principals, flag on.
+      allowed = isControlPlaneEnabled()
+        && isService
+        && isControlPlaneKind(row.principal_kind)
+        && Array.isArray(row.scopes)
+        && row.scopes.includes(requiredScope);
+    } else if (isService && isControlPlaneKind(row.principal_kind)) {
+      // A control-plane key never gets peer or public scopes.
+      allowed = false;
+    } else {
+      allowed = hasScope(row.scopes, requiredScope)
+        && (!isService || isServiceAllowedScope(requiredScope));
+    }
 
     if (isService) {
       await this.recordUsage(row.key_id, row.principal_id, requiredScope, allowed);
