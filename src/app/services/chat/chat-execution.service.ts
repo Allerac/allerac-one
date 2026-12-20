@@ -1,5 +1,5 @@
 import { observeTraceEvent, saveTrace } from '@/app/lib/v1-traces';
-import { currentReleaseContext, recordMessageRelease, resolveReleaseInstructions } from '@/app/lib/v1-releases';
+import { currentReleaseContext, filterToolsByReleasePolicy, formatReleaseRulesBlock, recordMessageRelease, resolveReleaseRuntime } from '@/app/lib/v1-releases';
 import { resolveTimeZone } from '@/app/lib/timezone';
 import { acquireConversationLock, loadPrimaryPromptHistory, scheduleCompaction, type Summarize } from './primary-conversation';
 import { makeSegmentSummarizer } from './segment-summarizer';
@@ -184,9 +184,10 @@ async function executeChatTurn(
   let skillContent = '';
   // V1 releases: a managed domain answers with its active release (or an admin
   // preview), never with the skill file content. Null while the flag is off.
-  const releaseInstructions = await resolveReleaseInstructions(input.domain);
-  if (releaseInstructions !== null) {
-    skillContent = releaseInstructions;
+  const releaseRuntime = await resolveReleaseRuntime(input.domain);
+  const releaseInstructions = releaseRuntime ? releaseRuntime.instructions : null;
+  if (releaseRuntime !== null) {
+    skillContent = releaseRuntime.instructions + formatReleaseRulesBlock(releaseRuntime.rules);
   } else if (activeSkill) {
     try {
       // Public skills get only their reviewed static content. Enrichment can
@@ -223,9 +224,12 @@ async function executeChatTurn(
       : await loadChatSoulIdentity(input.domain, federationOffered, listActivePeerLabels),
   });
 
-  const activeTools = await resolveChatTools(activeSkill?.id, input.domain, bot
+  const resolvedTools = await resolveChatTools(activeSkill?.id, input.domain, bot
     ? { allowShell: false, allowFederation: false, bot: true, agentToolSettings: botToolSettings, toolPolicy: input.toolPolicy }
     : { allowShell: isShellAllowedFor(input.user), toolPolicy: input.toolPolicy, allowFederation: federationOffered });
+  const activeTools = releaseRuntime !== null
+    ? filterToolsByReleasePolicy(resolvedTools, releaseRuntime.tools)
+    : resolvedTools;
   const conversationMessages: Array<{
     role: string;
     content: string | any[];

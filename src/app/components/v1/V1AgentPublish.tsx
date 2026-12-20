@@ -176,7 +176,7 @@ curl -X POST "${endpointUrl}/<CONVERSATION_ID>/messages" \\
         </div>
         {initial.hasUnpublishedChanges ? (
           <details open style={{ marginTop: 8, fontSize: 12 }}>
-            <summary style={{ cursor: 'pointer', fontWeight: 'bold' }}>Unpublished draft changes (diff vs live)</summary>
+            <summary style={{ cursor: 'pointer', fontWeight: 'bold' }}>Unpublished draft changes{initial.configDiffSummary.length ? ` (${initial.configDiffSummary.join(', ')})` : ''} — diff vs live</summary>
             <pre data-testid="v1-publish-diff" style={{ marginTop: 6, border: '1px solid #ddd', padding: 8, maxHeight: 240, overflowY: 'auto', fontSize: 11 }}>
               {diffLines.map((l, i) => (
                 <div key={i} style={{ background: l.kind === 'del' ? '#fee2e2' : l.kind === 'add' ? '#dcfce7' : 'transparent' }}>

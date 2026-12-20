@@ -1,13 +1,14 @@
 /**
  * V1 agent configuration: draft, publish, version history and rollback
- * (decision D5). Instructions first.
+ * (decisions D5 and D6). Covers instructions, tools, rules, and model settings.
  *
  * Off unless ALLERAC_V1_RELEASES_ENABLED is exactly "true". When off, nothing
  * here reads or writes the database and answers use the skill content as today.
  *
  * When on, a domain with an active release answers with that release's
- * instructions instead of the skill content. The system skills loader skips
- * the skill file of such a domain, so a restart never reverts a publish.
+ * instructions, rules, tool policy, and model instead of the skill file or
+ * per-user model preferences. The system skills loader skips the skill file of
+ * such a domain, so a restart never reverts a publish.
  */
 
 import { AsyncLocalStorage } from 'async_hooks';
@@ -17,10 +18,76 @@ export function isReleasesEnabled(env: Record<string, string | undefined> = proc
   return env.ALLERAC_V1_RELEASES_ENABLED === 'true';
 }
 
+export interface ReleaseRules {
+  forbiddenTopics: string;
+  language: string;
+  piinoProtection: boolean;
+  dontKnowMessage: string;
+  ragOnly: boolean;
+}
+
+export interface ReleaseModel {
+  primaryModelId: string | null;
+  temperature: number | null;
+  maxTokens: number | null;
+}
+
+export interface ReleaseBundleConfig {
+  tools: Record<string, boolean>;
+  rules: ReleaseRules;
+  model: ReleaseModel;
+}
+
+export const EMPTY_RELEASE_RULES: ReleaseRules = {
+  forbiddenTopics: '',
+  language: '',
+  piinoProtection: false,
+  dontKnowMessage: '',
+  ragOnly: false,
+};
+
+export const EMPTY_RELEASE_MODEL: ReleaseModel = {
+  primaryModelId: null,
+  temperature: null,
+  maxTokens: null,
+};
+
+export function normalizeTools(raw: unknown): Record<string, boolean> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'boolean') out[k] = v;
+  }
+  return out;
+}
+
+export function normalizeRules(raw: unknown): ReleaseRules {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  return {
+    forbiddenTopics: typeof r.forbiddenTopics === 'string' ? r.forbiddenTopics : '',
+    language: typeof r.language === 'string' ? r.language : '',
+    piinoProtection: r.piinoProtection === true,
+    dontKnowMessage: typeof r.dontKnowMessage === 'string' ? r.dontKnowMessage : '',
+    ragOnly: r.ragOnly === true,
+  };
+}
+
+export function normalizeModel(raw: unknown): ReleaseModel {
+  const m = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  return {
+    primaryModelId: typeof m.primaryModelId === 'string' && m.primaryModelId.trim() ? m.primaryModelId.trim() : null,
+    temperature: typeof m.temperature === 'number' && Number.isFinite(m.temperature) ? m.temperature : null,
+    maxTokens: typeof m.maxTokens === 'number' && Number.isFinite(m.maxTokens) ? m.maxTokens : null,
+  };
+}
+
 export interface Draft {
   domainSlug: string;
   revision: number;
   instructions: string;
+  tools: Record<string, boolean>;
+  rules: ReleaseRules;
+  model: ReleaseModel;
   updatedAt: string | null;
 }
 
@@ -29,6 +96,9 @@ export interface Release {
   domainSlug: string;
   version: number;
   instructions: string;
+  tools: Record<string, boolean>;
+  rules: ReleaseRules;
+  model: ReleaseModel;
   draftRevision: number | null;
   publishedAt: string;
   note: string | null;
@@ -50,6 +120,9 @@ function mapRelease(row: Record<string, unknown>): Release {
     domainSlug: String(row.domain_slug),
     version: Number(row.version),
     instructions: String(row.instructions ?? ''),
+    tools: normalizeTools(row.tools_json),
+    rules: normalizeRules(row.rules_json),
+    model: normalizeModel(row.model_json),
     draftRevision: row.draft_revision == null ? null : Number(row.draft_revision),
     publishedAt: iso(row.published_at) ?? '',
     note: row.note == null ? null : String(row.note),
@@ -57,7 +130,7 @@ function mapRelease(row: Record<string, unknown>): Release {
   };
 }
 
-const RELEASE_COLUMNS = `r.id, r.domain_slug, r.version, r.instructions, r.draft_revision, r.published_at, r.note,
+const RELEASE_COLUMNS = `r.id, r.domain_slug, r.version, r.instructions, r.tools_json, r.rules_json, r.model_json, r.draft_revision, r.published_at, r.note,
   (s.active_release_id = r.id) AS active`;
 
 export async function getActiveRelease(domain: string): Promise<Release | null> {
@@ -91,18 +164,29 @@ export async function currentSkillInstructions(domain: string): Promise<string> 
 
 export async function getDraft(domain: string): Promise<Draft> {
   const result = await pool.query(
-    'SELECT domain_slug, revision, instructions, updated_at FROM agent_config_drafts WHERE domain_slug = $1',
+    'SELECT domain_slug, revision, instructions, tools_json, rules_json, model_json, updated_at FROM agent_config_drafts WHERE domain_slug = $1',
     [domain],
   );
   const row = result.rows[0];
   if (row) {
-    return { domainSlug: domain, revision: Number(row.revision), instructions: row.instructions ?? '', updatedAt: iso(row.updated_at) };
+    return {
+      domainSlug: domain,
+      revision: Number(row.revision),
+      instructions: row.instructions ?? '',
+      tools: normalizeTools(row.tools_json),
+      rules: normalizeRules(row.rules_json),
+      model: normalizeModel(row.model_json),
+      updatedAt: iso(row.updated_at),
+    };
   }
   const active = await getActiveRelease(domain);
   return {
     domainSlug: domain,
     revision: 0,
     instructions: active ? active.instructions : await currentSkillInstructions(domain),
+    tools: active ? active.tools : {},
+    rules: active ? active.rules : { ...EMPTY_RELEASE_RULES },
+    model: active ? active.model : { ...EMPTY_RELEASE_MODEL },
     updatedAt: null,
   };
 }
@@ -111,44 +195,87 @@ export async function getDraft(domain: string): Promise<Draft> {
  * Saves the draft if baseRevision matches the stored revision. A draft that was
  * never saved has revision 0. Throws DraftConflictError with the newer draft.
  */
-export async function saveDraft(domain: string, instructions: string, baseRevision: number, userId: string | null): Promise<Draft> {
+export async function saveDraft(
+  domain: string,
+  instructions: string,
+  baseRevision: number,
+  userId: string | null,
+  config?: { tools?: Record<string, boolean>; rules?: Partial<ReleaseRules>; model?: Partial<ReleaseModel> },
+): Promise<Draft> {
   const seed = await getDraft(domain);
+  const nextTools = config?.tools !== undefined ? normalizeTools(config.tools) : seed.tools;
+  const nextRules = config?.rules !== undefined ? normalizeRules({ ...seed.rules, ...config.rules }) : seed.rules;
+  const nextModel = config?.model !== undefined ? normalizeModel({ ...seed.model, ...config.model }) : seed.model;
+
   const result = await pool.query(
-    `INSERT INTO agent_config_drafts (domain_slug, revision, instructions, updated_by)
-     SELECT $1, 1, $2, $4 WHERE $3 = 0
+    `INSERT INTO agent_config_drafts (domain_slug, revision, instructions, tools_json, rules_json, model_json, updated_by)
+     SELECT $1, 1, $2, $5::jsonb, $6::jsonb, $7::jsonb, $4 WHERE $3 = 0
      ON CONFLICT (domain_slug) DO UPDATE
-       SET revision = agent_config_drafts.revision + 1, instructions = EXCLUDED.instructions,
-           updated_by = EXCLUDED.updated_by, updated_at = NOW()
+       SET revision = agent_config_drafts.revision + 1,
+           instructions = EXCLUDED.instructions,
+           tools_json = EXCLUDED.tools_json,
+           rules_json = EXCLUDED.rules_json,
+           model_json = EXCLUDED.model_json,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = NOW()
        WHERE agent_config_drafts.revision = $3
-     RETURNING domain_slug, revision, instructions, updated_at`,
-    [domain, instructions, baseRevision, userId],
+     RETURNING domain_slug, revision, instructions, tools_json, rules_json, model_json, updated_at`,
+    [domain, instructions, baseRevision, userId, JSON.stringify(nextTools), JSON.stringify(nextRules), JSON.stringify(nextModel)],
   );
   if (result.rows[0]) {
     const row = result.rows[0];
-    return { domainSlug: domain, revision: Number(row.revision), instructions: row.instructions, updatedAt: iso(row.updated_at) };
+    return {
+      domainSlug: domain,
+      revision: Number(row.revision),
+      instructions: row.instructions,
+      tools: normalizeTools(row.tools_json),
+      rules: normalizeRules(row.rules_json),
+      model: normalizeModel(row.model_json),
+      updatedAt: iso(row.updated_at),
+    };
   }
   if (baseRevision === 0 && seed.revision === 0) {
-    // Lost a race to create the first draft.
     throw new DraftConflictError(await getDraft(domain));
   }
   const update = await pool.query(
     `UPDATE agent_config_drafts
-     SET revision = revision + 1, instructions = $2, updated_by = $4, updated_at = NOW()
+     SET revision = revision + 1,
+         instructions = $2,
+         tools_json = $5::jsonb,
+         rules_json = $6::jsonb,
+         model_json = $7::jsonb,
+         updated_by = $4,
+         updated_at = NOW()
      WHERE domain_slug = $1 AND revision = $3
-     RETURNING domain_slug, revision, instructions, updated_at`,
-    [domain, instructions, baseRevision, userId],
+     RETURNING domain_slug, revision, instructions, tools_json, rules_json, model_json, updated_at`,
+    [domain, instructions, baseRevision, userId, JSON.stringify(nextTools), JSON.stringify(nextRules), JSON.stringify(nextModel)],
   );
   if (update.rows[0]) {
     const row = update.rows[0];
-    return { domainSlug: domain, revision: Number(row.revision), instructions: row.instructions, updatedAt: iso(row.updated_at) };
+    return {
+      domainSlug: domain,
+      revision: Number(row.revision),
+      instructions: row.instructions,
+      tools: normalizeTools(row.tools_json),
+      rules: normalizeRules(row.rules_json),
+      model: normalizeModel(row.model_json),
+      updatedAt: iso(row.updated_at),
+    };
   }
   throw new DraftConflictError(await getDraft(domain));
 }
 
+function stableJson(v: unknown): string {
+  if (v && typeof v === 'object' && !Array.isArray(v)) {
+    const entries = Object.entries(v as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b));
+    return JSON.stringify(Object.fromEntries(entries));
+  }
+  return JSON.stringify(v);
+}
+
 /**
- * Publishes the saved draft as a new immutable release and activates it, in one
- * transaction. Idempotent: the same idempotency key returns the same release,
- * and publishing a draft identical to the active release returns that release.
+ * Publishes the saved draft (instructions, tools, rules, model) as a new
+ * immutable release and activates it, in one transaction.
  */
 export async function publishDraft(
   domain: string,
@@ -172,7 +299,7 @@ export async function publishDraft(
       }
     }
     const draftRow = (await client.query(
-      'SELECT revision, instructions FROM agent_config_drafts WHERE domain_slug = $1 FOR UPDATE',
+      'SELECT revision, instructions, tools_json, rules_json, model_json FROM agent_config_drafts WHERE domain_slug = $1 FOR UPDATE',
       [domain],
     )).rows[0];
     const activeRow = (await client.query(
@@ -181,6 +308,9 @@ export async function publishDraft(
       [domain],
     )).rows[0];
     const instructions: string = draftRow ? draftRow.instructions : (activeRow ? activeRow.instructions : await currentSkillInstructions(domain));
+    const tools = normalizeTools(draftRow ? draftRow.tools_json : activeRow?.tools_json);
+    const rules = normalizeRules(draftRow ? draftRow.rules_json : activeRow?.rules_json);
+    const model = normalizeModel(draftRow ? draftRow.model_json : activeRow?.model_json);
     const revision: number | null = draftRow ? Number(draftRow.revision) : null;
     if (options.expectedRevision != null && revision !== options.expectedRevision) {
       await client.query('ROLLBACK');
@@ -190,8 +320,13 @@ export async function publishDraft(
       await client.query('ROLLBACK');
       throw new Error('The draft has no instructions to publish.');
     }
-    if (activeRow && activeRow.instructions === instructions) {
-      // V1 knowledge: unchanged instructions still publish when the draft knowledge changed.
+    if (
+      activeRow
+      && activeRow.instructions === instructions
+      && stableJson(normalizeTools(activeRow.tools_json)) === stableJson(tools)
+      && stableJson(normalizeRules(activeRow.rules_json)) === stableJson(rules)
+      && stableJson(normalizeModel(activeRow.model_json)) === stableJson(model)
+    ) {
       if (!(await (await import('@/app/lib/v1-knowledge')).draftKnowledgeChanged(client, domain))) {
         await client.query('COMMIT');
         return mapRelease(activeRow);
@@ -202,9 +337,10 @@ export async function publishDraft(
       [domain],
     )).rows[0].v);
     const inserted = (await client.query(
-      `INSERT INTO agent_config_releases (domain_slug, version, instructions, draft_revision, idempotency_key, published_by, note)
-       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-      [domain, next, instructions, revision, options.idempotencyKey ?? null, userId, options.note ?? null],
+      `INSERT INTO agent_config_releases
+         (domain_slug, version, instructions, tools_json, rules_json, model_json, draft_revision, idempotency_key, published_by, note)
+       VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7, $8, $9, $10) RETURNING id`,
+      [domain, next, instructions, JSON.stringify(tools), JSON.stringify(rules), JSON.stringify(model), revision, options.idempotencyKey ?? null, userId, options.note ?? null],
     )).rows[0];
     await client.query(
       `INSERT INTO agent_config_state (domain_slug, active_release_id, updated_at) VALUES ($1, $2, NOW())
@@ -215,7 +351,6 @@ export async function publishDraft(
       `INSERT INTO agent_config_release_events (domain_slug, release_id, action, actor_id) VALUES ($1, $2, 'publish', $3)`,
       [domain, inserted.id, userId],
     );
-    // V1 knowledge: the release takes the draft knowledge revision. No-op while off.
     await (await import('@/app/lib/v1-knowledge')).attachKnowledgeOnPublish(client, domain, inserted.id);
     await client.query('COMMIT');
     invalidateActiveReleaseCache(domain);
@@ -266,6 +401,8 @@ export async function rollbackTo(domain: string, releaseId: string, userId: stri
 export interface ReleaseContext {
   /** Preview instructions for an admin test; never set for public requests. */
   previewInstructions?: string | null;
+  /** Preview tools/rules/model for an admin draft test; never set for public requests. */
+  previewConfig?: Partial<ReleaseBundleConfig> | null;
   releaseId: string | null;
 }
 
@@ -296,56 +433,122 @@ async function cachedActiveRelease(domain: string): Promise<Release | null> {
   return release;
 }
 
+export interface ResolvedReleaseRuntime {
+  instructions: string;
+  tools: Record<string, boolean>;
+  rules: ReleaseRules;
+  model: ReleaseModel;
+  releaseId: string | null;
+}
+
 /**
- * Instructions that replace the skill content for this answer, or null to keep
- * today's behavior. Records the release id in the request context.
+ * Resolves the full active release (or admin draft preview) for a managed
+ * domain. Returns null while ALLERAC_V1_RELEASES_ENABLED is off or for
+ * unmanaged domains so existing behavior is unchanged.
  */
-export async function resolveReleaseInstructions(domain: string): Promise<string | null> {
+export async function resolveReleaseRuntime(domain: string): Promise<ResolvedReleaseRuntime | null> {
   if (!isReleasesEnabled()) return null;
   const context = runtime.getStore();
-  if (context && typeof context.previewInstructions === 'string') return context.previewInstructions;
+  if (context && typeof context.previewInstructions === 'string') {
+    return {
+      instructions: context.previewInstructions,
+      tools: normalizeTools(context.previewConfig?.tools),
+      rules: normalizeRules(context.previewConfig?.rules),
+      model: normalizeModel(context.previewConfig?.model),
+      releaseId: null,
+    };
+  }
   try {
     const release = await cachedActiveRelease(domain);
     if (!release) return null;
     if (context) context.releaseId = release.id;
-    return release.instructions;
+    return {
+      instructions: release.instructions,
+      tools: release.tools,
+      rules: release.rules,
+      model: release.model,
+      releaseId: release.id,
+    };
   } catch (error) {
     console.error('[v1-releases] Could not read the active release of "%s":', domain, error);
     return null;
   }
 }
 
-/** Stores the release that produced an assistant message. Best effort. */
+/**
+ * Instructions that replace the skill content for this answer, or null to keep
+ * today's behavior. Records the release id in the request context.
+ */
+export async function resolveReleaseInstructions(domain: string): Promise<string | null> {
+  const rt = await resolveReleaseRuntime(domain);
+  return rt ? rt.instructions : null;
+}
+
+/** Builds a prompt rules block from release rules. Empty string when no rules are configured. */
+export function formatReleaseRulesBlock(rules: ReleaseRules): string {
+  const lines: string[] = [];
+  if (rules.language.trim()) {
+    lines.push(`- Language: Always reply in ${rules.language.trim()}.`);
+  }
+  if (rules.forbiddenTopics.trim()) {
+    lines.push(`- Forbidden topics (refuse politely if asked): ${rules.forbiddenTopics.trim()}`);
+  }
+  if (rules.ragOnly) {
+    lines.push('- Knowledge boundary: Answer ONLY using the provided knowledge base / RAG context. Do not invent facts outside the provided context.');
+  }
+  if (rules.dontKnowMessage.trim()) {
+    lines.push(`- When you do not know the answer or it is outside your knowledge base, reply with: "${rules.dontKnowMessage.trim()}"`);
+  }
+  if (lines.length === 0) return '';
+  return `\n\n## Agent Rules\n${lines.join('\n')}`;
+}
+
+/**
+ * Enforces a release's tool policy against the resolved tool list.
+ * Only filters when the policy explicitly names at least one tool; never adds
+ * tools outside the domain's allowed set.
+ */
+export function filterToolsByReleasePolicy<T extends { function?: { name?: string }; name?: string }>(
+  activeTools: T[],
+  toolsPolicy: Record<string, boolean>,
+): T[] {
+  const entries = Object.entries(toolsPolicy);
+  if (entries.length === 0) return activeTools;
+  const enabled = new Set(entries.filter(([, on]) => on === true).map(([k]) => k));
+  return activeTools.filter((t) => {
+    const name = t.function?.name ?? t.name ?? '';
+    return name ? enabled.has(name) : false;
+  });
+}
+
+/** True when a domain has an active release (so the skill file should not overwrite it). */
+export async function isManagedDomain(domain: string): Promise<boolean> {
+  if (!isReleasesEnabled()) return false;
+  try {
+    return (await cachedActiveRelease(domain)) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** Stamps the active release id on the latest saved assistant message of a conversation. */
 export async function recordMessageRelease(conversationId: string, releaseId: string | null): Promise<void> {
   if (!isReleasesEnabled() || !releaseId) return;
   try {
     await pool.query(
       `UPDATE chat_messages SET release_id = $2
-       WHERE id = (SELECT id FROM chat_messages WHERE conversation_id = $1 AND role = 'assistant' ORDER BY created_at DESC LIMIT 1)`,
+       WHERE id = (
+         SELECT id FROM chat_messages
+         WHERE conversation_id = $1 AND role = 'assistant'
+         ORDER BY created_at DESC LIMIT 1
+       )`,
       [conversationId, releaseId],
     );
   } catch (error) {
-    console.error('[v1-releases] Could not record the release of a message:', error);
+    console.error('[v1-releases] Could not record release_id on assistant message:', error);
   }
 }
 
-/** True when the system skill file of this domain must not overwrite the database. */
-export async function isManagedDomain(domain: string | null | undefined): Promise<boolean> {
-  if (!isReleasesEnabled() || !domain) return false;
-  try {
-    return (await getActiveRelease(domain)) !== null;
-  } catch (error) {
-    console.error('[v1-releases] Could not check whether "%s" is managed:', domain, error);
-    return false;
-  }
-}
-
-/**
- * Imports the domain's current skill text as release 1 and marks the domain
- * managed (decision D5). Idempotent: if the domain already has an active
- * release, returns it unchanged; if it has prior releases from an earlier
- * migration, reactivates the latest release.
- */
 export async function importSkillAsRelease(domain: string, userId: string | null): Promise<Release> {
   const client = await pool.connect();
   try {

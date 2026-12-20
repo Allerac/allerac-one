@@ -13,7 +13,7 @@ import { getActiveRelease, getDraft, isReleasesEnabled } from '@/app/lib/v1-rele
 import { isSystemAppsEnabled } from '@/app/lib/v1-system-apps';
 import { isTracesEnabled } from '@/app/lib/v1-traces';
 import { isKnowledgeEnabled } from '@/app/lib/v1-knowledge';
-import { resolveChatModel } from '@/app/services/llm/chat-model-resolver';
+import { findModel, resolveChatModel } from '@/app/services/llm/chat-model-resolver';
 import { MODELS } from '@/app/services/llm/models';
 import { randomBytes } from 'crypto';
 import { TOOL_REGISTRY } from '@/app/tools/tools';
@@ -100,11 +100,18 @@ export async function loadAgentHeaderData(unit: string, userId: string): Promise
   const period = monthKey(new Date(), tz);
 
   let currentModel: string | null = null;
-  try {
-    const resolved = await resolveChatModel({ userId, domainSlug: unit });
-    currentModel = `${resolved.modelId} (${resolved.provider})`;
-  } catch {
-    currentModel = null;
+  if (isReleasesEnabled()) {
+    const activeRel = await getActiveRelease(unit).catch(() => null);
+    const relModel = findModel(activeRel?.model?.primaryModelId);
+    if (relModel) currentModel = `${relModel.id} (${relModel.provider})`;
+  }
+  if (!currentModel) {
+    try {
+      const resolved = await resolveChatModel({ userId, domainSlug: unit });
+      currentModel = `${resolved.modelId} (${resolved.provider})`;
+    } catch {
+      currentModel = null;
+    }
   }
 
   const spendRow = (await pool.query(
@@ -295,7 +302,7 @@ export async function loadAgentOverviewData(unit: string): Promise<AgentOverview
   };
 }
 
-// Configure extras (tools, model, rules, skill id for improvement chat) --------
+// Configure metadata (skill id + catalogs; tools/rules/model live in versioned drafts/releases)
 
 export interface AgentRulesConfig {
   forbiddenTopics: string;
@@ -307,6 +314,7 @@ export interface AgentRulesConfig {
 
 export interface AgentConfigData {
   skillId: string | null;
+  resolvedDomainSlug: string;
   tools: Record<string, boolean>;
   toolCatalog: Array<{ name: string; label: string; description: string; group: string }>;
   model: {
@@ -320,100 +328,73 @@ export interface AgentConfigData {
   rules: AgentRulesConfig;
 }
 
-const DEFAULT_RULES: AgentRulesConfig = {
-  forbiddenTopics: '',
-  language: '',
-  piinoProtection: false,
-  dontKnowMessage: '',
-  ragOnly: false,
-};
-
-export async function loadAgentConfigData(domain: string, userId: string): Promise<AgentConfigData> {
-  const skillRow = (await pool.query(
-    'SELECT skill_id FROM domain_skill_defaults WHERE domain_slug = $1',
-    [domain],
+/**
+ * Resolves the linked default skill for a domain, normalizing hyphenated unit
+ * names (e.g. "allerac-web") to domain slugs (e.g. "alleracweb").
+ */
+export async function resolveDomainSkillId(domain: string): Promise<{ skillId: string | null; domainSlug: string }> {
+  const normalized = domain.replace(/-/g, '');
+  const dsd = (await pool.query(
+    `SELECT domain_slug, skill_id
+     FROM domain_skill_defaults
+     WHERE domain_slug = $1 OR replace(domain_slug, '-', '') = $2
+     ORDER BY (domain_slug = $1) DESC
+     LIMIT 1`,
+    [domain, normalized],
   ).catch(() => ({ rows: [] }))).rows[0];
-
-  const cfgRow = (await pool.query(
-    'SELECT tools_json, rules_json FROM agent_v1_config WHERE domain_slug = $1',
-    [domain],
+  if (dsd?.skill_id) {
+    return { skillId: String(dsd.skill_id), domainSlug: String(dsd.domain_slug) };
+  }
+  const sk = (await pool.query(
+    `SELECT id, name
+     FROM skills
+     WHERE name = $1 OR replace(name, '-', '') = $2
+     ORDER BY (name = $1) DESC
+     LIMIT 1`,
+    [domain, normalized],
   ).catch(() => ({ rows: [] }))).rows[0];
+  if (sk?.id) {
+    return { skillId: String(sk.id), domainSlug: String(sk.name) };
+  }
+  return { skillId: null, domainSlug: domain };
+}
 
-  const modelRow = (await pool.query(
-    'SELECT model_id, temperature, max_tokens FROM user_domain_model_settings WHERE user_id = $1 AND domain_slug = $2',
-    [userId, domain],
-  ).catch(() => ({ rows: [] }))).rows[0];
+export async function loadAgentConfigData(domain: string, _userId?: string): Promise<AgentConfigData> {
+  const [{ skillId, domainSlug }, draft, budgetRes] = await Promise.all([
+    resolveDomainSkillId(domain),
+    getDraft(domain).catch(() => null),
+    pool.query(
+      'SELECT monthly_spend_usd FROM domain_rate_limit_settings WHERE domain_slug = $1',
+      [domain],
+    ).catch(() => ({ rows: [] })),
+  ]);
 
-  const budgetRow = (await pool.query(
-    'SELECT monthly_spend_usd FROM domain_rate_limit_settings WHERE domain_slug = $1',
-    [domain],
-  ).catch(() => ({ rows: [] }))).rows[0];
-
-  const rawTools = (cfgRow?.tools_json ?? {}) as Record<string, unknown>;
+  const budgetRow = budgetRes.rows[0];
   const tools: Record<string, boolean> = {};
-  for (const t of TOOL_REGISTRY) tools[t.name] = rawTools[t.name] === true;
-
-  const rawRules = (cfgRow?.rules_json ?? {}) as Record<string, unknown>;
-  const rules: AgentRulesConfig = {
-    forbiddenTopics: typeof rawRules.forbiddenTopics === 'string' ? rawRules.forbiddenTopics : DEFAULT_RULES.forbiddenTopics,
-    language: typeof rawRules.language === 'string' ? rawRules.language : DEFAULT_RULES.language,
-    piinoProtection: rawRules.piinoProtection === true,
-    dontKnowMessage: typeof rawRules.dontKnowMessage === 'string' ? rawRules.dontKnowMessage : DEFAULT_RULES.dontKnowMessage,
-    ragOnly: rawRules.ragOnly === true,
-  };
+  for (const t of TOOL_REGISTRY) tools[t.name] = draft?.tools?.[t.name] === true;
 
   return {
-    skillId: skillRow?.skill_id ? String(skillRow.skill_id) : null,
+    skillId,
+    resolvedDomainSlug: domainSlug,
     tools,
     toolCatalog: TOOL_REGISTRY.map((t) => ({ name: t.name, label: t.label, description: t.description, group: t.group })),
     model: {
-      primaryModelId: modelRow?.model_id ? String(modelRow.model_id) : null,
+      primaryModelId: draft?.model?.primaryModelId ?? null,
       fallbackModelId: fallbackModelId(),
-      temperature: modelRow?.temperature == null ? null : Number(modelRow.temperature),
-      maxTokens: modelRow?.max_tokens == null ? null : Number(modelRow.max_tokens),
+      temperature: draft?.model?.temperature ?? null,
+      maxTokens: draft?.model?.maxTokens ?? null,
       budgetUsd: budgetRow?.monthly_spend_usd == null ? null : Number(budgetRow.monthly_spend_usd),
       availableModels: MODELS.map((m) => ({ id: m.id, name: m.name, provider: m.provider })),
     },
-    rules,
+    rules: draft?.rules ?? {
+      forbiddenTopics: '',
+      language: '',
+      piinoProtection: false,
+      dontKnowMessage: '',
+      ragOnly: false,
+    },
   };
 }
-
-export async function saveAgentConfigData(
-  domain: string,
-  userId: string,
-  input: {
-    tools?: Record<string, boolean>;
-    rules?: Partial<AgentRulesConfig>;
-    model?: { primaryModelId?: string | null; temperature?: number | null; maxTokens?: number | null };
-  },
-): Promise<AgentConfigData> {
-  if (input.tools || input.rules) {
-    const existing = await loadAgentConfigData(domain, userId);
-    const nextTools = input.tools ? { ...existing.tools, ...input.tools } : existing.tools;
-    const nextRules = input.rules ? { ...existing.rules, ...input.rules } : existing.rules;
-    await pool.query(
-      `INSERT INTO agent_v1_config (domain_slug, tools_json, rules_json, updated_by, updated_at)
-       VALUES ($1, $2::jsonb, $3::jsonb, $4, NOW())
-       ON CONFLICT (domain_slug) DO UPDATE
-         SET tools_json = EXCLUDED.tools_json, rules_json = EXCLUDED.rules_json,
-             updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
-      [domain, JSON.stringify(nextTools), JSON.stringify(nextRules), userId],
-    );
-  }
-  if (input.model && input.model.primaryModelId) {
-    await pool.query(
-      `INSERT INTO user_domain_model_settings (user_id, domain_slug, model_id, temperature, max_tokens, updated_at)
-       VALUES ($1, $2, $3, $4, $5, NOW())
-       ON CONFLICT (user_id, domain_slug) DO UPDATE
-         SET model_id = EXCLUDED.model_id, temperature = EXCLUDED.temperature,
-             max_tokens = EXCLUDED.max_tokens, updated_at = NOW()`,
-      [userId, domain, input.model.primaryModelId, input.model.temperature ?? null, input.model.maxTokens ?? null],
-    );
-  }
-  return loadAgentConfigData(domain, userId);
-}
-
-// Publish tab data -----------------------------------------------------------
 
 export interface AgentPublicApiKey {
   id: string;
@@ -593,6 +574,11 @@ export async function loadAgentPublishData(domain: string): Promise<AgentPublish
   const configDiffSummary: string[] = [];
   if (draft && active) {
     if (draftInstructions !== publishedInstructions) configDiffSummary.push('instructions');
+    if (JSON.stringify(draft.tools) !== JSON.stringify(active.tools)) configDiffSummary.push('tools');
+    if (JSON.stringify(draft.rules) !== JSON.stringify(active.rules)) configDiffSummary.push('rules');
+    if (JSON.stringify(draft.model) !== JSON.stringify(active.model)) configDiffSummary.push('model');
+  } else if (draft && !active && draft.revision > 0) {
+    configDiffSummary.push('unpublished initial draft');
   }
 
   return {

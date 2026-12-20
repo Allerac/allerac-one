@@ -4,8 +4,26 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import type { AgentConfigData, AgentRulesConfig } from '@/app/lib/v1-agent-page';
 
-interface Draft { domainSlug: string; revision: number; instructions: string; updatedAt: string | null }
-interface Release { id: string; version: number; instructions: string; publishedAt: string; active: boolean }
+interface ReleaseModel { primaryModelId: string | null; temperature: number | null; maxTokens: number | null }
+interface Draft {
+  domainSlug: string;
+  revision: number;
+  instructions: string;
+  tools: Record<string, boolean>;
+  rules: AgentRulesConfig;
+  model: ReleaseModel;
+  updatedAt: string | null;
+}
+interface Release {
+  id: string;
+  version: number;
+  instructions: string;
+  tools: Record<string, boolean>;
+  rules: AgentRulesConfig;
+  model: ReleaseModel;
+  publishedAt: string;
+  active: boolean;
+}
 interface ProposedChange { old: string; new: string; rationale: string }
 interface SkillChatTurn { role: 'user' | 'assistant'; content: string; changes?: ProposedChange[] }
 
@@ -13,12 +31,9 @@ const box: React.CSSProperties = { border: '1px solid #ccc', padding: 12, backgr
 const button: React.CSSProperties = { fontSize: 12, padding: '4px 10px', marginRight: 6 };
 
 /**
- * V1 Configure tab:
- * - Instructions editor + AI improvement chat (reusing /api/domains/skill-chat + history)
- * - Tools (server tools on/off)
- * - Model (primary model, inherited fallback, temperature, max tokens, read-only budget link)
- * - Rules (forbidden topics, language, PIIno placeholder, don't-know message, RAG-only)
- * - Save draft / Publish changes / Version history with rollback
+ * V1 Configure tab (decision D6):
+ * Instructions, Tools, Model, and Rules are versioned together in the agent's
+ * draft -> immutable release -> rollback lifecycle.
  */
 export default function V1Configure({ domain, spendHref = '/spend' }: { domain: string; spendHref?: string }) {
   const base = `/api/v1/manage/agents/${encodeURIComponent(domain)}`;
@@ -45,6 +60,16 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
   const [chatBusy, setChatBusy] = useState(false);
   const [chatNote, setChatNote] = useState('');
 
+  const hydrateFromDraft = (d: Draft) => {
+    setDraft(d);
+    setText(d.instructions);
+    setTools(d.tools ?? {});
+    setRules(d.rules ?? { forbiddenTopics: '', language: '', piinoProtection: false, dontKnowMessage: '', ragOnly: false });
+    setPrimaryModelId(d.model?.primaryModelId ?? '');
+    setTemperature(d.model?.temperature == null ? '' : String(d.model.temperature));
+    setMaxTokens(d.model?.maxTokens == null ? '' : String(d.model.maxTokens));
+  };
+
   const load = useCallback(async () => {
     const [relRes, cfgRes] = await Promise.all([
       fetch(`${base}/releases`, { cache: 'no-store' }),
@@ -52,20 +77,13 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
     ]);
     if (!relRes.ok) { setMessage(`Could not load releases (${relRes.status}).`); return; }
     const relBody = await relRes.json();
-    setDraft(relBody.data.draft);
-    setText(relBody.data.draft.instructions);
+    hydrateFromDraft(relBody.data.draft);
     setReleases(relBody.data.releases);
 
     if (cfgRes.ok) {
       const cfgBody = await cfgRes.json();
       const cfg: AgentConfigData = cfgBody.data.config;
       setConfig(cfg);
-      setTools(cfg.tools);
-      setRules(cfg.rules);
-      setPrimaryModelId(cfg.model.primaryModelId ?? cfg.model.availableModels[0]?.id ?? '');
-      setTemperature(cfg.model.temperature == null ? '' : String(cfg.model.temperature));
-      setMaxTokens(cfg.model.maxTokens == null ? '' : String(cfg.model.maxTokens));
-
       if (cfg.skillId) {
         const hRes = await fetch(`/api/domains/skill-chat/history?skillId=${encodeURIComponent(cfg.skillId)}`, { cache: 'no-store' });
         if (hRes.ok) {
@@ -86,26 +104,11 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
   const saveDraft = async () => {
     if (!draft) return;
     const res = await fetch(`${base}/draft`, {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ instructions: text, baseRevision: draft.revision }),
-    });
-    const body = await res.json();
-    if (res.status === 409) {
-      setMessage('The draft was changed elsewhere. The newer draft is shown.');
-      setDraft(body.error.details.draft);
-      setText(body.error.details.draft.instructions);
-      return;
-    }
-    if (!res.ok) { setMessage(`Save failed (${res.status}).`); return; }
-    setDraft(body.data.draft);
-    setMessage(`Draft saved (revision ${body.data.draft.revision}).`);
-  };
-
-  const saveSettings = async () => {
-    const res = await fetch(`${base}/config`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        instructions: text,
+        baseRevision: draft.revision,
         tools,
         rules,
         model: {
@@ -115,10 +118,15 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
         },
       }),
     });
-    if (!res.ok) { setMessage(`Settings save failed (${res.status}).`); return; }
     const body = await res.json();
-    setConfig(body.data.config);
-    setMessage('Tools, model, and rules saved.');
+    if (res.status === 409) {
+      setMessage('The draft was changed elsewhere. The newer draft is shown.');
+      hydrateFromDraft(body.error.details.draft);
+      return;
+    }
+    if (!res.ok) { setMessage(`Save failed (${res.status}).`); return; }
+    hydrateFromDraft(body.data.draft);
+    setMessage(`Draft saved (revision ${body.data.draft.revision}) — includes instructions, tools, model, and rules. Publish to make live.`);
   };
 
   const publish = async () => {
@@ -128,7 +136,7 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
     });
     const body = await res.json();
     if (!res.ok) { setMessage(body.error?.message ?? `Publish failed (${res.status}).`); return; }
-    setMessage(`Version ${body.data.release.version} is live.`);
+    setMessage(`Version ${body.data.release.version} is live (instructions, tools, model, and rules).`);
     await load();
   };
 
@@ -137,7 +145,7 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ releaseId }),
     });
     if (!res.ok) { setMessage(`Rollback failed (${res.status}).`); return; }
-    setMessage('Rolled back.');
+    setMessage('Rolled back active release (instructions, tools, model, and rules).');
     await load();
   };
 
@@ -159,7 +167,7 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           skillId: config.skillId,
-          domainSlug: domain,
+          domainSlug: config.resolvedDomainSlug || domain,
           model: selectedModel.id,
           provider: selectedModel.provider,
           history: chatHistory.slice(-18).map((t) => ({ role: t.role, content: t.content })),
@@ -203,13 +211,14 @@ ${change.new}` : change.new));
 
   return (
     <div data-testid="v1-configure" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <p style={{ fontSize: 12, color: '#444', margin: 0 }}>
+        Draft revision {draft?.revision ?? '-'} · Live: {active ? `version ${active.version}` : 'not published (skill file)'} ·
+        All sections below (Instructions, Tools, Model, Rules) are saved into the draft and go live together on Publish.
+      </p>
+
       {/* 1. Instructions + Improvement Chat */}
       <section style={box}>
-        <h2 style={{ fontSize: 15, margin: '0 0 6px' }}>1. Instructions</h2>
-        <p style={{ fontSize: 12, color: '#555', margin: '0 0 10px' }}>
-          Draft revision {draft?.revision ?? '-'} · Live: {active ? `version ${active.version}` : 'not published (skill file)'}
-        </p>
-
+        <h2 style={{ fontSize: 15, margin: '0 0 8px' }}>1. Instructions</h2>
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(320px, 1.3fr) minmax(260px, 1fr)', gap: 14 }}>
           <div>
             <label htmlFor="v1-instructions" style={{ display: 'block', fontSize: 12, fontWeight: 'bold', marginBottom: 4 }}>
@@ -224,10 +233,6 @@ ${change.new}` : change.new));
               rows={16}
               style={{ width: '100%', fontFamily: 'monospace', fontSize: 12, boxSizing: 'border-box' }}
             />
-            <div style={{ marginTop: 8 }}>
-              <button type="button" style={button} onClick={() => void saveDraft()}>Save draft</button>
-              <button type="button" style={button} onClick={() => void publish()}>Publish changes</button>
-            </div>
           </div>
 
           <div data-testid="v1-improvement-chat" style={{ border: '1px solid #ddd', padding: 10, display: 'flex', flexDirection: 'column', maxHeight: 420 }}>
@@ -285,7 +290,10 @@ ${change.new}` : change.new));
 
       {/* 2. Tools */}
       <section data-testid="v1-configure-tools" style={box}>
-        <h2 style={{ fontSize: 15, margin: '0 0 8px' }}>2. Tools</h2>
+        <h2 style={{ fontSize: 15, margin: '0 0 6px' }}>2. Tools (versioned in draft/release)</h2>
+        <p style={{ fontSize: 12, color: '#555', margin: '0 0 8px' }}>
+          Leave all unchecked to keep domain defaults, or toggle specific tools on to enforce an explicit tool policy on publish.
+        </p>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 8 }}>
           {(config?.toolCatalog ?? []).map((t) => (
             <label key={t.name} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', border: '1px solid #eee', padding: 8, fontSize: 12 }}>
@@ -305,11 +313,12 @@ ${change.new}` : change.new));
 
       {/* 3. Model */}
       <section data-testid="v1-configure-model" style={box}>
-        <h2 style={{ fontSize: 15, margin: '0 0 8px' }}>3. Model</h2>
+        <h2 style={{ fontSize: 15, margin: '0 0 8px' }}>3. Model (agent release setting)</h2>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10, fontSize: 12 }}>
           <label>
             <div style={{ fontWeight: 'bold', marginBottom: 4 }}>Primary model</div>
             <select value={primaryModelId} onChange={(e) => setPrimaryModelId(e.target.value)} style={{ width: '100%', padding: 4, fontSize: 12 }}>
+              <option value="">(Inherit account / Unit default)</option>
               {(config?.model.availableModels ?? []).map((m) => (
                 <option key={m.id} value={m.id}>{m.name} ({m.provider})</option>
               ))}
@@ -339,7 +348,7 @@ ${change.new}` : change.new));
 
       {/* 4. Rules */}
       <section data-testid="v1-configure-rules" style={box}>
-        <h2 style={{ fontSize: 15, margin: '0 0 8px' }}>4. Rules</h2>
+        <h2 style={{ fontSize: 15, margin: '0 0 8px' }}>4. Rules (enforced in published release &amp; draft test)</h2>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10, fontSize: 12 }}>
           <label>
             <div style={{ fontWeight: 'bold', marginBottom: 4 }}>Forbidden topics</div>
@@ -364,12 +373,14 @@ ${change.new}` : change.new));
             </label>
           </div>
         </div>
-        <div style={{ marginTop: 10 }}>
-          <button type="button" data-testid="v1-save-settings" style={button} onClick={() => void saveSettings()}>Save tools, model &amp; rules</button>
-        </div>
       </section>
 
-      {message && <p data-testid="v1-configure-message" style={{ fontSize: 12, margin: 0 }}>{message}</p>}
+      {/* Draft / Publish footer */}
+      <section style={{ ...box, background: '#fafafa', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <button type="button" data-testid="v1-save-draft" style={button} onClick={() => void saveDraft()}>Save draft</button>
+        <button type="button" data-testid="v1-publish-changes" style={button} onClick={() => void publish()}>Publish changes</button>
+        {message && <span data-testid="v1-configure-message" style={{ fontSize: 12 }}>{message}</span>}
+      </section>
 
       {/* Version history */}
       <section style={box}>
@@ -380,6 +391,9 @@ ${change.new}` : change.new));
               <tr key={r.id}>
                 <td style={{ padding: '3px 12px 3px 0' }}>Version {r.version}{r.active ? ' (live)' : ''}</td>
                 <td style={{ padding: '3px 12px 3px 0' }}>{new Date(r.publishedAt).toISOString().slice(0, 16).replace('T', ' ')}</td>
+                <td style={{ padding: '3px 12px 3px 0', color: '#555' }}>
+                  {r.model?.primaryModelId ? `model: ${r.model.primaryModelId}` : 'default model'}
+                </td>
                 <td>{!r.active && <button type="button" style={button} onClick={() => void rollback(r.id)}>Roll back</button>}</td>
               </tr>
             ))}

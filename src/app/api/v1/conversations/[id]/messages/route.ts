@@ -1,5 +1,5 @@
 import { runWithTrace } from '@/app/lib/v1-traces';
-import { runWithReleaseContext } from '@/app/lib/v1-releases';
+import { isReleasesEnabled, resolveReleaseRuntime, runWithReleaseContext } from '@/app/lib/v1-releases';
 import { getAgentPause, isAgentPauseEnabled } from '@/app/lib/v1-agent-page';
 import { cookies } from 'next/headers';
 import { z } from 'zod';
@@ -21,7 +21,7 @@ import {
 } from '@/app/services/chat/chat-execution.service';
 import { ChatProviderConfigurationError } from '@/app/services/chat/chat-runtime-context';
 import { acquireOperationLimit } from '@/app/lib/operation-limiter';
-import { NoChatModelError, resolveChatModel } from '@/app/services/llm/chat-model-resolver';
+import { findModel, NoChatModelError, resolveChatModel } from '@/app/services/llm/chat-model-resolver';
 import { PUBLIC_DOMAINS } from '@/app/services/chat/chat-tool-registry';
 import { UserSettingsService } from '@/app/services/user/user-settings.service';
 import { domainRateLimitSettingsService } from '@/app/services/domains/domain-rate-limit-settings.service';
@@ -224,6 +224,14 @@ async function postMessage(request: Request, context: RouteContext, budget: Budg
 
     let modelId = parsed.data.model;
     let provider = parsed.data.provider;
+    if ((!modelId || !provider) && isReleasesEnabled()) {
+      const releaseRuntime = await resolveReleaseRuntime(domain);
+      const releaseModel = findModel(releaseRuntime?.model?.primaryModelId);
+      if (releaseModel) {
+        modelId = releaseModel.id;
+        provider = releaseModel.provider as typeof provider;
+      }
+    }
     if (!modelId || !provider) {
       // No model named: the account's configured one (domain model → main model
       // → the Unit's default; see services/llm/chat-model-resolver.ts).

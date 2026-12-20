@@ -3,11 +3,11 @@ import { runWithKeyAttribution } from '@/app/lib/v1-attribution';
 import { z } from 'zod';
 import pool from '@/app/clients/db';
 import { apiAuthError, apiData, apiError, apiInternalError } from '../../../../_lib/responses';
-import { getDraft, runWithReleaseContext } from '@/app/lib/v1-releases';
+import { getActiveRelease, getDraft, runWithReleaseContext } from '@/app/lib/v1-releases';
 import { requireReleaseAdmin } from '../_lib';
 import { ChatService } from '@/app/services/database/chat.service';
 import { executeChatMessage } from '@/app/services/chat/chat-execution.service';
-import { NoChatModelError, resolveChatModel } from '@/app/services/llm/chat-model-resolver';
+import { findModel, NoChatModelError, resolveChatModel } from '@/app/services/llm/chat-model-resolver';
 import type { ChatProvider } from '@/app/services/chat/chat-request-parser';
 
 export const dynamic = 'force-dynamic';
@@ -26,9 +26,9 @@ const previewSchema = z.object({
 const chatService = new ChatService();
 
 /**
- * Admin test of the draft (or published release) through the same chat pipeline.
- * Session admins only; public keys cannot reach it. Test spend is tagged source='test'.
- * The preview never changes the draft or the active release.
+ * Admin test of the draft (or published release) through the same chat pipeline,
+ * enforcing the versioned instructions, tools, rules, and model.
+ * Session admins only; test spend is tagged source='test'.
  */
 export async function POST(request: Request, context: Context): Promise<Response> {
   try {
@@ -38,15 +38,27 @@ export async function POST(request: Request, context: Context): Promise<Response
     const parsed = previewSchema.safeParse(await request.json());
     if (!parsed.success) return apiError('validation_error', 'Invalid preview payload', 400, parsed.error.flatten());
 
+    const mode = parsed.data.mode ?? 'draft';
+    const draft = mode === 'draft' ? await getDraft(domain) : null;
+    const activeRelease = mode === 'published' ? await getActiveRelease(domain) : null;
+    const configuredReleaseModel = findModel(
+      mode === 'draft' ? draft?.model?.primaryModelId : activeRelease?.model?.primaryModelId,
+    );
+
     let modelId: string;
     let provider: ChatProvider;
-    try {
-      const configured = await resolveChatModel({ userId: admin.id, domainSlug: domain });
-      modelId = configured.modelId;
-      provider = configured.provider as ChatProvider;
-    } catch (error) {
-      if (!(error instanceof NoChatModelError)) throw error;
-      return apiError('provider_not_configured', error.message, 422);
+    if (configuredReleaseModel) {
+      modelId = configuredReleaseModel.id;
+      provider = configuredReleaseModel.provider as ChatProvider;
+    } else {
+      try {
+        const configured = await resolveChatModel({ userId: admin.id, domainSlug: domain });
+        modelId = configured.modelId;
+        provider = configured.provider as ChatProvider;
+      } catch (error) {
+        if (!(error instanceof NoChatModelError)) throw error;
+        return apiError('provider_not_configured', error.message, 422);
+      }
     }
 
     let conversationId = parsed.data.conversationId;
@@ -57,14 +69,16 @@ export async function POST(request: Request, context: Context): Promise<Response
       conversationId = await chatService.createConversation(admin.id, `Test: ${domain}`, domain);
     }
 
-    const mode = parsed.data.mode ?? 'draft';
     const previewInstructions = mode === 'draft'
-      ? (parsed.data.instructions ?? (await getDraft(domain)).instructions)
+      ? (parsed.data.instructions ?? draft!.instructions)
+      : undefined;
+    const previewConfig = mode === 'draft' && draft
+      ? { tools: draft.tools, rules: draft.rules, model: draft.model }
       : undefined;
 
     const result = await runWithKeyAttribution({ apiKeyId: null, source: 'test' }, () =>
       runWithTrace(domain, () =>
-        runWithReleaseContext({ previewInstructions, releaseId: null }, () =>
+        runWithReleaseContext({ previewInstructions, previewConfig, releaseId: null }, () =>
           executeChatMessage({
             user: { id: admin.id, email: '', name: '', is_admin: true, created_at: new Date() },
             conversationId: conversationId!,
