@@ -1,7 +1,7 @@
 'use client';
 
 import type { V1Agent, V1DesktopData } from '@/app/lib/v1-desktop';
-import { V1_SYSTEM_APPS, agentHref } from '@/app/lib/v1-apps';
+import { V1_SYSTEM_APPS, agentHref, systemAppHref } from '@/app/lib/v1-apps';
 import { BADGE_COLORS, agentBadge, formatAge, formatUsd } from './v1-format';
 
 const UNAVAILABLE: Record<string, string> = {
@@ -123,7 +123,7 @@ export default function V1Desktop({ data }: { data: V1DesktopData }) {
             key={app.id}
             type="button"
             data-testid={`v1-app-${app.id}`}
-            onClick={() => openPage(app.href)}
+            onClick={() => openPage(systemAppHref(app, data.systemAppsEnabled))}
             title={`${app.label} — click to open`}
             style={iconButton}
           >

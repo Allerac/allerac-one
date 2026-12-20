@@ -4,6 +4,7 @@
  * writes, queries another Unit or reaches the network.
  */
 import { isBudgetFallbackEnabled } from '@/app/lib/v1-budget';
+import { isSystemAppsEnabled } from '@/app/lib/v1-system-apps';
 import {
   readUnitsInventory,
   serverDisplayName,
@@ -40,6 +41,8 @@ export interface V1DesktopData {
   todayUsd?: number | null;
   /** Units that are not running or not reachable in the snapshot. */
   alerts: Array<{ unit: string; reason: string }>;
+  /** True when ALLERAC_V1_SYSTEM_APPS_ENABLED is "true". */
+  systemAppsEnabled?: boolean;
 }
 
 export async function loadV1DesktopData(
@@ -58,6 +61,7 @@ export async function loadV1DesktopData(
       last24hUsd: null,
       todayUsd: null,
       alerts: [],
+      systemAppsEnabled: isSystemAppsEnabled(env),
     };
   }
 
@@ -95,5 +99,6 @@ export async function loadV1DesktopData(
       ? all.reduce((sum, a) => sum + (a.todayUsd ?? 0), 0)
       : null,
     alerts,
+    systemAppsEnabled: isSystemAppsEnabled(env),
   };
 }

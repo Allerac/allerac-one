@@ -4,11 +4,14 @@ import { PUBLIC_DOMAINS } from '@/app/services/chat/chat-tool-registry';
 import { filterEnabledDomainSlugs } from '@/modules/registry';
 import { isUnitsViewEnabled } from '@/app/lib/units-inventory';
 import LogsClient from './LogsClient';
+import { isV1UiEnabled } from '@/app/lib/v1-ui';
+import { isSystemAppsEnabled } from '@/app/lib/v1-system-apps';
+import V1ServerMonitorSummary from '@/app/components/v1/V1ServerMonitorSummary';
 
 export default async function LogsPage() {
   const user = await requireAdmin();
 
-  return (
+  const logs = (
     <LogsClient
       userId={String(user.id)}
       MODELS={MODELS}
@@ -20,4 +23,15 @@ export default async function LogsPage() {
       showUnitsTab={isUnitsViewEnabled()}
     />
   );
+
+  if (isV1UiEnabled() && isSystemAppsEnabled()) {
+    return (
+      <>
+        <V1ServerMonitorSummary />
+        {logs}
+      </>
+    );
+  }
+
+  return logs;
 }

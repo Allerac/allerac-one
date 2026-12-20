@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import type { V1DesktopData } from '@/app/lib/v1-desktop';
-import { V1_SYSTEM_APPS, agentHref } from '@/app/lib/v1-apps';
+import { V1_SYSTEM_APPS, agentHref, systemAppHref } from '@/app/lib/v1-apps';
 import { formatUsd } from './v1-format';
 
 const RAISED = '#ffffff #808080 #808080 #ffffff';
@@ -87,7 +87,7 @@ export default function V1Taskbar({ data, onLogout }: Props) {
             <div style={{ height: 1, background: '#808080', margin: '4px 8px', borderBottom: '1px solid #fff' }} />
             {data.agents.map((agent) => menuItem(`agent-${agent.name}`, '🤖', agent.name, () => openPage(agentHref(agent.name))))}
             <div style={{ height: 1, background: '#808080', margin: '4px 8px', borderBottom: '1px solid #fff' }} />
-            {V1_SYSTEM_APPS.map((app) => menuItem(`app-${app.id}`, app.icon, app.label, () => openPage(app.href)))}
+            {V1_SYSTEM_APPS.map((app) => menuItem(`app-${app.id}`, app.icon, app.label, () => openPage(systemAppHref(app, data.systemAppsEnabled))))}
             <div style={{ height: 1, background: '#808080', margin: '4px 8px', borderBottom: '1px solid #fff' }} />
             {menuItem('logout', '🔌', 'Shut Down...', onLogout)}
           </div>
