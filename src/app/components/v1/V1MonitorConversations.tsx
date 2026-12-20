@@ -6,6 +6,19 @@ import V1TracePanel, { type V1TraceRecord } from './V1TracePanel';
 interface Conversation { id: string; title: string; messageCount: number; lastMessageAt: string | null; flagged: boolean; errors: number; costUsd: number | null; apiKeyId: string | null }
 interface Message { id: string; role: string; content: string; createdAt: string | null; flagId: string | null; flagNote: string | null; sentToImprovementAt: string | null; releaseId: string | null }
 interface ApiKeyOption { id: string; name: string; prefix?: string }
+interface MonitorMetrics {
+  days: number;
+  timeZone: string;
+  conversations: number;
+  spendWindowUsd: number;
+  spend30dUsd: number;
+  avgResponseMs: number | null;
+  p95ResponseMs: number | null;
+  errors: number;
+  errorRatePct: number | null;
+  flagged: number;
+  daily: Array<{ day: string; conversations: number; spendUsd: number; avgResponseMs: number | null; errors: number }>;
+}
 
 const button: React.CSSProperties = { fontSize: 12, padding: '2px 8px', marginRight: 6 };
 
@@ -20,6 +33,7 @@ export default function V1MonitorConversations({ domain, initialConversationId =
   const [messages, setMessages] = useState<Message[]>([]);
   const [traces, setTraces] = useState<V1TraceRecord[]>([]);
   const [status, setStatus] = useState('');
+  const [metrics, setMetrics] = useState<MonitorMetrics | null>(null);
 
   const loadList = useCallback(async () => {
     const q = new URLSearchParams({ domain });
@@ -41,6 +55,16 @@ export default function V1MonitorConversations({ domain, initialConversationId =
   }, [domain]);
 
   useEffect(() => { const t = setTimeout(() => { void loadList(); }, 0); return () => clearTimeout(t); }, [loadList]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      void fetch(`/api/v1/monitor/metrics?domain=${encodeURIComponent(domain)}&days=7`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((b) => { if (b?.data?.metrics) setMetrics(b.data.metrics); })
+        .catch(() => {});
+    }, 0);
+    return () => clearTimeout(t);
+  }, [domain]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -87,6 +111,62 @@ export default function V1MonitorConversations({ domain, initialConversationId =
 
   return (
     <div data-testid="v1-monitor" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {metrics && (
+        <section data-testid="v1-monitor-metrics" style={{ border: '1px solid #ccc', padding: 10, background: '#fafafa' }}>
+          <h2 style={{ fontSize: 14, margin: '0 0 8px' }}>Metrics (last {metrics.days} days · {metrics.timeZone})</h2>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8, fontSize: 12 }}>
+            <div style={{ border: '1px solid #ddd', background: '#fff', padding: 8 }}>
+              <div style={{ color: '#555' }}>Conversations</div>
+              <strong style={{ fontSize: 15 }}>{metrics.conversations}</strong>
+            </div>
+            <div style={{ border: '1px solid #ddd', background: '#fff', padding: 8 }}>
+              <div style={{ color: '#555' }}>Spend (7d / 30d)</div>
+              <strong style={{ fontSize: 15 }}>${metrics.spendWindowUsd.toFixed(4)} / ${metrics.spend30dUsd.toFixed(4)}</strong>
+            </div>
+            <div style={{ border: '1px solid #ddd', background: '#fff', padding: 8 }}>
+              <div style={{ color: '#555' }}>Response time (avg / p95)</div>
+              <strong style={{ fontSize: 15 }}>
+                {metrics.avgResponseMs != null ? `${metrics.avgResponseMs} ms` : 'n/a'}
+                {metrics.p95ResponseMs != null ? ` / ${metrics.p95ResponseMs} ms` : ''}
+              </strong>
+            </div>
+            <div style={{ border: '1px solid #ddd', background: '#fff', padding: 8 }}>
+              <div style={{ color: '#555' }}>Errors (7d)</div>
+              <strong style={{ fontSize: 15 }}>
+                {metrics.errors}{metrics.errorRatePct != null ? ` (${metrics.errorRatePct}%)` : ''}
+              </strong>
+            </div>
+            <div style={{ border: '1px solid #ddd', background: '#fff', padding: 8 }}>
+              <div style={{ color: '#555' }}>Flagged answers (7d)</div>
+              <strong style={{ fontSize: 15 }}>{metrics.flagged}</strong>
+            </div>
+          </div>
+          {metrics.daily.length > 0 && (
+            <table style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse', marginTop: 8 }}>
+              <thead>
+                <tr style={{ textAlign: 'left', borderBottom: '1px solid #ccc' }}>
+                  <th style={{ padding: '3px 8px 3px 0' }}>Day</th>
+                  <th style={{ padding: '3px 8px' }}>Conversations</th>
+                  <th style={{ padding: '3px 8px' }}>Spend</th>
+                  <th style={{ padding: '3px 8px' }}>Avg latency</th>
+                  <th style={{ padding: '3px 0' }}>Errors</th>
+                </tr>
+              </thead>
+              <tbody>
+                {metrics.daily.map((d) => (
+                  <tr key={d.day} style={{ borderBottom: '1px solid #eee' }}>
+                    <td style={{ padding: '3px 8px 3px 0' }}>{d.day}</td>
+                    <td style={{ padding: '3px 8px' }}>{d.conversations}</td>
+                    <td style={{ padding: '3px 8px' }}>${d.spendUsd.toFixed(4)}</td>
+                    <td style={{ padding: '3px 8px' }}>{d.avgResponseMs != null ? `${d.avgResponseMs} ms` : 'n/a'}</td>
+                    <td style={{ padding: '3px 0' }}>{d.errors}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </section>
+      )}
       <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
         <section style={{ width: '38%', border: '1px solid #888', padding: 8 }}>
           <h2 style={{ fontSize: 15, margin: '0 0 8px' }}>Conversations</h2>
@@ -148,8 +228,8 @@ export default function V1MonitorConversations({ domain, initialConversationId =
       </div>
 
       <p style={{ fontSize: 12, color: '#555', margin: 0 }}>
-        Monitor currently includes Conversations, traces, flags, and API key / error / flagged filters.
-        Not yet implemented in this slice: Metrics charts, per-agent Logs viewer, and Benchmark (V1.1).
+        Monitor includes per-agent Metrics (7d/30d), Conversations, traces, flags, and API key / error / flagged filters.
+        Not yet implemented in this slice: per-agent Logs viewer (see Server monitor /logs) and Benchmark (V1.1).
       </p>
     </div>
   );

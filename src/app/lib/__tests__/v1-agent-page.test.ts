@@ -31,6 +31,7 @@ import { GET as getPause, PUT as putPause } from '@/app/api/v1/manage/agents/[do
 import { POST as postPublishCheck } from '@/app/api/v1/manage/agents/[domain]/publish-check/route';
 import { GET as getConfig } from '@/app/api/v1/manage/agents/[domain]/config/route';
 import { GET as getKeys, POST as postKey } from '@/app/api/v1/manage/agents/[domain]/keys/route';
+import { GET as getMonitorMetrics } from '@/app/api/v1/monitor/metrics/route';
 
 describe('V1 agent page flags off & pure runtime helpers', () => {
   const saved = { ...process.env };
@@ -58,6 +59,7 @@ describe('V1 agent page flags off & pure runtime helpers', () => {
     expect((await getConfig(new Request('http://localhost/x'), ctx)).status).toBe(404);
     expect((await getKeys(new Request('http://localhost/x'), ctx)).status).toBe(404);
     expect((await postKey(new Request('http://localhost/x', { method: 'POST', body: JSON.stringify({ name: 'k' }) }), ctx)).status).toBe(404);
+    expect((await getMonitorMetrics(new Request('http://localhost/api/v1/monitor/metrics?domain=alleracweb'))).status).toBe(404);
   });
 
   test('formatReleaseRulesBlock and filterToolsByReleasePolicy enforce configured rules & tools', () => {
