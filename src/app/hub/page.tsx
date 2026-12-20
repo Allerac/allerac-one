@@ -4,10 +4,18 @@ import { getUserAccessibleDomains } from '@/app/actions/domains';
 import pool from '@/app/clients/db';
 import { isGrampeadorEnabled } from '@/app/actions/clippy';
 import { isLegacyDomainsEnabled } from '@/lib/legacy-domains';
+import { isV1UiEnabled } from '@/app/lib/v1-ui';
+import { loadV1DesktopData } from '@/app/lib/v1-desktop';
+import V1Desktop from '@/app/components/v1/V1Desktop';
 
 /** The domain tile hub (former home page), admins only. */
 export default async function HubPage() {
   const user = await requireAdmin();
+
+  // V1 admin desktop: agents from the Units inventory plus system apps.
+  if (isV1UiEnabled()) {
+    return <V1Desktop data={await loadV1DesktopData()} />;
+  }
 
   let completedHubTour = false;
   let allowedDomains: string[] = [];
