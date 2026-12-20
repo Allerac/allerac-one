@@ -1,6 +1,7 @@
 // Metrics service for tracking API calls, tokens usage, and performance
 
 import { currentKeyAttribution } from '@/app/lib/v1-attribution';
+import { currentReleaseContext } from '@/app/lib/v1-releases';
 import pool from '@/app/clients/db';
 import { catalogRates, isFreeProvider, type PriceSource } from '@/app/services/llm/pricing';
 
@@ -77,8 +78,10 @@ export class MetricsService {
   async logTokenUsage(entry: TokenUsageEntry): Promise<void> {
     // V1 per-key attribution (migration 166), only inside an attributed API request.
     const attribution = currentKeyAttribution();
-    const attributionColumns = attribution ? ', api_key_id, usage_source' : '';
-    const attributionValues = attribution ? ', $18, $19' : '';
+    // V1 preview runs are tagged as test usage (migration 166 column).
+    const previewTest = typeof currentReleaseContext()?.previewInstructions === 'string';
+    const attributionColumns = attribution ? ', api_key_id, usage_source' : previewTest ? ', usage_source' : '';
+    const attributionValues = attribution ? ', $18, $19' : previewTest ? ', $18' : '';
     try {
       await pool.query(
         `INSERT INTO tokens_usage (
@@ -105,7 +108,7 @@ export class MetricsService {
           entry.cost_status ?? null,
           entry.purpose ?? null,
           entry.domain_slug ?? null,
-          ...(attribution ? [attribution.apiKeyId, attribution.source] : []),
+          ...(attribution ? [attribution.apiKeyId, previewTest ? 'test' : attribution.source] : previewTest ? ['test'] : []),
         ]
       );
     } catch (err) {

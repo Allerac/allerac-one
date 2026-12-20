@@ -3,7 +3,9 @@ import { apiAuthError, apiData, apiError, apiInternalError } from '../../_lib/re
 import { readBuildInfo } from '@/app/lib/build-info';
 import {
   adminRefFromRequest,
+  currentControlPlaneKeyId,
   isControlPlaneEnabled,
+  runWithControlPlaneKey,
   isControlPlaneKind,
   writeControlPlaneAudit,
 } from '@/app/lib/v1-control-plane';
@@ -16,6 +18,10 @@ export const dynamic = 'force-dynamic';
  * 404 while ALLERAC_V1_CONTROL_PLANE_ENABLED is not "true".
  */
 export async function GET(request: Request): Promise<Response> {
+  return runWithControlPlaneKey(() => handleStatus(request));
+}
+
+async function handleStatus(request: Request): Promise<Response> {
   if (!isControlPlaneEnabled()) return apiError('not_found', 'Not found', 404);
   // The management path accepts control-plane keys only, never a browser session.
   if (!request.headers.get('authorization')?.toLowerCase().startsWith('bearer ')) {
@@ -29,7 +35,7 @@ export async function GET(request: Request): Promise<Response> {
     if (principal.type !== 'service' || !isControlPlaneKind(principal.principal.kind)) {
       await writeControlPlaneAudit({
         principalId: principal.type === 'service' ? principal.principal.id : null,
-        keyId: null,
+        keyId: currentControlPlaneKeyId(),
         adminRef,
         scope: 'manage:status',
         operation: 'status',
@@ -43,7 +49,7 @@ export async function GET(request: Request): Promise<Response> {
     const buildInfo = await readBuildInfo();
     await writeControlPlaneAudit({
       principalId,
-      keyId: null,
+      keyId: currentControlPlaneKeyId(),
       adminRef,
       scope: 'manage:status',
       operation: 'status',
@@ -63,7 +69,7 @@ export async function GET(request: Request): Promise<Response> {
     if (authError) {
       await writeControlPlaneAudit({
         principalId,
-        keyId: null,
+        keyId: currentControlPlaneKeyId(),
         adminRef,
         scope: 'manage:status',
         operation: 'status',

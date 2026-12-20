@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'async_hooks';
 /**
  * V1 control-plane principal kind and management scopes (decision D2).
  *
@@ -12,6 +13,7 @@
  *   creation or at request time.
  * - Management calls are written to control_plane_audit_log (migration 167).
  */
+
 
 export const CONTROL_PLANE_KIND = 'control-plane';
 
@@ -90,4 +92,22 @@ export async function writeControlPlaneAudit(entry: ControlPlaneAuditEntry): Pro
 export function adminRefFromRequest(request: Request): string | null {
   const value = request.headers.get('x-allerac-admin')?.trim();
   return value && /^[A-Za-z0-9@._:+-]{1,120}$/.test(value) ? value : null;
+}
+
+/** Key id of the control-plane key that authenticated the current management request. */
+const keyStorage = new AsyncLocalStorage<{ keyId: string | null }>();
+
+export function runWithControlPlaneKey<T>(fn: () => Promise<T>): Promise<T> {
+  if (!isControlPlaneEnabled()) return fn();
+  return keyStorage.run({ keyId: null }, fn);
+}
+
+/** Called by API key validation once a key is authenticated. No-op outside a management request. */
+export function noteControlPlaneKey(keyId: string): void {
+  const store = keyStorage.getStore();
+  if (store) store.keyId = keyId;
+}
+
+export function currentControlPlaneKeyId(): string | null {
+  return keyStorage.getStore()?.keyId ?? null;
 }

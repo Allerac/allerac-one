@@ -2,6 +2,8 @@ import { notFound } from 'next/navigation';
 import { requireAdmin } from '@/app/lib/domain-access';
 import { isV1UiEnabled } from '@/app/lib/v1-ui';
 import { loadV1DesktopData } from '@/app/lib/v1-desktop';
+import V1Configure from '@/app/components/v1/V1Configure';
+import { isReleasesEnabled } from '@/app/lib/v1-releases';
 import { agentBadge, formatAge, formatUsd } from '@/app/components/v1/v1-format';
 
 export const dynamic = 'force-dynamic';
@@ -46,6 +48,7 @@ export default async function V1AgentPage({ params }: { params: Promise<{ unit: 
         </tbody>
       </table>
       <p style={{ fontSize: 12, color: '#555', marginTop: 16 }}>The agent tabs (Overview, Test, Configure, Knowledge, Publish, Monitor) arrive in later slices.</p>
+      {isReleasesEnabled() && <V1Configure domain={agent.name} />}
     </main>
   );
 }

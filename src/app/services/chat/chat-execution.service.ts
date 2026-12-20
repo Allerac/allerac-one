@@ -1,3 +1,4 @@
+import { currentReleaseContext, recordMessageRelease, resolveReleaseInstructions } from '@/app/lib/v1-releases';
 import { resolveTimeZone } from '@/app/lib/timezone';
 import { acquireConversationLock, loadPrimaryPromptHistory, scheduleCompaction, type Summarize } from './primary-conversation';
 import { makeSegmentSummarizer } from './segment-summarizer';
@@ -179,7 +180,12 @@ async function executeChatTurn(
   }
 
   let skillContent = '';
-  if (activeSkill) {
+  // V1 releases: a managed domain answers with its active release (or an admin
+  // preview), never with the skill file content. Null while the flag is off.
+  const releaseInstructions = await resolveReleaseInstructions(input.domain);
+  if (releaseInstructions !== null) {
+    skillContent = releaseInstructions;
+  } else if (activeSkill) {
     try {
       // Public skills get only their reviewed static content. Enrichment can
       // append account-scoped learned memories or documents.
@@ -208,6 +214,7 @@ async function executeChatTurn(
     postContext: isPublicDomain ? undefined : input.postContext,
     activeSkill,
     skillContent,
+    releaseInstructions: releaseInstructions !== null,
     relevantContext,
     unitIdentity: bot
       ? botSoulIdentity(bot, await loadUnitProfile(), await listUnitAgents())
@@ -268,6 +275,8 @@ async function executeChatTurn(
   if (!savedAssistantMessage.success) {
     throw new ChatMessagePersistenceError('Failed to save assistant message');
   }
+
+  await recordMessageRelease(input.conversationId, currentReleaseContext()?.releaseId ?? null);
 
   if (activeSkill) {
     try {

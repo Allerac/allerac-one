@@ -22,6 +22,8 @@ export interface PromptBuilderInput {
   postContext?: string;
   activeSkill?: Skill | null;
   skillContent?: string;
+  /** V1: skillContent holds published or preview instructions (releases flag on). */
+  releaseInstructions?: boolean;
   conversationMemories?: string;
   relevantContext?: string;
   now?: Date;
@@ -72,6 +74,9 @@ Never show the user which tool you called, its raw arguments, or its raw output 
 
   if (input.activeSkill && input.skillContent) {
     prompt = `# Active Skill: ${input.activeSkill.display_name}\n\n${input.skillContent}\n\n---\n\n${prompt}`;
+  } else if (input.releaseInstructions && input.skillContent) {
+    // V1 releases: published or preview instructions for a domain without an active skill.
+    prompt = `${input.skillContent}\n\n---\n\n${prompt}`;
   }
 
   if (!isPublicDomain && input.conversationMemories) {

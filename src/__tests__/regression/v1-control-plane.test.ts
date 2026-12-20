@@ -159,7 +159,7 @@ describe('GET /api/v1/manage/status', () => {
     expect(res.status).toBe(200);
     expect((await res.json()).data.status).toBe('ok');
     const audit = mockQuery.mock.calls.find(([sql]) => typeof sql === 'string' && sql.includes('INSERT INTO control_plane_audit_log'));
-    expect(audit?.[1]).toEqual(expect.arrayContaining(['admin@example.com', 'manage:status', 'ok']));
+    expect(audit?.[1]).toEqual(expect.arrayContaining(['admin@example.com', 'manage:status', 'ok', 'key-id']));
   });
 
   it('rejects a human key with 403', async () => {

@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import pool from '@/app/clients/db';
 import type { User } from '@/app/services/auth/auth.service';
 import { hasScope, isServiceAllowedScope, unknownScopes } from './api-key-scopes';
-import { isControlPlaneEnabled, isControlPlaneKind, isManageScope } from '@/app/lib/v1-control-plane';
+import { isControlPlaneEnabled, isControlPlaneKind, isManageScope, noteControlPlaneKey } from '@/app/lib/v1-control-plane';
 import { currentKeyAttribution, recordPublicKeyUsage } from '@/app/lib/v1-attribution';
 
 const TOKEN_PREFIX = 'alr_live_';
@@ -226,6 +226,7 @@ export class ApiKeyService {
     // V1: the key of this request, for per-key attribution (flag-gated context).
     const attribution = currentKeyAttribution();
     if (attribution) attribution.apiKeyId = row.key_id;
+    noteControlPlaneKey(row.key_id);
 
     await pool.query(
       'UPDATE control_api_keys SET last_used_at = NOW() WHERE id = $1',
