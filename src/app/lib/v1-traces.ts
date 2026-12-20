@@ -255,6 +255,8 @@ export async function listMonitorConversations(filter: {
   apiKeyId?: string | null;
   flaggedOnly?: boolean;
   errorsOnly?: boolean;
+  from?: string | null;
+  to?: string | null;
   limit?: number;
 }): Promise<MonitorConversation[]> {
   const limit = Math.min(Math.max(filter.limit ?? 50, 1), 200);
@@ -270,9 +272,19 @@ export async function listMonitorConversations(filter: {
        AND ($2::uuid IS NULL OR c.api_key_id = $2 OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.conversation_id = c.id AND m.api_key_id = $2))
        AND ($3::boolean = FALSE OR EXISTS (SELECT 1 FROM message_flags f WHERE f.conversation_id = c.id))
        AND ($4::boolean = FALSE OR EXISTS (SELECT 1 FROM message_traces t WHERE t.conversation_id = c.id AND t.error IS NOT NULL))
+       AND ($6::date IS NULL OR COALESCE((SELECT MAX(m.created_at) FROM chat_messages m WHERE m.conversation_id = c.id), c.created_at) >= $6::date)
+       AND ($7::date IS NULL OR COALESCE((SELECT MAX(m.created_at) FROM chat_messages m WHERE m.conversation_id = c.id), c.created_at) < ($7::date + interval '1 day'))
      ORDER BY last_message_at DESC NULLS LAST
      LIMIT $5`,
-    [filter.domain ?? null, filter.apiKeyId ?? null, filter.flaggedOnly === true, filter.errorsOnly === true, limit],
+    [
+      filter.domain ?? null,
+      filter.apiKeyId ?? null,
+      filter.flaggedOnly === true,
+      filter.errorsOnly === true,
+      limit,
+      filter.from ?? null,
+      filter.to ?? null,
+    ],
   );
   return result.rows.map((r: Record<string, unknown>) => ({
     id: String(r.id),
