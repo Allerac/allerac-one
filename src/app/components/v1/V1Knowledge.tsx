@@ -128,8 +128,10 @@ export default function V1Knowledge({ domain }: { domain: string }) {
       body: JSON.stringify({ query, revision }),
     });
     if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      const reason = typeof body?.error?.message === 'string' ? body.error.message : '';
       setStatusTone('bad');
-      setStatus(`Retrieval test failed (${res.status}).`);
+      setStatus(reason ? `Retrieval test failed (${res.status}): ${reason}` : `Retrieval test failed (${res.status}).`);
       return;
     }
     setHits((await res.json()).data.hits);

@@ -9,6 +9,7 @@ import { ChatService } from '@/app/services/database/chat.service';
 import { executeChatMessage } from '@/app/services/chat/chat-execution.service';
 import { findModel, NoChatModelError, resolveChatModel } from '@/app/services/llm/chat-model-resolver';
 import type { ChatProvider } from '@/app/services/chat/chat-request-parser';
+import { isServiceUnavailableError, MODEL_UNAVAILABLE_MESSAGE } from '@/app/lib/v1-unavailable';
 
 export const dynamic = 'force-dynamic';
 type Context = { params: Promise<{ domain: string }> };
@@ -138,6 +139,12 @@ export async function POST(request: Request, context: Context): Promise<Response
       },
     });
   } catch (error) {
-    return apiAuthError(error) ?? apiInternalError('POST preview failed', error);
+    const authError = apiAuthError(error);
+    if (authError) return authError;
+    if (isServiceUnavailableError(error)) {
+      console.error('[ControlApi] POST preview failed: model provider unreachable');
+      return apiError('model_unavailable', MODEL_UNAVAILABLE_MESSAGE, 503);
+    }
+    return apiInternalError('POST preview failed', error);
   }
 }

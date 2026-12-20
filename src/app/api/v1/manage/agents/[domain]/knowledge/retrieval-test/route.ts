@@ -3,6 +3,7 @@ import { apiAuthError, apiData, apiError, apiInternalError } from '../../../../.
 import { EmbeddingService } from '@/app/services/rag/embedding.service';
 import { ensureKnowledgeState, listKnowledgeSources, retrievalTest } from '@/app/lib/v1-knowledge';
 import { requireKnowledgeAdmin } from '../_guard';
+import { EMBEDDINGS_UNAVAILABLE_MESSAGE, isServiceUnavailableError } from '@/app/lib/v1-unavailable';
 
 export const dynamic = 'force-dynamic';
 type Context = { params: Promise<{ domain: string }> };
@@ -26,6 +27,12 @@ export async function POST(request: Request, context: Context): Promise<Response
     const hits = await retrievalTest(revision, domain, `[${embedding.join(',')}]`, 5);
     return apiData({ revision: parsed.data.revision, revisionId: revision, hits });
   } catch (error) {
-    return apiAuthError(error) ?? apiInternalError('POST retrieval test failed', error);
+    const authError = apiAuthError(error);
+    if (authError) return authError;
+    if (isServiceUnavailableError(error)) {
+      console.error('[ControlApi] POST retrieval test failed: embeddings service unreachable');
+      return apiError('embeddings_unavailable', EMBEDDINGS_UNAVAILABLE_MESSAGE, 503);
+    }
+    return apiInternalError('POST retrieval test failed', error);
   }
 }
