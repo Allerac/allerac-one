@@ -3,6 +3,14 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import type { AgentConfigData, AgentRulesConfig } from '@/app/lib/v1-agent-page';
+import {
+  V1Badge,
+  V1Button,
+  V1Card,
+  V1ConfirmButton,
+  V1Notice,
+  V1Switch,
+} from './v1-ui';
 
 interface ReleaseModel { primaryModelId: string | null; temperature: number | null; maxTokens: number | null }
 interface Draft {
@@ -27,9 +35,6 @@ interface Release {
 interface ProposedChange { old: string; new: string; rationale: string }
 interface SkillChatTurn { role: 'user' | 'assistant'; content: string; changes?: ProposedChange[] }
 
-const box: React.CSSProperties = { border: '1px solid #ccc', padding: 12, background: '#fff' };
-const button: React.CSSProperties = { fontSize: 12, padding: '4px 10px', marginRight: 6 };
-
 /**
  * V1 Configure tab (decision D6):
  * Instructions, Tools, Model, and Rules are versioned together in the agent's
@@ -42,6 +47,7 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
   const [releases, setReleases] = useState<Release[]>([]);
   const [config, setConfig] = useState<AgentConfigData | null>(null);
   const [tools, setTools] = useState<Record<string, boolean>>({});
+  const [showAllTools, setShowAllTools] = useState(false);
   const [rules, setRules] = useState<AgentRulesConfig>({
     forbiddenTopics: '',
     language: '',
@@ -53,6 +59,7 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
   const [temperature, setTemperature] = useState('');
   const [maxTokens, setMaxTokens] = useState('');
   const [message, setMessage] = useState('');
+  const [messageTone, setMessageTone] = useState<'info' | 'ok' | 'bad'>('info');
 
   // Improvement chat state
   const [chatHistory, setChatHistory] = useState<SkillChatTurn[]>([]);
@@ -75,7 +82,11 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
       fetch(`${base}/releases`, { cache: 'no-store' }),
       fetch(`${base}/config`, { cache: 'no-store' }),
     ]);
-    if (!relRes.ok) { setMessage(`Could not load releases (${relRes.status}).`); return; }
+    if (!relRes.ok) {
+      setMessageTone('bad');
+      setMessage(`Could not load releases (${relRes.status}).`);
+      return;
+    }
     const relBody = await relRes.json();
     hydrateFromDraft(relBody.data.draft);
     setReleases(relBody.data.releases);
@@ -120,31 +131,50 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
     });
     const body = await res.json();
     if (res.status === 409) {
+      setMessageTone('info');
       setMessage('The draft was changed elsewhere. The newer draft is shown.');
       hydrateFromDraft(body.error.details.draft);
       return;
     }
-    if (!res.ok) { setMessage(`Save failed (${res.status}).`); return; }
+    if (!res.ok) {
+      setMessageTone('bad');
+      setMessage(`Save failed (${res.status}).`);
+      return;
+    }
     hydrateFromDraft(body.data.draft);
+    setMessageTone('ok');
     setMessage(`Draft saved (revision ${body.data.draft.revision}) — includes instructions, tools, model, and rules. Publish to make live.`);
   };
 
   const publish = async () => {
     const res = await fetch(`${base}/publish`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ expectedRevision: draft?.revision ?? null, idempotencyKey: crypto.randomUUID() }),
     });
     const body = await res.json();
-    if (!res.ok) { setMessage(body.error?.message ?? `Publish failed (${res.status}).`); return; }
+    if (!res.ok) {
+      setMessageTone('bad');
+      setMessage(body.error?.message ?? `Publish failed (${res.status}).`);
+      return;
+    }
+    setMessageTone('ok');
     setMessage(`Version ${body.data.release.version} is live (instructions, tools, model, and rules).`);
     await load();
   };
 
   const rollback = async (releaseId: string) => {
     const res = await fetch(`${base}/rollback`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ releaseId }),
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ releaseId }),
     });
-    if (!res.ok) { setMessage(`Rollback failed (${res.status}).`); return; }
+    if (!res.ok) {
+      setMessageTone('bad');
+      setMessage(`Rollback failed (${res.status}).`);
+      return;
+    }
+    setMessageTone('ok');
     setMessage('Rolled back active release (instructions, tools, model, and rules).');
     await load();
   };
@@ -193,74 +223,131 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
 
   const acceptChangeIntoDraft = (change: ProposedChange) => {
     if (!change.old) {
-      setText((prev) => (prev ? `${prev}
-
-${change.new}` : change.new));
+      setText((prev) => (prev ? `${prev}\n\n${change.new}` : change.new));
+      setMessageTone('info');
       setMessage('Proposal appended to draft. Click "Save draft" to persist.');
       return;
     }
     if (!text.includes(change.old)) {
+      setMessageTone('bad');
       setMessage('Could not match the exact old snippet in the current draft.');
       return;
     }
     setText((prev) => prev.replace(change.old, change.new));
+    setMessageTone('info');
     setMessage('Proposal applied to draft editor. Click "Save draft" to persist.');
   };
 
   const active = releases.find((r) => r.active);
+  const catalog = config?.toolCatalog ?? [];
+  const enabledToolCount = catalog.filter((t) => tools[t.name] === true).length;
+  const visibleTools = showAllTools
+    ? catalog
+    : catalog.filter((t, idx) => idx < 4 || tools[t.name] === true);
 
   return (
-    <div data-testid="v1-configure" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <p style={{ fontSize: 12, color: '#444', margin: 0 }}>
-        Draft revision {draft?.revision ?? '-'} · Live: {active ? `version ${active.version}` : 'not published (skill file)'} ·
-        All sections below (Instructions, Tools, Model, Rules) are saved into the draft and go live together on Publish.
-      </p>
+    <div data-testid="v1-configure" className="v1-col">
+      {/* Sticky draft / publish bar */}
+      <div className="v1-sticky-bar">
+        <V1Badge tone="draft">Draft revision {draft?.revision ?? '-'}</V1Badge>
+        <span>
+          Live: <strong>{active ? `version ${active.version}` : 'not published (skill file)'}</strong>
+        </span>
+        <span className="v1-muted v1-xs">
+          Instructions, Tools, Model and Rules are saved together and go live together on Publish.
+        </span>
+        <div className="v1-ml-auto" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <V1Button data-testid="v1-save-draft" onClick={() => void saveDraft()}>
+            Save draft
+          </V1Button>
+          <Link href={`/agents/${encodeURIComponent(domain)}/test`} className="v1-btn">
+            Test draft
+          </Link>
+          <V1Button variant="primary" data-testid="v1-publish-changes" onClick={() => void publish()}>
+            Publish changes
+          </V1Button>
+        </div>
+      </div>
+
+      {message && (
+        <div data-testid="v1-configure-message">
+          <V1Notice tone={messageTone} role="status">{message}</V1Notice>
+        </div>
+      )}
 
       {/* 1. Instructions + Improvement Chat */}
-      <section style={box}>
-        <h2 style={{ fontSize: 15, margin: '0 0 8px' }}>1. Instructions</h2>
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(320px, 1.3fr) minmax(260px, 1fr)', gap: 14 }}>
-          <div>
-            <label htmlFor="v1-instructions" style={{ display: 'block', fontSize: 12, fontWeight: 'bold', marginBottom: 4 }}>
-              Agent instructions (draft)
-            </label>
-            <textarea
-              id="v1-instructions"
-              data-testid="v1-configure-instructions"
-              aria-label="Instructions"
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              rows={16}
-              style={{ width: '100%', fontFamily: 'monospace', fontSize: 12, boxSizing: 'border-box' }}
-            />
-          </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(360px, 1.4fr) minmax(300px, 1fr)', gap: 14, alignItems: 'stretch' }}>
+        <V1Card title="1. Instructions" subtitle="draft" style={{ display: 'flex', flexDirection: 'column' }}>
+          <label htmlFor="v1-instructions" className="v1-label" style={{ display: 'none' }}>
+            Agent instructions (draft)
+          </label>
+          <textarea
+            id="v1-instructions"
+            data-testid="v1-configure-instructions"
+            aria-label="Instructions"
+            className="v1-textarea"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            rows={16}
+            style={{
+              width: '100%',
+              flex: 1,
+              fontFamily: 'Menlo, Consolas, monospace',
+              fontSize: 12,
+              lineHeight: 1.5,
+            }}
+          />
+        </V1Card>
 
-          <div data-testid="v1-improvement-chat" style={{ border: '1px solid #ddd', padding: 10, display: 'flex', flexDirection: 'column', maxHeight: 420 }}>
-            <h3 style={{ fontSize: 13, margin: '0 0 6px' }}>Improvement chat</h3>
+        <V1Card title="Improvement chat" style={{ display: 'flex', flexDirection: 'column', maxHeight: 460 }}>
+          <div data-testid="v1-improvement-chat" style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
             {!config?.skillId ? (
-              <p style={{ fontSize: 12, color: '#555', margin: 0 }}>
-                No linked default skill found for <code>{domain}</code>. Link a skill to enable AI improvement proposals and flagged-answer history.
+              <p className="v1-small v1-muted" style={{ margin: 0 }}>
+                No linked default skill found for <code className="v1-code">{domain}</code>. Link a skill to enable AI improvement proposals and flagged-answer history.
               </p>
             ) : (
               <>
-                <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 8 }}>
+                <div className="v1-xs v1-muted" style={{ marginBottom: 8 }}>
+                  Ask how to improve the prompt, or send a flagged answer from Test / Monitor — it appears here.
+                </div>
+                <div className="v1-chat-list" style={{ flex: 1, minHeight: 160, marginBottom: 10 }}>
                   {chatHistory.length === 0 && (
-                    <p style={{ fontSize: 12, color: '#555', margin: 0 }}>
-                      Ask how to improve the prompt, or send a flagged answer from Test / Monitor — it appears here.
-                    </p>
+                    <div className="v1-empty" style={{ padding: 14 }}>
+                      Ask a question below to get prompt improvement suggestions with one-click diffs.
+                    </div>
                   )}
                   {chatHistory.map((turn, idx) => (
-                    <div key={idx} style={{ fontSize: 12, padding: 6, background: turn.role === 'user' ? '#f8f9fa' : '#f1f5f9', border: '1px solid #e2e8f0' }}>
-                      <strong>{turn.role === 'user' ? 'Admin / Flagged' : 'Assistant'}</strong>
-                      <div style={{ whiteSpace: 'pre-wrap', marginTop: 2 }}>{turn.content}</div>
+                    <div
+                      key={idx}
+                      className={`v1-bubble ${turn.role === 'user' ? 'v1-bubble-user' : 'v1-bubble-assistant'}`.trim()}
+                      style={{ maxWidth: '100%' }}
+                    >
+                      <div className="v1-bubble-who">
+                        {turn.role === 'user' ? 'Admin / Flagged' : 'Assistant'}
+                      </div>
+                      <div>{turn.content}</div>
                       {turn.changes && turn.changes.length > 0 && (
-                        <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <div className="v1-col" style={{ marginTop: 8, gap: 8 }}>
                           {turn.changes.map((ch, ci) => (
-                            <div key={ci} style={{ border: '1px solid #cbd5e1', background: '#fff', padding: 6 }}>
-                              <div style={{ fontSize: 11, color: '#555', marginBottom: 4 }}>{ch.rationale}</div>
-                              {ch.old && <pre style={{ margin: 0, background: '#fee2e2', padding: 4, whiteSpace: 'pre-wrap', fontSize: 11 }}>- {ch.old}</pre>}
-                              <pre style={{ margin: '2px 0 4px', background: '#dcfce7', padding: 4, whiteSpace: 'pre-wrap', fontSize: 11 }}>+ {ch.new}</pre>
-                              <button type="button" style={button} onClick={() => acceptChangeIntoDraft(ch)}>Accept into draft</button>
+                            <div
+                              key={ci}
+                              style={{
+                                border: '1px solid #d9d9de',
+                                borderRadius: 3,
+                                background: '#fff',
+                                padding: 8,
+                              }}
+                            >
+                              {ch.rationale && (
+                                <div className="v1-xs v1-muted" style={{ marginBottom: 6 }}>{ch.rationale}</div>
+                              )}
+                              <pre className="v1-pre" style={{ marginBottom: 6 }}>
+                                {ch.old && <span className="v1-diff-del">- {ch.old}</span>}
+                                <span className="v1-diff-add">+ {ch.new}</span>
+                              </pre>
+                              <V1Button size="sm" variant="primary" onClick={() => acceptChangeIntoDraft(ch)}>
+                                Accept into draft
+                              </V1Button>
                             </div>
                           ))}
                         </div>
@@ -268,141 +355,239 @@ ${change.new}` : change.new));
                     </div>
                   ))}
                 </div>
-                <form onSubmit={(e) => { void sendImprovement(e); }} style={{ display: 'flex', gap: 6 }}>
+                <form onSubmit={(e) => { void sendImprovement(e); }} className="v1-composer">
                   <input
                     type="text"
+                    className="v1-input v1-grow"
                     value={chatInput}
                     onChange={(e) => setChatInput(e.target.value)}
                     placeholder="Ask for a prompt improvement..."
-                    style={{ flex: 1, fontSize: 12, padding: 4 }}
                     disabled={chatBusy}
                   />
-                  <button type="submit" style={button} disabled={chatBusy || !chatInput.trim()}>
-                    {chatBusy ? '...' : 'Ask'}
-                  </button>
+                  <V1Button type="submit" disabled={chatBusy || !chatInput.trim()}>
+                    {chatBusy ? '…' : 'Ask'}
+                  </V1Button>
                 </form>
-                {chatNote && <p style={{ fontSize: 11, color: '#a00', margin: '6px 0 0' }}>{chatNote}</p>}
+                {chatNote && <p className="v1-xs" style={{ color: '#a00', margin: '6px 0 0' }}>{chatNote}</p>}
               </>
             )}
           </div>
-        </div>
-      </section>
+        </V1Card>
+      </div>
 
-      {/* 2. Tools */}
-      <section data-testid="v1-configure-tools" style={box}>
-        <h2 style={{ fontSize: 15, margin: '0 0 6px' }}>2. Tools (versioned in draft/release)</h2>
-        <p style={{ fontSize: 12, color: '#555', margin: '0 0 8px' }}>
-          Leave all unchecked to keep domain defaults, or toggle specific tools on to enforce an explicit tool policy on publish.
-        </p>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 8 }}>
-          {(config?.toolCatalog ?? []).map((t) => (
-            <label key={t.name} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', border: '1px solid #eee', padding: 8, fontSize: 12 }}>
-              <input
-                type="checkbox"
-                checked={tools[t.name] === true}
-                onChange={(e) => setTools((prev) => ({ ...prev, [t.name]: e.target.checked }))}
-              />
-              <span>
-                <strong>{t.label}</strong> <span style={{ color: '#666' }}>({t.group})</span>
-                <div style={{ color: '#555' }}>{t.description}</div>
-              </span>
-            </label>
-          ))}
-        </div>
-      </section>
-
-      {/* 3. Model */}
-      <section data-testid="v1-configure-model" style={box}>
-        <h2 style={{ fontSize: 15, margin: '0 0 8px' }}>3. Model (agent release setting)</h2>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10, fontSize: 12 }}>
-          <label>
-            <div style={{ fontWeight: 'bold', marginBottom: 4 }}>Primary model</div>
-            <select value={primaryModelId} onChange={(e) => setPrimaryModelId(e.target.value)} style={{ width: '100%', padding: 4, fontSize: 12 }}>
-              <option value="">(Inherit account / Unit default)</option>
-              {(config?.model.availableModels ?? []).map((m) => (
-                <option key={m.id} value={m.id}>{m.name} ({m.provider})</option>
-              ))}
-            </select>
-          </label>
-          <div>
-            <div style={{ fontWeight: 'bold', marginBottom: 4 }}>Fallback model (server default)</div>
-            <div style={{ padding: '4px 0', color: '#333' }}>{config?.model.fallbackModelId ?? 'Not configured (ALLERAC_V1_FALLBACK_MODEL)'}</div>
-          </div>
-          <label>
-            <div style={{ fontWeight: 'bold', marginBottom: 4 }}>Temperature</div>
-            <input type="number" step="0.1" min="0" max="2" value={temperature} onChange={(e) => setTemperature(e.target.value)} placeholder="default" style={{ width: '100%', padding: 4, fontSize: 12, boxSizing: 'border-box' }} />
-          </label>
-          <label>
-            <div style={{ fontWeight: 'bold', marginBottom: 4 }}>Max tokens</div>
-            <input type="number" step="64" min="64" max="128000" value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} placeholder="default" style={{ width: '100%', padding: 4, fontSize: 12, boxSizing: 'border-box' }} />
-          </label>
-          <div>
-            <div style={{ fontWeight: 'bold', marginBottom: 4 }}>Monthly budget limit (read-only)</div>
-            <div style={{ padding: '4px 0' }}>
-              {config?.model.budgetUsd != null ? `$${config.model.budgetUsd.toFixed(2)}` : 'No cap'}{' '}
-              <Link href={spendHref} style={{ color: '#0366d6' }}>Edit in Spend &rarr;</Link>
+      {/* 2. Tools, 3. Model, 4. Rules side by side */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 14, alignItems: 'start' }}>
+        <div data-testid="v1-configure-tools">
+          <V1Card
+            title="2. Tools"
+            badge={
+              <V1Badge tone={enabledToolCount > 0 ? 'draft' : 'neutral'}>
+                {enabledToolCount > 0 ? `${enabledToolCount} selected` : 'Domain defaults'}
+              </V1Badge>
+            }
+          >
+            <div className="v1-xs v1-muted" style={{ marginBottom: 10 }}>
+              No tool selected: the agent keeps its domain defaults. Select tools to set an explicit tool policy on publish.
             </div>
-          </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 8 }}>
+              {visibleTools.map((t) => (
+                <div key={t.name} className="v1-tool-card">
+                  <V1Switch
+                    checked={tools[t.name] === true}
+                    onChange={(next) => setTools((prev) => ({ ...prev, [t.name]: next }))}
+                    ariaLabel={t.label}
+                  />
+                  <div style={{ minWidth: 0 }}>
+                    <div className="v1-small">
+                      <strong>{t.label}</strong> <span className="v1-xs v1-muted">({t.group})</span>
+                    </div>
+                    <div className="v1-xs v1-muted" style={{ marginTop: 2 }}>{t.description}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {catalog.length > 4 && (
+              <div style={{ marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="v1-link v1-xs"
+                  onClick={() => setShowAllTools((v) => !v)}
+                >
+                  {showAllTools ? 'Show fewer tools ↑' : `Show all ${catalog.length} tools ↓`}
+                </button>
+              </div>
+            )}
+          </V1Card>
         </div>
-      </section>
 
-      {/* 4. Rules */}
-      <section data-testid="v1-configure-rules" style={box}>
-        <h2 style={{ fontSize: 15, margin: '0 0 8px' }}>4. Rules (enforced in published release &amp; draft test)</h2>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10, fontSize: 12 }}>
-          <label>
-            <div style={{ fontWeight: 'bold', marginBottom: 4 }}>Forbidden topics</div>
-            <textarea rows={3} value={rules.forbiddenTopics} onChange={(e) => setRules((r) => ({ ...r, forbiddenTopics: e.target.value }))} style={{ width: '100%', fontSize: 12, boxSizing: 'border-box' }} />
-          </label>
-          <label>
-            <div style={{ fontWeight: 'bold', marginBottom: 4 }}>Default &ldquo;don&apos;t know&rdquo; message</div>
-            <textarea rows={3} value={rules.dontKnowMessage} onChange={(e) => setRules((r) => ({ ...r, dontKnowMessage: e.target.value }))} style={{ width: '100%', fontSize: 12, boxSizing: 'border-box' }} />
-          </label>
-          <label>
-            <div style={{ fontWeight: 'bold', marginBottom: 4 }}>Language</div>
-            <input type="text" value={rules.language} onChange={(e) => setRules((r) => ({ ...r, language: e.target.value }))} placeholder="e.g. Match user language / en / pt-BR" style={{ width: '100%', padding: 4, fontSize: 12, boxSizing: 'border-box' }} />
-          </label>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, justifyContent: 'center' }}>
-            <label>
-              <input type="checkbox" checked={rules.ragOnly} onChange={(e) => setRules((r) => ({ ...r, ragOnly: e.target.checked }))} />{' '}
-              Answer only from the agent&apos;s RAG
-            </label>
-            <label>
-              <input type="checkbox" checked={rules.piinoProtection} onChange={(e) => setRules((r) => ({ ...r, piinoProtection: e.target.checked }))} />{' '}
-              PIIno PII protection <span style={{ color: '#666' }}>(runtime enforcement planned for V1.1)</span>
-            </label>
-          </div>
+        <div data-testid="v1-configure-model">
+          <V1Card title="3. Model">
+            <dl className="v1-kv" style={{ alignItems: 'center' }}>
+              <dt><label htmlFor="v1-primary-model">Primary model</label></dt>
+              <dd>
+                <select
+                  id="v1-primary-model"
+                  className="v1-select"
+                  value={primaryModelId}
+                  onChange={(e) => setPrimaryModelId(e.target.value)}
+                  style={{ width: '100%' }}
+                >
+                  <option value="">(Inherit account / Unit default)</option>
+                  {(config?.model.availableModels ?? []).map((m) => (
+                    <option key={m.id} value={m.id}>{m.name} ({m.provider})</option>
+                  ))}
+                </select>
+              </dd>
+
+              <dt>Fallback model</dt>
+              <dd>
+                {config?.model.fallbackModelId ?? 'Server default'}{' '}
+                <Link href="/models" className="v1-link v1-xs">Models</Link>
+              </dd>
+
+              <dt><label htmlFor="v1-temp">Temperature</label></dt>
+              <dd>
+                <input
+                  id="v1-temp"
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="2"
+                  className="v1-input"
+                  value={temperature}
+                  onChange={(e) => setTemperature(e.target.value)}
+                  placeholder="default"
+                  style={{ width: 96 }}
+                />
+              </dd>
+
+              <dt><label htmlFor="v1-max-tokens">Max tokens</label></dt>
+              <dd>
+                <input
+                  id="v1-max-tokens"
+                  type="number"
+                  step="64"
+                  min="64"
+                  max="128000"
+                  className="v1-input"
+                  value={maxTokens}
+                  onChange={(e) => setMaxTokens(e.target.value)}
+                  placeholder="default"
+                  style={{ width: 96 }}
+                />
+              </dd>
+
+              <dt>Monthly budget</dt>
+              <dd>
+                {config?.model.budgetUsd != null ? `$${config.model.budgetUsd.toFixed(2)}` : 'No cap'}{' '}
+                <Link href={spendHref} className="v1-link v1-xs">Edit in Spend &rarr;</Link>
+              </dd>
+            </dl>
+          </V1Card>
         </div>
-      </section>
 
-      {/* Draft / Publish footer */}
-      <section style={{ ...box, background: '#fafafa', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <button type="button" data-testid="v1-save-draft" style={button} onClick={() => void saveDraft()}>Save draft</button>
-        <button type="button" data-testid="v1-publish-changes" style={button} onClick={() => void publish()}>Publish changes</button>
-        {message && <span data-testid="v1-configure-message" style={{ fontSize: 12 }}>{message}</span>}
-      </section>
+        <div data-testid="v1-configure-rules">
+          <V1Card title="4. Rules">
+            <dl className="v1-kv" style={{ alignItems: 'center' }}>
+              <dt><label htmlFor="v1-rule-forbidden">Forbidden topics</label></dt>
+              <dd>
+                <input
+                  id="v1-rule-forbidden"
+                  type="text"
+                  className="v1-input"
+                  style={{ width: '100%' }}
+                  value={rules.forbiddenTopics}
+                  onChange={(e) => setRules((r) => ({ ...r, forbiddenTopics: e.target.value }))}
+                />
+              </dd>
+
+              <dt><label htmlFor="v1-rule-lang">Language</label></dt>
+              <dd>
+                <input
+                  id="v1-rule-lang"
+                  type="text"
+                  className="v1-input"
+                  style={{ width: '100%' }}
+                  placeholder="e.g. Match user language"
+                  value={rules.language}
+                  onChange={(e) => setRules((r) => ({ ...r, language: e.target.value }))}
+                />
+              </dd>
+
+              <dt><label htmlFor="v1-rule-dk">&ldquo;Don&apos;t know&rdquo; message</label></dt>
+              <dd>
+                <input
+                  id="v1-rule-dk"
+                  type="text"
+                  className="v1-input"
+                  style={{ width: '100%' }}
+                  value={rules.dontKnowMessage}
+                  onChange={(e) => setRules((r) => ({ ...r, dontKnowMessage: e.target.value }))}
+                />
+              </dd>
+
+              <dt>RAG only</dt>
+              <dd>
+                <V1Switch
+                  checked={rules.ragOnly}
+                  onChange={(next) => setRules((r) => ({ ...r, ragOnly: next }))}
+                  ariaLabel="Answer only from the agent's RAG"
+                />
+              </dd>
+
+              <dt>PIIno PII protection</dt>
+              <dd style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <V1Switch
+                  checked={rules.piinoProtection}
+                  onChange={(next) => setRules((r) => ({ ...r, piinoProtection: next }))}
+                  ariaLabel="PIIno PII protection"
+                />
+                <span className="v1-muted v1-xs">runtime enforcement planned for V1.1</span>
+              </dd>
+            </dl>
+          </V1Card>
+        </div>
+      </div>
 
       {/* Version history */}
-      <section style={box}>
-        <h2 style={{ fontSize: 15, margin: '0 0 8px' }}>Version history</h2>
-        <table data-testid="v1-configure-history" style={{ fontSize: 12, borderCollapse: 'collapse' }}>
-          <tbody>
-            {releases.map((r) => (
-              <tr key={r.id}>
-                <td style={{ padding: '3px 12px 3px 0' }}>Version {r.version}{r.active ? ' (live)' : ''}</td>
-                <td style={{ padding: '3px 12px 3px 0' }}>{new Date(r.publishedAt).toISOString().slice(0, 16).replace('T', ' ')}</td>
-                <td style={{ padding: '3px 12px 3px 0', color: '#555' }}>
-                  {r.model?.primaryModelId ? `model: ${r.model.primaryModelId}` : 'default model'}
-                </td>
-                <td>{!r.active && <button type="button" style={button} onClick={() => void rollback(r.id)}>Roll back</button>}</td>
+      <V1Card title="Version history">
+        {releases.length === 0 ? (
+          <div className="v1-small v1-muted">No published releases yet.</div>
+        ) : (
+          <table data-testid="v1-configure-history" className="v1-table">
+            <thead>
+              <tr>
+                <th>Version</th>
+                <th>Published</th>
+                <th>Model</th>
+                <th className="v1-num">Action</th>
               </tr>
-            ))}
-            {releases.length === 0 && (
-              <tr><td style={{ color: '#555' }}>No published releases yet.</td></tr>
-            )}
-          </tbody>
-        </table>
-      </section>
+            </thead>
+            <tbody>
+              {releases.map((r) => (
+                <tr key={r.id}>
+                  <td>
+                    <strong>Version {r.version}</strong>{' '}
+                    {r.active && <V1Badge tone="ok">Live</V1Badge>}
+                  </td>
+                  <td className="v1-muted">{new Date(r.publishedAt).toISOString().slice(0, 16).replace('T', ' ')}</td>
+                  <td className="v1-muted">{r.model?.primaryModelId ? r.model.primaryModelId : 'default model'}</td>
+                  <td className="v1-num">
+                    {!r.active && (
+                      <V1ConfirmButton
+                        label="Roll back"
+                        confirmPrompt={`Roll back to v${r.version}?`}
+                        confirmLabel="Roll back"
+                        onConfirm={() => rollback(r.id)}
+                      />
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </V1Card>
     </div>
   );
 }
