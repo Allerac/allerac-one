@@ -339,3 +339,102 @@ export async function isManagedDomain(domain: string | null | undefined): Promis
     return false;
   }
 }
+
+/**
+ * Imports the domain's current skill text as release 1 and marks the domain
+ * managed (decision D5). Idempotent: if the domain already has an active
+ * release, returns it unchanged; if it has prior releases from an earlier
+ * migration, reactivates the latest release.
+ */
+export async function importSkillAsRelease(domain: string, userId: string | null): Promise<Release> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`agent_config:${domain}`]);
+    const active = (await client.query(
+      `SELECT ${RELEASE_COLUMNS} FROM agent_config_state s
+       JOIN agent_config_releases r ON r.id = s.active_release_id WHERE s.domain_slug = $1`,
+      [domain],
+    )).rows[0];
+    if (active) {
+      await client.query('COMMIT');
+      return mapRelease(active);
+    }
+    const instructions = await currentSkillInstructions(domain);
+    if (!instructions.trim()) {
+      await client.query('ROLLBACK');
+      throw new Error(`No skill instructions found for domain "${domain}" to import.`);
+    }
+    const next = Number((await client.query(
+      'SELECT COALESCE(MAX(version), 0) + 1 AS v FROM agent_config_releases WHERE domain_slug = $1',
+      [domain],
+    )).rows[0].v);
+    const inserted = (await client.query(
+      `INSERT INTO agent_config_releases (domain_slug, version, instructions, draft_revision, published_by, note)
+       VALUES ($1, $2, $3, 0, $4, 'Imported from system skill') RETURNING id`,
+      [domain, next, instructions, userId],
+    )).rows[0];
+    await client.query(
+      `INSERT INTO agent_config_drafts (domain_slug, revision, instructions, updated_by, updated_at)
+       VALUES ($1, 1, $2, $3, NOW())
+       ON CONFLICT (domain_slug) DO NOTHING`,
+      [domain, instructions, userId],
+    );
+    await client.query(
+      `INSERT INTO agent_config_state (domain_slug, active_release_id, updated_at) VALUES ($1, $2, NOW())
+       ON CONFLICT (domain_slug) DO UPDATE SET active_release_id = EXCLUDED.active_release_id, updated_at = NOW()`,
+      [domain, inserted.id],
+    );
+    await client.query(
+      `INSERT INTO agent_config_release_events (domain_slug, release_id, action, actor_id) VALUES ($1, $2, 'import', $3)`,
+      [domain, inserted.id, userId],
+    );
+    await (await import('@/app/lib/v1-knowledge')).attachKnowledgeOnPublish(client, domain, inserted.id);
+    await client.query('COMMIT');
+    invalidateActiveReleaseCache(domain);
+    return (await listReleases(domain)).find((r) => r.id === inserted.id)!;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Rolls back a Unit migration by disabling managed releases for this domain.
+ * Keeps immutable release history intact, clears active_release_id so answers
+ * and the skills loader return to the skill file, and records a rollback event.
+ */
+export async function unmanageDomain(domain: string, userId: string | null): Promise<{ unmanaged: boolean }> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`agent_config:${domain}`]);
+    const current = (await client.query(
+      'SELECT active_release_id FROM agent_config_state WHERE domain_slug = $1 FOR UPDATE',
+      [domain],
+    )).rows[0];
+    if (!current?.active_release_id) {
+      await client.query('COMMIT');
+      invalidateActiveReleaseCache(domain);
+      return { unmanaged: false };
+    }
+    await client.query(
+      'UPDATE agent_config_state SET active_release_id = NULL, updated_at = NOW() WHERE domain_slug = $1',
+      [domain],
+    );
+    await client.query(
+      `INSERT INTO agent_config_release_events (domain_slug, release_id, action, actor_id) VALUES ($1, NULL, 'rollback', $2)`,
+      [domain, userId],
+    );
+    await client.query('COMMIT');
+    invalidateActiveReleaseCache(domain);
+    return { unmanaged: true };
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}

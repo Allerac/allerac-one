@@ -62,9 +62,9 @@ async function copyRevision(client: Queryable, revisionId: string, domain: strin
  */
 export async function ensureKnowledgeState(domain: string, tx?: Queryable): Promise<string | null> {
   if (!isKnowledgeEnabled() || !domain) return null;
-  const existing = (await pool.query('SELECT draft_revision_id FROM agent_knowledge_state WHERE domain_slug = $1', [domain])).rows[0];
+  if (!(await activeReleaseId(tx ?? pool, domain))) return null;
+  const existing = (await (tx ?? pool).query('SELECT draft_revision_id FROM agent_knowledge_state WHERE domain_slug = $1', [domain])).rows[0];
   if (existing?.draft_revision_id) return String(existing.draft_revision_id);
-  if (!existing && !(await activeReleaseId(pool, domain))) return null;
 
   const own = !tx;
   const client = tx ?? await pool.connect() as unknown as Queryable & { release: () => void };
