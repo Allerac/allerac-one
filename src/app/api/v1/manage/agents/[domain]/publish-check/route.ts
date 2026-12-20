@@ -46,8 +46,25 @@ export async function POST(_request: Request, ctx: { params: Promise<{ domain: s
     }
 
     try {
-      const r = await pool.query('SELECT COUNT(*) AS n FROM rag_documents WHERE domain_slug = $1', [domain]);
-      checks.push({ name: 'RAG store reachable', ok: true, detail: `${Number(r.rows[0]?.n ?? 0)} document(s) indexed` });
+      // The RAG store keeps agent documents in `documents` with their chunks in
+      // `document_chunks` (same tables the Knowledge tab and retrieval use).
+      const r = await pool.query(
+        `SELECT COUNT(*) AS n,
+                COUNT(*) FILTER (
+                  WHERE d.status = 'completed'
+                    AND EXISTS (SELECT 1 FROM document_chunks c WHERE c.document_id = d.id)
+                ) AS indexed
+         FROM documents d
+         WHERE d.domain_slug = $1 AND COALESCE(d.source_type, '') <> 'note'`,
+        [domain],
+      );
+      const total = Number(r.rows[0]?.n ?? 0);
+      const indexed = Number(r.rows[0]?.indexed ?? 0);
+      checks.push({
+        name: 'RAG store reachable',
+        ok: true,
+        detail: `${indexed} document(s) indexed${total !== indexed ? ` (${total} source(s) in Knowledge)` : ''}`,
+      });
     } catch (e) {
       checks.push({ name: 'RAG store reachable', ok: false, detail: e instanceof Error ? e.message : 'RAG query failed' });
     }
