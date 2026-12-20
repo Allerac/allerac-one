@@ -3,6 +3,7 @@
  * inventory snapshot written on the host (see units-inventory.ts). Nothing here
  * writes, queries another Unit or reaches the network.
  */
+import { isBudgetFallbackEnabled } from '@/app/lib/v1-budget';
 import {
   readUnitsInventory,
   serverDisplayName,
@@ -21,6 +22,8 @@ export interface V1Agent {
   reachable: boolean;
   monthUsd: number | null;
   last24hUsd: number | null;
+  /** Calendar-day spend in the server time zone; null when the snapshot lacks it. */
+  todayUsd?: number | null;
 }
 
 export interface V1DesktopData {
@@ -33,6 +36,8 @@ export interface V1DesktopData {
   main: V1Agent | null;
   /** Sum of last-24h spend across all Units in the snapshot; null when unknown. */
   last24hUsd: number | null;
+  /** Sum of calendar-day spend (server time zone) when the budget flag is on and every snapshot has it; otherwise null. */
+  todayUsd?: number | null;
   /** Units that are not running or not reachable in the snapshot. */
   alerts: Array<{ unit: string; reason: string }>;
 }
@@ -51,6 +56,7 @@ export async function loadV1DesktopData(
       agents: [],
       main: null,
       last24hUsd: null,
+      todayUsd: null,
       alerts: [],
     };
   }
@@ -65,6 +71,7 @@ export async function loadV1DesktopData(
     reachable: unit.probe.reachable,
     monthUsd: unit.spend ? unit.spend.monthUsd : null,
     last24hUsd: unit.spend ? unit.spend.last24hUsd : null,
+    todayUsd: unit.spend && unit.spend.todayUsd !== undefined ? unit.spend.todayUsd : null,
   }));
 
   const agents = all.filter((a) => a.role === 'unit');
@@ -84,6 +91,9 @@ export async function loadV1DesktopData(
     agents,
     main,
     last24hUsd: withSpend.length ? withSpend.reduce((sum, a) => sum + (a.last24hUsd ?? 0), 0) : null,
+    todayUsd: isBudgetFallbackEnabled(env) && all.length > 0 && all.every((a) => a.todayUsd !== null)
+      ? all.reduce((sum, a) => sum + (a.todayUsd ?? 0), 0)
+      : null,
     alerts,
   };
 }

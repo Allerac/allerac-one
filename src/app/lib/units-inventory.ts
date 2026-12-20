@@ -72,6 +72,8 @@ export interface UnitSpend {
   last24hUsd: number;
   /** Since the 1st of this month (UTC). */
   monthUsd: number;
+  /** Calendar day in the server time zone (V1 "today"); absent in older snapshots. */
+  todayUsd?: number;
   monthRequests: number;
   /** This month, most expensive first. */
   providers: UnitSpendProvider[];
@@ -219,7 +221,10 @@ function parseSpend(value: unknown): UnitSpend | null {
       providers.push({ provider, monthUsd: usd, monthRequests: requests });
     }
   }
-  return { last24hUsd, monthUsd, monthRequests, providers };
+  const todayUsd = usdOrNull(value.todayUsd);
+  return todayUsd === null
+    ? { last24hUsd, monthUsd, monthRequests, providers }
+    : { last24hUsd, monthUsd, monthRequests, providers, todayUsd };
 }
 
 /** A unit, or null when its name or role is not usable (the unit is then dropped). */

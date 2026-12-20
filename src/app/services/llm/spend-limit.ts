@@ -9,6 +9,12 @@
 import pool from '@/app/clients/db';
 import { domainRateLimitSettingsService, type DomainRateLimitSettings } from '@/app/services/domains/domain-rate-limit-settings.service';
 import { isFreeProvider } from './pricing';
+import {
+  alertBudgetThreshold,
+  isBudgetFallbackEnabled,
+  readCalendarSpend,
+  serverTimeZone,
+} from '@/app/lib/v1-budget';
 
 export class SpendLimitExceededError extends Error {
   readonly code = 'spend_limit_exceeded';
@@ -56,8 +62,24 @@ function hasCap(settings: DomainRateLimitSettings): boolean {
   return settings.dailySpendUsd != null || settings.monthlySpendUsd != null;
 }
 
-/** Cloud spend recorded for a domain: rolling 24 hours and the current calendar month. */
+/**
+ * Cloud spend recorded for a domain: rolling 24 hours and the current calendar month.
+ * With the V1 budget flag on, the month is the calendar month in the server time zone.
+ */
 export async function readDomainSpend(domain: string): Promise<DomainSpend> {
+  if (isBudgetFallbackEnabled()) {
+    const [rolling, calendar] = await Promise.all([
+      pool.query(
+        `SELECT COALESCE(SUM(estimated_cost_usd), 0) AS last24h
+         FROM tokens_usage
+         WHERE domain_slug = $1
+           AND timestamp >= NOW() - INTERVAL '24 hours'`,
+        [domain],
+      ),
+      readCalendarSpend(domain, serverTimeZone()),
+    ]);
+    return { last24hUsd: Number(rolling.rows[0]?.last24h) || 0, monthUsd: calendar.monthUsd };
+  }
   const result = await pool.query(
     `SELECT
        COALESCE(SUM(estimated_cost_usd) FILTER (WHERE timestamp >= NOW() - INTERVAL '24 hours'), 0) AS last24h,
@@ -123,6 +145,9 @@ export async function noteDomainSpend(domain: string | null | undefined, costUsd
     }
     if (settings.monthlySpendUsd != null) {
       await domainRateLimitSettingsService.checkAndAlertSpend(domain, 'monthly', spend.monthUsd, settings.monthlySpendUsd, settings);
+      if (isBudgetFallbackEnabled()) {
+        await alertBudgetThreshold(domain, spend.monthUsd, settings.monthlySpendUsd);
+      }
     }
   } catch (error) {
     console.error('[spend-limit] Could not update the spend of "%s":', domain, error);

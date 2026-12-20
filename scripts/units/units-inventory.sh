@@ -220,6 +220,20 @@ LABEL_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 ENV_ALLOW = ("ALLERAC_UNIT", "ALLERAC_PROFILE", "APP_PORT", "APP_URL", "DEPLOY_BRANCH")
 E = os.environ
 
+def server_time_zone():
+    tz = os.environ.get("ALLERAC_SERVER_TIMEZONE", "").strip() or "UTC"
+    return tz if re.fullmatch(r"[A-Za-z0-9_+/-]{1,64}", tz) else "UTC"
+
+
+SERVER_TZ = server_time_zone()
+# With the V1 budget flag on, the month is the calendar month in the server time zone.
+BUDGET_TZ_MONTH = os.environ.get("ALLERAC_V1_BUDGET_FALLBACK_ENABLED", "") == "true"
+MONTH_START = (
+    "(date_trunc('month', NOW() AT TIME ZONE '%s') AT TIME ZONE '%s')" % (SERVER_TZ, SERVER_TZ)
+    if BUDGET_TZ_MONTH else "date_trunc('month', NOW())"
+)
+
+
 
 def warn(msg):
     print("warning: " + msg, file=sys.stderr)
@@ -381,14 +395,17 @@ def probe_of(port):
 SPEND_SQL = (
     "SELECT json_build_object("
     "'last24hUsd', COALESCE(SUM(estimated_cost_usd) FILTER (WHERE timestamp >= NOW() - INTERVAL '24 hours'), 0), "
-    "'monthUsd', COALESCE(SUM(estimated_cost_usd) FILTER (WHERE timestamp >= date_trunc('month', NOW())), 0), "
-    "'monthRequests', COUNT(*) FILTER (WHERE timestamp >= date_trunc('month', NOW())), "
+    "'monthUsd', COALESCE(SUM(estimated_cost_usd) FILTER (WHERE timestamp >= " + MONTH_START + "), 0), " +
+    "'monthRequests', COUNT(*) FILTER (WHERE timestamp >= " + MONTH_START + "), " +
+    # Calendar day in the server time zone (V1 "today"); additive, older readers ignore it.
+    "'todayUsd', COALESCE(SUM(estimated_cost_usd) FILTER (WHERE timestamp >= "
+    "(date_trunc('day', NOW() AT TIME ZONE '%s') AT TIME ZONE '%s')), 0), " % (SERVER_TZ, SERVER_TZ) +
     "'providers', COALESCE((SELECT json_agg(p ORDER BY p.\"monthUsd\" DESC, p.provider) FROM ("
     "SELECT provider, COALESCE(SUM(estimated_cost_usd), 0) AS \"monthUsd\", COUNT(*) AS \"monthRequests\" "
-    "FROM tokens_usage WHERE timestamp >= date_trunc('month', NOW()) "
+    "FROM tokens_usage WHERE timestamp >= " + MONTH_START + " " +
     "GROUP BY provider ORDER BY 2 DESC LIMIT 16) p), '[]'::json)"
     ") FROM tokens_usage "
-    "WHERE timestamp >= LEAST(NOW() - INTERVAL '24 hours', date_trunc('month', NOW()))"
+    "WHERE timestamp >= LEAST(NOW() - INTERVAL '24 hours', " + MONTH_START + ")"
 )
 PSQL = 'exec psql -X -q -A -t -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"'
 MAX_USD = 1e9
@@ -432,6 +449,9 @@ def spend_of(db_container):
         if isinstance(name, str) and LABEL_RE.match(name) and usd is not None and reqs is not None:
             providers.append({"provider": name, "monthUsd": usd, "monthRequests": reqs})
     out["providers"] = providers
+    today = money(d.get("todayUsd"))
+    if today is not None:
+        out["todayUsd"] = today
     return out
 
 

@@ -23,6 +23,16 @@ import { PUBLIC_DOMAINS } from '@/app/services/chat/chat-tool-registry';
 import { UserSettingsService } from '@/app/services/user/user-settings.service';
 import { domainRateLimitSettingsService } from '@/app/services/domains/domain-rate-limit-settings.service';
 import { isSpendLimitExceededError } from '@/app/services/llm/spend-limit';
+import {
+  isBudgetFallbackEnabled,
+  isMonthlySpendError,
+  alertBudgetMode,
+  noteNormalTurn,
+  pauseMessage,
+  runWithBudgetContext,
+  setBudgetMode,
+  type BudgetContext,
+} from '@/app/lib/v1-budget';
 
 const chatService = new ChatService();
 const userSettingsService = new UserSettingsService();
@@ -79,17 +89,27 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
   }
 }
 
+/** Additive meta.mode, only when the V1 budget flag is on. */
+function budgetMeta(budget: BudgetContext): { meta?: { mode: string } } {
+  return isBudgetFallbackEnabled() ? { meta: { mode: budget.mode } } : {};
+}
+
 export async function POST(request: Request, context: RouteContext): Promise<Response> {
   // V1 per-key attribution: usage rows written while handling this request carry
   // the API key that sent the message. No-op unless the attribution flag is on.
-  return runWithKeyAttribution(
+  // V1 budget fallback: the monthly cap answers from the local model instead
+  // of 429. No-op unless the budget flag is on.
+  const budget: BudgetContext = { publicPath: true, mode: 'normal' };
+  return runWithBudgetContext(budget, () => runWithKeyAttribution(
     { apiKeyId: null, source: 'public' },
-    () => postMessage(request, context),
-  );
+    () => postMessage(request, context, budget),
+  ));
 }
 
-async function postMessage(request: Request, context: RouteContext): Promise<Response> {
+async function postMessage(request: Request, context: RouteContext, budget: BudgetContext): Promise<Response> {
   let limitResult: ReturnType<typeof acquireOperationLimit> | null = null;
+  let limitDomain: string | null = null;
+  let limitLocale: string | undefined;
   let publicLimitResult: ReturnType<typeof acquireOperationLimit> | null = null;
   try {
     const user = await requireApiUser('chat:write', request);
@@ -105,6 +125,7 @@ async function postMessage(request: Request, context: RouteContext): Promise<Res
     }
 
     const domain = conversation.domain_slug ?? 'chat';
+    limitDomain = domain;
     await assertDomainAccess({
       id: user.id,
       email: user.email,
@@ -222,6 +243,7 @@ async function postMessage(request: Request, context: RouteContext): Promise<Res
     // region suffix (e.g. the website's 'pt-BR' -> 'pt') or the language instruction silently
     // falls back to English.
     const locale = rawLocale.split('-')[0];
+    limitLocale = locale;
     const events: Array<Record<string, any>> = [];
     const result = await executeChatMessage({
       user: {
@@ -246,6 +268,7 @@ async function postMessage(request: Request, context: RouteContext): Promise<Res
 
     await attributeLatestUserMessage(id, currentKeyAttribution()?.apiKeyId ?? null);
 
+    if (budget.mode === 'normal' && isBudgetFallbackEnabled()) noteNormalTurn(domain);
     return apiData({
       message: {
         conversationId: result.conversationId,
@@ -253,6 +276,7 @@ async function postMessage(request: Request, context: RouteContext): Promise<Res
         content: result.content,
       },
       events,
+      ...budgetMeta(budget),
     }, { status: 201, headers: limitResult.headers });
   } catch (error: unknown) {
     const authError = apiAuthError(error);
@@ -265,6 +289,24 @@ async function postMessage(request: Request, context: RouteContext): Promise<Res
     }
     if (error instanceof ChatMessagePersistenceError) {
       return apiError('message_persistence_failed', error.message, 500);
+    }
+    // Budget fallback: the monthly cap is answered with a pause-style message
+    // when the local fallback could not answer (not configured or failing).
+    if (isBudgetFallbackEnabled() && (isMonthlySpendError(error) || budget.mode === 'fallback')) {
+      setBudgetMode('paused');
+      await alertBudgetMode(limitDomain ?? 'unknown', 'paused');
+      const paused = pauseMessage(limitLocale);
+      // Saved like a normal assistant reply, so the conversation shows it.
+      try {
+        await chatService.saveMessage((await context.params).id, 'assistant', paused);
+      } catch (saveError) {
+        console.error('[v1-budget] Could not save the paused reply:', saveError);
+      }
+      return apiData({
+        message: { conversationId: (await context.params).id, role: 'assistant', content: paused },
+        events: [],
+        ...budgetMeta(budget),
+      }, { status: 201, headers: limitResult?.headers });
     }
     if (isSpendLimitExceededError(error)) {
       return apiError('spend_limit_exceeded', error.message, 429, { window: error.window });

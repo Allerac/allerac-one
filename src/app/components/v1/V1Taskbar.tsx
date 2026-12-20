@@ -98,9 +98,15 @@ export default function V1Taskbar({ data, onLogout }: Props) {
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 4, position: 'relative' }}>
         <span data-testid="v1-tray-server" style={trayItem} title="Server">{data.server ?? 'server n/a'}</span>
-        <span data-testid="v1-tray-spend" style={trayItem} title="Spend over the last 24 hours, from the inventory snapshot">
-          {formatUsd(data.last24hUsd)} / 24h
-        </span>
+        {data.todayUsd !== null && data.todayUsd !== undefined ? (
+          <span data-testid="v1-tray-spend" style={trayItem} title="Spend today (calendar day in the server time zone), from the inventory snapshot">
+            {formatUsd(data.todayUsd)} today
+          </span>
+        ) : (
+          <span data-testid="v1-tray-spend" style={trayItem} title="Spend over the last 24 hours, from the inventory snapshot">
+            {formatUsd(data.last24hUsd)} / 24h
+          </span>
+        )}
         <button
           type="button"
           data-testid="v1-tray-alerts"
