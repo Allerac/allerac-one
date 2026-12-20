@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { apiAuthError, apiData, apiError, apiInternalError } from '@/app/api/v1/_lib/responses';
-import { requireApiUser } from '@/app/api/v1/_lib/auth';
+import { requireSessionAdmin } from '@/app/api/v1/_lib/auth';
 import { isV1UiEnabled } from '@/app/lib/v1-ui';
 import { getAgentPause, isAgentPauseEnabled, setAgentPause } from '@/app/lib/v1-agent-page';
 
@@ -14,11 +14,10 @@ function enabled(): boolean {
   return isV1UiEnabled() || isAgentPauseEnabled();
 }
 
-export async function GET(request: Request, ctx: { params: Promise<{ domain: string }> }): Promise<Response> {
+export async function GET(_request: Request, ctx: { params: Promise<{ domain: string }> }): Promise<Response> {
   if (!enabled()) return apiError('not_found', 'Not found', 404);
   try {
-    const user = await requireApiUser('manage:read', request);
-    if (!user.isAdmin) return apiError('forbidden', 'Admin access required', 403);
+    await requireSessionAdmin();
     const { domain } = await ctx.params;
     if (!DOMAIN_RE.test(domain)) return apiError('validation_error', 'Invalid domain', 400);
     return apiData({ pause: await getAgentPause(domain) });
@@ -30,8 +29,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ domain: str
 export async function PUT(request: Request, ctx: { params: Promise<{ domain: string }> }): Promise<Response> {
   if (!enabled()) return apiError('not_found', 'Not found', 404);
   try {
-    const user = await requireApiUser('manage:write', request);
-    if (!user.isAdmin) return apiError('forbidden', 'Admin access required', 403);
+    const user = await requireSessionAdmin();
     const { domain } = await ctx.params;
     if (!DOMAIN_RE.test(domain)) return apiError('validation_error', 'Invalid domain', 400);
     const parsed = bodySchema.safeParse(await request.json().catch(() => null));

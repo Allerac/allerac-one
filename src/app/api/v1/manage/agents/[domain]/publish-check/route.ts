@@ -1,6 +1,6 @@
 import pool from '@/app/clients/db';
 import { apiAuthError, apiData, apiError, apiInternalError } from '@/app/api/v1/_lib/responses';
-import { requireApiUser } from '@/app/api/v1/_lib/auth';
+import { requireSessionAdmin } from '@/app/api/v1/_lib/auth';
 import { isV1UiEnabled } from '@/app/lib/v1-ui';
 import { loadV1DesktopData } from '@/app/lib/v1-desktop';
 import { getAgentPause } from '@/app/lib/v1-agent-page';
@@ -17,17 +17,15 @@ interface CheckItem {
 }
 
 /** End-to-end readiness check for the Publish tab (no paid LLM calls). */
-export async function POST(request: Request, ctx: { params: Promise<{ domain: string }> }): Promise<Response> {
+export async function POST(_request: Request, ctx: { params: Promise<{ domain: string }> }): Promise<Response> {
   if (!isV1UiEnabled()) return apiError('not_found', 'Not found', 404);
   try {
-    const user = await requireApiUser('manage:read', request);
-    if (!user.isAdmin) return apiError('forbidden', 'Admin access required', 403);
+    const user = await requireSessionAdmin();
     const { domain } = await ctx.params;
     if (!DOMAIN_RE.test(domain)) return apiError('validation_error', 'Invalid domain', 400);
 
     const checks: CheckItem[] = [];
 
-    // 1. Unit / inventory status
     const desktop = await loadV1DesktopData();
     const agent = [...desktop.agents, ...(desktop.main ? [desktop.main] : [])].find((a) => a.name === domain);
     if (agent) {
@@ -40,7 +38,6 @@ export async function POST(request: Request, ctx: { params: Promise<{ domain: st
       checks.push({ name: 'Unit responds', ok: true, detail: 'Running on local Allerac One instance' });
     }
 
-    // 2. Model configured
     try {
       const m = await resolveChatModel({ userId: user.id, domainSlug: domain });
       checks.push({ name: 'Model configured', ok: true, detail: `${m.modelId} (${m.provider})` });
@@ -48,7 +45,6 @@ export async function POST(request: Request, ctx: { params: Promise<{ domain: st
       checks.push({ name: 'Model configured', ok: false, detail: e instanceof Error ? e.message : 'No model configured' });
     }
 
-    // 3. RAG / Knowledge store reachable
     try {
       const r = await pool.query('SELECT COUNT(*) AS n FROM rag_documents WHERE domain_slug = $1', [domain]);
       checks.push({ name: 'RAG store reachable', ok: true, detail: `${Number(r.rows[0]?.n ?? 0)} document(s) indexed` });
@@ -56,7 +52,6 @@ export async function POST(request: Request, ctx: { params: Promise<{ domain: st
       checks.push({ name: 'RAG store reachable', ok: false, detail: e instanceof Error ? e.message : 'RAG query failed' });
     }
 
-    // 4. Pause state
     const pause = await getAgentPause(domain);
     checks.push({
       name: 'Public traffic active',

@@ -31,16 +31,21 @@ export interface AgentPauseState {
 }
 
 export async function getAgentPause(domain: string): Promise<AgentPauseState> {
-  const row = (await pool.query(
-    'SELECT paused, custom_message, updated_at FROM agent_pause_state WHERE domain_slug = $1',
-    [domain],
-  ).catch(() => ({ rows: [] }))).rows[0];
-  if (!row) return { paused: false, customMessage: null, updatedAt: null };
-  return {
-    paused: row.paused === true,
-    customMessage: row.custom_message == null ? null : String(row.custom_message),
-    updatedAt: iso(row.updated_at),
-  };
+  try {
+    const res = await pool.query(
+      'SELECT paused, custom_message, updated_at FROM agent_pause_state WHERE domain_slug = $1',
+      [domain],
+    );
+    const row = res?.rows?.[0];
+    if (!row) return { paused: false, customMessage: null, updatedAt: null };
+    return {
+      paused: row.paused === true,
+      customMessage: row.custom_message == null ? null : String(row.custom_message),
+      updatedAt: iso(row.updated_at),
+    };
+  } catch {
+    return { paused: false, customMessage: null, updatedAt: null };
+  }
 }
 
 export async function setAgentPause(
