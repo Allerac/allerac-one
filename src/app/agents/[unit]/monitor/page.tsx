@@ -9,17 +9,26 @@ import V1MonitorConversations from '@/app/components/v1/V1MonitorConversations';
 export const dynamic = 'force-dynamic';
 
 const UNIT_NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** V1 Monitor conversations for one agent. Admins only; 404 unless the UI and traces flags are on. */
-export default async function V1MonitorPage({ params }: { params: Promise<{ unit: string }> }) {
+export default async function V1MonitorPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ unit: string }>;
+  searchParams: Promise<{ conversation?: string }>;
+}) {
   if (!isV1UiEnabled() || !isTracesEnabled()) notFound();
   const user = await requireAdmin();
   const { unit } = await params;
   if (!UNIT_NAME.test(unit)) notFound();
+  const sp = await searchParams;
+  const initialConversationId = sp.conversation && UUID_RE.test(sp.conversation) ? sp.conversation : null;
   const header = await loadAgentHeaderData(unit, user.id);
   return (
     <V1AgentShell header={header} activeTab="monitor">
-      <V1MonitorConversations domain={unit} />
+      <V1MonitorConversations domain={unit} initialConversationId={initialConversationId} />
     </V1AgentShell>
   );
 }
