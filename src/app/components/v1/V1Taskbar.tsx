@@ -48,19 +48,7 @@ export default function V1Taskbar({ data, onLogout }: Props) {
   }, []);
 
   const menuItem = (key: string, icon: string, label: string, onClick: () => void) => (
-    <button
-      key={key}
-      type="button"
-      onClick={() => { setStartOpen(false); onClick(); }}
-      style={{
-        display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '5px 10px',
-        background: 'transparent', border: 'none', cursor: 'pointer', textAlign: 'left',
-        fontSize: 12, color: '#000', fontFamily: 'Arial, sans-serif',
-      }}
-    >
-      <span style={{ width: 18, textAlign: 'center' }}>{icon}</span>
-      <span>{label}</span>
-    </button>
+    <StartMenuItem key={key} icon={icon} label={label} onClick={() => { setStartOpen(false); onClick(); }} />
   );
 
   return (
@@ -138,5 +126,29 @@ export default function V1Taskbar({ data, onLogout }: Props) {
         <span data-testid="v1-tray-clock" style={trayItem}>{time}</span>
       </div>
     </div>
+  );
+}
+
+/** Classic Win95 Start menu row, same style as the hub Start menu (AlleracTaskbar). */
+function StartMenuItem({ icon, label, onClick }: { icon: string; label: string; onClick: () => void }) {
+  const [hovered, setHovered] = useState(false);
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      style={{
+        display: 'flex', alignItems: 'center', gap: 10,
+        width: '100%', padding: '5px 12px',
+        backgroundColor: hovered ? '#4338ca' : 'transparent',
+        borderWidth: 0, borderStyle: 'none', cursor: 'pointer',
+        fontSize: 11, fontFamily: 'Arial, sans-serif',
+        color: hovered ? '#fff' : '#000', textAlign: 'left',
+      }}
+    >
+      <span style={{ fontSize: 14, lineHeight: 1, width: 18, textAlign: 'center' }}>{icon}</span>
+      <span>{label}</span>
+    </button>
   );
 }

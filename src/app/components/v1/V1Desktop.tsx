@@ -105,6 +105,7 @@ export default function V1Desktop({ data }: { data: V1DesktopData }) {
         style={{
           flex: 1,
           display: 'flex',
+          flexDirection: 'column',
           flexWrap: 'wrap',
           alignContent: 'flex-start',
           gap: 4,
@@ -116,7 +117,7 @@ export default function V1Desktop({ data }: { data: V1DesktopData }) {
         {data.inventory.available && data.agents.length === 0 && (
           <div style={{ color: '#fff', fontSize: 12, padding: 8 }}>No agent Units in the inventory.</div>
         )}
-        <div style={{ width: 1, alignSelf: 'stretch', background: 'rgba(255,255,255,0.35)', margin: '8px 6px' }} />
+        <div style={{ height: 1, alignSelf: 'stretch', background: 'rgba(255,255,255,0.35)', margin: '6px 8px' }} />
         {V1_SYSTEM_APPS.map((app) => (
           <button
             key={app.id}

@@ -44,6 +44,13 @@ describe('V1 desktop', () => {
     expect(screen.getByText('Inventory snapshot: 5 min ago')).toBeInTheDocument();
   });
 
+  it('lays out icons vertically in columns, like the previous hub desktop', () => {
+    render(<V1Desktop data={data()} />);
+    const area = screen.getByTestId('v1-agent-openworld').parentElement!;
+    expect(area.style.flexDirection).toBe('column');
+    expect(area.style.flexWrap).toBe('wrap');
+  });
+
   it('opens agents and apps in a separate browser tab on a single click', () => {
     render(<V1Desktop data={data()} />);
     fireEvent.click(screen.getByTestId('v1-agent-openworld'));
@@ -82,5 +89,21 @@ describe('V1 taskbar', () => {
     }
     fireEvent.click(screen.getByText('openworld'));
     expect(openSpy).toHaveBeenLastCalledWith('/agents/openworld', '_blank', 'noopener');
+  });
+});
+
+describe('V1 Start menu style', () => {
+  it('uses plain Win95 rows like the hub Start menu: no border, hover highlight', () => {
+    render(<V1Taskbar data={data()} onLogout={jest.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /Start/ }));
+    const item = screen.getByText('openworld').closest('button')!;
+    expect(item.style.borderStyle).toBe('none');
+    expect(item.style.borderWidth).toBe('0px');
+    expect(item.style.backgroundColor).toBe('transparent');
+    fireEvent.mouseEnter(item);
+    expect(item.style.backgroundColor).toBe('rgb(67, 56, 202)');
+    expect(item.style.color).toBe('rgb(255, 255, 255)');
+    fireEvent.mouseLeave(item);
+    expect(item.style.backgroundColor).toBe('transparent');
   });
 });
