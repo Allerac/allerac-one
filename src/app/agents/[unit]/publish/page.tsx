@@ -18,7 +18,7 @@ export default async function V1AgentPublishPage({ params }: { params: Promise<{
 
   const [header, publishData] = await Promise.all([
     loadAgentHeaderData(unit, user.id),
-    loadAgentPublishData(unit, user.id),
+    loadAgentPublishData(unit),
   ]);
 
   return (

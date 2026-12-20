@@ -108,7 +108,7 @@ describeDb('V1 agent page DB integration (throwaway PostgreSQL)', () => {
     expect(header.unit).toBe(domain);
     expect(typeof header.monthUsd).toBe('number');
 
-    const pub = await loadAgentPublishData(domain, adminUserId);
+    const pub = await loadAgentPublishData(domain);
     expect(pub.domain).toBe(domain);
     expect(Array.isArray(pub.apiKeys)).toBe(true);
   });

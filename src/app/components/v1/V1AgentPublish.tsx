@@ -80,10 +80,10 @@ curl -X POST "${endpointUrl}/<CONVERSATION_ID>/messages" \\
     if (!name) return;
     setKeyMsg('');
     setCreatedSecret(null);
-    const res = await fetch('/api/v1/api-keys', {
+    const res = await fetch(`/api/v1/manage/agents/${encodeURIComponent(initial.domain)}/keys`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, scopes: ['chat:read', 'chat:write'] }),
+      body: JSON.stringify({ name }),
     });
     const body = await res.json();
     if (!res.ok) {
@@ -108,7 +108,7 @@ curl -X POST "${endpointUrl}/<CONVERSATION_ID>/messages" \\
   };
 
   const revokeKey = async (id: string) => {
-    const res = await fetch(`/api/v1/api-keys/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const res = await fetch(`/api/v1/manage/agents/${encodeURIComponent(initial.domain)}/keys/${encodeURIComponent(id)}`, { method: 'DELETE' });
     if (!res.ok) { setKeyMsg(`Revoke failed (${res.status}).`); return; }
     setKeys((prev) => prev.map((k) => (k.id === id ? { ...k, revokedAt: new Date().toISOString() } : k)));
     setKeyMsg('Key revoked.');

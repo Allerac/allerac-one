@@ -15,7 +15,10 @@ import { isTracesEnabled } from '@/app/lib/v1-traces';
 import { isKnowledgeEnabled } from '@/app/lib/v1-knowledge';
 import { resolveChatModel } from '@/app/services/llm/chat-model-resolver';
 import { MODELS } from '@/app/services/llm/models';
+import { randomBytes } from 'crypto';
 import { TOOL_REGISTRY } from '@/app/tools/tools';
+import { apiKeyService } from '@/app/services/api-keys/api-key.service';
+import { MANAGE_SCOPES } from '@/app/lib/v1-control-plane';
 
 const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : v ? String(v) : null);
 
@@ -412,6 +415,150 @@ export async function saveAgentConfigData(
 
 // Publish tab data -----------------------------------------------------------
 
+export interface AgentPublicApiKey {
+  id: string;
+  name: string;
+  prefix: string;
+  scopes: string[];
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string | null;
+  domainCalls: number;
+  domainUsd: number;
+}
+
+const AGENT_PUBLIC_KEY_WHERE = `
+  k.principal_id IS NULL
+  AND u.is_admin = FALSE
+  AND NOT (k.scopes && $2::text[])
+  AND EXISTS (
+    SELECT 1 FROM user_domain_access uda
+    JOIN domains d ON d.id = uda.domain_id
+    WHERE uda.user_id = u.id AND d.slug = $1
+  )
+  AND (SELECT COUNT(*) FROM user_domain_access uda2 WHERE uda2.user_id = u.id) = 1
+`;
+
+/**
+ * Lists ONLY public API keys bound strictly to this single agent's non-admin
+ * bot account. Control-plane keys, peer keys, admin keys, and keys for other
+ * domains are never returned.
+ */
+export async function listAgentPublicApiKeys(domain: string): Promise<AgentPublicApiKey[]> {
+  const rows = (await pool.query(
+    `SELECT k.id, k.name, k.token_prefix, k.scopes, k.last_used_at, k.revoked_at, k.created_at,
+            (SELECT COUNT(*) FROM tokens_usage tu WHERE tu.api_key_id = k.id AND tu.domain_slug = $1) AS domain_calls,
+            (SELECT COALESCE(SUM(tu.estimated_cost_usd), 0) FROM tokens_usage tu WHERE tu.api_key_id = k.id AND tu.domain_slug = $1) AS domain_usd
+     FROM control_api_keys k
+     JOIN users u ON u.id = k.user_id
+     WHERE ${AGENT_PUBLIC_KEY_WHERE}
+     ORDER BY k.created_at DESC LIMIT 50`,
+    [domain, [...MANAGE_SCOPES]],
+  ).catch(() => ({ rows: [] }))).rows;
+
+  return rows.map((r: Record<string, unknown>) => ({
+    id: String(r.id),
+    name: String(r.name),
+    prefix: String(r.token_prefix ?? ''),
+    scopes: Array.isArray(r.scopes) ? (r.scopes as string[]) : [],
+    lastUsedAt: iso(r.last_used_at),
+    revokedAt: iso(r.revoked_at),
+    createdAt: iso(r.created_at),
+    domainCalls: Number(r.domain_calls ?? 0),
+    domainUsd: Number(r.domain_usd ?? 0),
+  }));
+}
+
+/**
+ * Ensures a dedicated non-admin single-domain service account exists for this
+ * agent and mints a chat:read + chat:write key on it. The key can only call
+ * this agent's public chat API and nothing broader.
+ */
+export async function createAgentPublicApiKey(
+  domain: string,
+  name: string,
+): Promise<{ apiKey: AgentPublicApiKey; secret: string }> {
+  const domRow = (await pool.query(
+    'SELECT id FROM domains WHERE slug = $1 AND is_active = true',
+    [domain],
+  )).rows[0];
+  if (!domRow) {
+    throw new Error(`Domain "${domain}" is not registered or inactive.`);
+  }
+  const domainId = String(domRow.id);
+
+  // Reuse an existing single-domain non-admin bot account for this domain if present.
+  let botUserRow = (await pool.query(
+    `SELECT u.id
+     FROM users u
+     JOIN user_domain_access uda ON uda.user_id = u.id
+     WHERE u.is_admin = FALSE
+       AND uda.domain_id = $1
+       AND (SELECT COUNT(*) FROM user_domain_access uda2 WHERE uda2.user_id = u.id) = 1
+     ORDER BY u.created_at ASC
+     LIMIT 1`,
+    [domainId],
+  )).rows[0];
+
+  if (!botUserRow) {
+    const botEmail = `bot-${domain}@allerac.local`;
+    const unusablePasswordHash = `!locked-${randomBytes(32).toString('hex')}`;
+    const createdUser = (await pool.query(
+      `INSERT INTO users (email, password_hash, name, is_admin)
+       VALUES ($1, $2, $3, FALSE)
+       ON CONFLICT (email) DO UPDATE SET name = EXCLUDED.name
+       RETURNING id`,
+      [botEmail, unusablePasswordHash, `${domain} public bot`],
+    )).rows[0];
+    await pool.query(
+      `INSERT INTO user_domain_access (user_id, domain_id)
+       VALUES ($1, $2)
+       ON CONFLICT (user_id, domain_id) DO NOTHING`,
+      [createdUser.id, domainId],
+    );
+    botUserRow = createdUser;
+  }
+
+  const created = await apiKeyService.create({
+    userId: String(botUserRow.id),
+    name,
+    scopes: ['chat:read', 'chat:write'],
+  });
+
+  return {
+    apiKey: {
+      id: created.apiKey.id,
+      name: created.apiKey.name,
+      prefix: created.apiKey.prefix,
+      scopes: created.apiKey.scopes,
+      lastUsedAt: null,
+      revokedAt: null,
+      createdAt: iso(created.apiKey.createdAt),
+      domainCalls: 0,
+      domainUsd: 0,
+    },
+    secret: created.secret,
+  };
+}
+
+/**
+ * Revokes a key ONLY if it is a public API key belonging to this agent's
+ * single-domain non-admin bot account. Never revokes control-plane or admin keys.
+ */
+export async function revokeAgentPublicApiKey(domain: string, keyId: string): Promise<boolean> {
+  const res = await pool.query(
+    `UPDATE control_api_keys k
+     SET revoked_at = COALESCE(k.revoked_at, NOW())
+     FROM users u
+     WHERE k.id = $3
+       AND u.id = k.user_id
+       AND ${AGENT_PUBLIC_KEY_WHERE}
+     RETURNING k.id`,
+    [domain, [...MANAGE_SCOPES], keyId],
+  );
+  return res.rows.length > 0;
+}
+
 export interface AgentPublishData {
   domain: string;
   publicUrl: string | null;
@@ -422,21 +569,12 @@ export interface AgentPublishData {
   draftRevision: number;
   draftInstructions: string;
   hasUnpublishedChanges: boolean;
+  configDiffSummary: string[];
   pause: AgentPauseState;
-  apiKeys: Array<{
-    id: string;
-    name: string;
-    prefix: string;
-    scopes: string[];
-    lastUsedAt: string | null;
-    revokedAt: string | null;
-    createdAt: string | null;
-    domainCalls: number;
-    domainUsd: number;
-  }>;
+  apiKeys: AgentPublicApiKey[];
 }
 
-export async function loadAgentPublishData(domain: string, userId: string): Promise<AgentPublishData> {
+export async function loadAgentPublishData(domain: string): Promise<AgentPublishData> {
   const desktop = await loadV1DesktopData();
   const agent = [...desktop.agents, ...(desktop.main ? [desktop.main] : [])].find((a) => a.name === domain);
   const hostname = agent?.hostname ?? null;
@@ -444,20 +582,19 @@ export async function loadAgentPublishData(domain: string, userId: string): Prom
   const endpointBase = publicUrl ?? (process.env.NEXT_PUBLIC_APP_URL || process.env.APP_URL || 'http://localhost:3000');
 
   const active = isReleasesEnabled() ? await getActiveRelease(domain).catch(() => null) : null;
-  const draft = isReleasesEnabled() ? await getDraft(domain).catch(() => ({ domainSlug: domain, revision: 0, instructions: '', updatedAt: null })) : { domainSlug: domain, revision: 0, instructions: '', updatedAt: null };
+  const draft = isReleasesEnabled()
+    ? await getDraft(domain).catch(() => null)
+    : null;
   const pause = await getAgentPause(domain);
-
-  const keyRows = (await pool.query(
-    `SELECT k.id, k.name, k.token_prefix, k.scopes, k.last_used_at, k.revoked_at, k.created_at,
-            (SELECT COUNT(*) FROM tokens_usage u WHERE u.api_key_id = k.id AND u.domain_slug = $2) AS domain_calls,
-            (SELECT COALESCE(SUM(u.estimated_cost_usd), 0) FROM tokens_usage u WHERE u.api_key_id = k.id AND u.domain_slug = $2) AS domain_usd
-     FROM control_api_keys k
-     WHERE k.user_id = $1
-     ORDER BY k.created_at DESC LIMIT 50`,
-    [userId, domain],
-  ).catch(() => ({ rows: [] }))).rows;
+  const apiKeys = await listAgentPublicApiKeys(domain);
 
   const publishedInstructions = active?.instructions ?? '';
+  const draftInstructions = draft?.instructions ?? '';
+  const configDiffSummary: string[] = [];
+  if (draft && active) {
+    if (draftInstructions !== publishedInstructions) configDiffSummary.push('instructions');
+  }
+
   return {
     domain,
     publicUrl,
@@ -465,20 +602,11 @@ export async function loadAgentPublishData(domain: string, userId: string): Prom
     publishedVersion: active?.version ?? null,
     publishedAt: active?.publishedAt ?? null,
     publishedInstructions,
-    draftRevision: draft.revision,
-    draftInstructions: draft.instructions,
-    hasUnpublishedChanges: Boolean(draft.instructions && draft.instructions !== publishedInstructions),
+    draftRevision: draft?.revision ?? 0,
+    draftInstructions,
+    hasUnpublishedChanges: Boolean(draftInstructions && draftInstructions !== publishedInstructions) || configDiffSummary.length > 0,
+    configDiffSummary,
     pause,
-    apiKeys: keyRows.map((r: Record<string, unknown>) => ({
-      id: String(r.id),
-      name: String(r.name),
-      prefix: String(r.token_prefix ?? ''),
-      scopes: Array.isArray(r.scopes) ? (r.scopes as string[]) : [],
-      lastUsedAt: iso(r.last_used_at),
-      revokedAt: iso(r.revoked_at),
-      createdAt: iso(r.created_at),
-      domainCalls: Number(r.domain_calls ?? 0),
-      domainUsd: Number(r.domain_usd ?? 0),
-    })),
+    apiKeys,
   };
 }

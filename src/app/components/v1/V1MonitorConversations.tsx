@@ -38,13 +38,13 @@ export default function V1MonitorConversations({ domain, initialConversationId =
     const body = await res.json();
     setMessages(body.data.messages);
     setTraces(body.data.traces);
-  }, []);
+  }, [domain]);
 
   useEffect(() => { const t = setTimeout(() => { void loadList(); }, 0); return () => clearTimeout(t); }, [loadList]);
 
   useEffect(() => {
     const t = setTimeout(() => {
-      void fetch('/api/v1/api-keys', { cache: 'no-store' })
+      void fetch(`/api/v1/manage/agents/${encodeURIComponent(domain)}/keys`, { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
         .then((b) => {
           const raw = b?.data?.keys ?? b?.data?.apiKeys ?? [];
