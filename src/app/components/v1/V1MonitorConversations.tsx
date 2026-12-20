@@ -4,12 +4,44 @@ import { useCallback, useEffect, useState } from 'react';
 import V1TracePanel, { type V1TraceRecord } from './V1TracePanel';
 import V1AgentLogs from './V1AgentLogs';
 import V1AgentBenchmark from './V1AgentBenchmark';
+import {
+  V1Badge,
+  V1Button,
+  V1Card,
+  V1EmptyState,
+  V1Kpi,
+  V1Notice,
+  V1Segmented,
+} from './v1-ui';
 
-interface Conversation { id: string; title: string; messageCount: number; lastMessageAt: string | null; flagged: boolean; errors: number; costUsd: number | null; apiKeyId: string | null }
-interface Message { id: string; role: string; content: string; createdAt: string | null; flagId: string | null; flagNote: string | null; sentToImprovementAt: string | null; releaseId: string | null }
+interface Conversation {
+  id: string;
+  title: string;
+  messageCount: number;
+  lastMessageAt: string | null;
+  flagged: boolean;
+  errors: number;
+  costUsd: number | null;
+  apiKeyId: string | null;
+}
+
+interface Message {
+  id: string;
+  role: string;
+  content: string;
+  createdAt: string | null;
+  flagId: string | null;
+  flagNote: string | null;
+  sentToImprovementAt: string | null;
+  releaseId: string | null;
+}
+
 interface ApiKeyOption { id: string; name: string; prefix?: string }
+
 interface MonitorMetrics {
-  days: number;
+  days: number | null;
+  from: string | null;
+  to: string | null;
   timeZone: string;
   conversations: number;
   spendWindowUsd: number;
@@ -23,12 +55,26 @@ interface MonitorMetrics {
 }
 
 export type MonitorSubView = 'conversations' | 'logs' | 'benchmark';
+type PeriodPreset = '1d' | '7d' | '30d' | 'custom';
 
-const button: React.CSSProperties = { fontSize: 12, padding: '2px 8px', marginRight: 6 };
+function isoDaysAgo(daysAgo: number): string {
+  const d = new Date(Date.now() - daysAgo * 86_400_000);
+  return d.toISOString().slice(0, 10);
+}
+
+function periodLabel(period: PeriodPreset, fromDate: string, toDate: string): string {
+  if (period === '1d') return 'Today';
+  if (period === '7d') return '7d';
+  if (period === '30d') return '30d';
+  if (fromDate && toDate) return `${fromDate} to ${toDate}`;
+  if (fromDate) return `from ${fromDate}`;
+  if (toDate) return `to ${toDate}`;
+  return 'Custom';
+}
 
 /**
  * V1 Monitor tab:
- * - Conversations & Metrics (with API key, date range, errors, and flagged filters + traces)
+ * - Conversations & Metrics (with period presets, custom From/To range, API key, errors, and flagged filters + traces)
  * - Logs (per-agent technical SSE logs)
  * - Benchmark (admin-defined reference questions & run comparison)
  */
@@ -42,51 +88,91 @@ export default function V1MonitorConversations({
   initialView?: MonitorSubView;
 }) {
   const [view, setView] = useState<MonitorSubView>(initialView);
+  const [period, setPeriod] = useState<PeriodPreset>('7d');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [list, setList] = useState<Conversation[]>([]);
   const [keys, setKeys] = useState<ApiKeyOption[]>([]);
   const [apiKeyId, setApiKeyId] = useState('');
-  const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState('');
   const [flagged, setFlagged] = useState(false);
   const [errors, setErrors] = useState(false);
   const [selected, setSelected] = useState<string | null>(initialConversationId);
   const [messages, setMessages] = useState<Message[]>([]);
   const [traces, setTraces] = useState<V1TraceRecord[]>([]);
   const [status, setStatus] = useState('');
+  const [statusTone, setStatusTone] = useState<'info' | 'ok' | 'bad'>('info');
   const [metrics, setMetrics] = useState<MonitorMetrics | null>(null);
+  const [flaggingMsgId, setFlaggingMsgId] = useState<string | null>(null);
+  const [flagReason, setFlagReason] = useState('');
+
+  const selectPreset = (next: PeriodPreset) => {
+    setPeriod(next);
+    if (next !== 'custom') {
+      setFromDate('');
+      setToDate('');
+    }
+  };
 
   const loadList = useCallback(async () => {
     const q = new URLSearchParams({ domain });
     if (flagged) q.set('flagged', '1');
     if (errors) q.set('errors', '1');
     if (apiKeyId) q.set('apiKeyId', apiKeyId);
-    if (fromDate) q.set('from', fromDate);
-    if (toDate) q.set('to', toDate);
+    if (period === 'custom') {
+      if (fromDate) q.set('from', fromDate);
+      if (toDate) q.set('to', toDate);
+    } else if (period === '1d') {
+      q.set('from', isoDaysAgo(0));
+    } else if (period === '7d') {
+      q.set('from', isoDaysAgo(6));
+    } else if (period === '30d') {
+      q.set('from', isoDaysAgo(29));
+    }
     const res = await fetch(`/api/v1/monitor/conversations?${q}`, { cache: 'no-store' });
-    if (!res.ok) { setStatus(`Could not load (${res.status}).`); return; }
+    if (!res.ok) {
+      setStatusTone('bad');
+      setStatus(`Could not load conversations (${res.status}).`);
+      return;
+    }
     setList((await res.json()).data.conversations);
-  }, [domain, flagged, errors, apiKeyId, fromDate, toDate]);
+  }, [domain, flagged, errors, apiKeyId, period, fromDate, toDate]);
+
+  const loadMetrics = useCallback(async () => {
+    const q = new URLSearchParams({ domain });
+    if (period === 'custom' && (fromDate || toDate)) {
+      if (fromDate) q.set('from', fromDate);
+      if (toDate) q.set('to', toDate);
+    } else {
+      const days = period === '1d' ? '1' : period === '30d' ? '30' : '7';
+      q.set('days', days);
+    }
+    try {
+      const r = await fetch(`/api/v1/monitor/metrics?${q}`, { cache: 'no-store' });
+      if (!r.ok) return;
+      const b = await r.json();
+      if (b?.data?.metrics) setMetrics(b.data.metrics);
+    } catch {
+      // Ignore transient network errors.
+    }
+  }, [domain, period, fromDate, toDate]);
 
   const open = useCallback(async (id: string) => {
     setSelected(id);
+    setFlaggingMsgId(null);
+    setFlagReason('');
     const res = await fetch(`/api/v1/monitor/conversations/${id}`, { cache: 'no-store' });
-    if (!res.ok) { setStatus(`Could not open (${res.status}).`); return; }
+    if (!res.ok) {
+      setStatusTone('bad');
+      setStatus(`Could not open conversation (${res.status}).`);
+      return;
+    }
     const body = await res.json();
     setMessages(body.data.messages);
     setTraces(body.data.traces);
   }, []);
 
   useEffect(() => { const t = setTimeout(() => { void loadList(); }, 0); return () => clearTimeout(t); }, [loadList]);
-
-  useEffect(() => {
-    const t = setTimeout(() => {
-      void fetch(`/api/v1/monitor/metrics?domain=${encodeURIComponent(domain)}&days=7`, { cache: 'no-store' })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((b) => { if (b?.data?.metrics) setMetrics(b.data.metrics); })
-        .catch(() => {});
-    }, 0);
-    return () => clearTimeout(t);
-  }, [domain]);
+  useEffect(() => { const t = setTimeout(() => { void loadMetrics(); }, 0); return () => clearTimeout(t); }, [loadMetrics]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -113,43 +199,58 @@ export default function V1MonitorConversations({
     return () => clearTimeout(t);
   }, [initialConversationId, open]);
 
-  const flag = async (messageId: string) => {
-    const note = window.prompt('Why is this answer bad? (optional)') ?? null;
+  const submitFlag = async (messageId: string) => {
     const res = await fetch('/api/v1/monitor/flags', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messageId, note }),
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messageId, note: flagReason.trim() || null }),
     });
+    setStatusTone(res.ok ? 'ok' : 'bad');
     setStatus(res.ok ? 'Answer flagged.' : `Flag failed (${res.status}).`);
+    setFlaggingMsgId(null);
+    setFlagReason('');
     if (selected) await open(selected);
     await loadList();
+    await loadMetrics();
   };
 
   const improve = async (flagId: string) => {
     const res = await fetch(`/api/v1/monitor/flags/${flagId}/improvement`, { method: 'POST' });
+    setStatusTone(res.ok ? 'ok' : 'bad');
     setStatus(res.ok ? 'Sent to the improvement chat.' : `Could not send (${res.status}).`);
     if (selected) await open(selected);
   };
 
   const traceFor = (messageId: string) => traces.find((t) => t.messageId === messageId);
-
-  const subTabStyle = (active: boolean): React.CSSProperties => ({
-    fontSize: 12,
-    padding: '5px 12px',
-    cursor: 'pointer',
-    fontWeight: active ? 'bold' : 'normal',
-    background: active ? '#e5e7eb' : '#fff',
-    border: '1px solid #999',
-  });
+  const selectedConv = list.find((c) => c.id === selected) ?? null;
+  const winTag = periodLabel(period, fromDate, toDate);
 
   return (
-    <div data-testid="v1-monitor" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div data-testid="v1-monitor-subtabs" style={{ display: 'flex', gap: 6 }}>
-        <button type="button" style={subTabStyle(view === 'conversations')} onClick={() => setView('conversations')}>
+    <div data-testid="v1-monitor" className="v1-col">
+      <div
+        data-testid="v1-monitor-subtabs"
+        className="v1-tabs"
+        style={{ borderBottom: '1px solid #d9d9de', marginBottom: 2 }}
+      >
+        <button
+          type="button"
+          className={`v1-tab ${view === 'conversations' ? 'v1-tab-active' : ''}`.trim()}
+          onClick={() => setView('conversations')}
+        >
           Conversations &amp; Metrics
         </button>
-        <button type="button" style={subTabStyle(view === 'logs')} onClick={() => setView('logs')}>
+        <button
+          type="button"
+          className={`v1-tab ${view === 'logs' ? 'v1-tab-active' : ''}`.trim()}
+          onClick={() => setView('logs')}
+        >
           Logs
         </button>
-        <button type="button" style={subTabStyle(view === 'benchmark')} onClick={() => setView('benchmark')}>
+        <button
+          type="button"
+          className={`v1-tab ${view === 'benchmark' ? 'v1-tab-active' : ''}`.trim()}
+          onClick={() => setView('benchmark')}
+        >
           Benchmark
         </button>
       </div>
@@ -159,144 +260,247 @@ export default function V1MonitorConversations({
 
       {view === 'conversations' && (
         <>
+          <div className="v1-sticky-bar" data-testid="v1-monitor-filter-bar">
+            <span className="v1-label" style={{ margin: 0 }}>Period</span>
+            <V1Segmented
+              ariaLabel="Monitor period"
+              value={period}
+              onChange={selectPreset}
+              options={[
+                { value: '1d', label: 'Today' },
+                { value: '7d', label: 'Last 7 days' },
+                { value: '30d', label: 'Last 30 days' },
+                { value: 'custom', label: 'Custom' },
+              ]}
+            />
+            <label className="v1-small" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <span className="v1-muted">From</span>
+              <input
+                type="date"
+                aria-label="From date"
+                data-testid="v1-monitor-from"
+                className="v1-input"
+                value={fromDate}
+                onChange={(e) => { setPeriod('custom'); setFromDate(e.target.value); }}
+              />
+            </label>
+            <label className="v1-small" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <span className="v1-muted">To</span>
+              <input
+                type="date"
+                aria-label="To date"
+                data-testid="v1-monitor-to"
+                className="v1-input"
+                value={toDate}
+                onChange={(e) => { setPeriod('custom'); setToDate(e.target.value); }}
+              />
+            </label>
+            <span className="v1-xs v1-muted">
+              {metrics?.timeZone ?? 'UTC'} &middot; conversations kept 30 days
+            </span>
+            <div className="v1-ml-auto" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <label className="v1-small" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                <input type="checkbox" checked={flagged} onChange={(e) => setFlagged(e.target.checked)} /> Flagged
+              </label>
+              <label className="v1-small" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                <input type="checkbox" checked={errors} onChange={(e) => setErrors(e.target.checked)} /> Errors
+              </label>
+              <label className="v1-small" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span className="v1-muted">API key</span>
+                <select
+                  aria-label="API key filter"
+                  className="v1-select"
+                  value={apiKeyId}
+                  onChange={(e) => setApiKeyId(e.target.value)}
+                >
+                  <option value="">All keys</option>
+                  {keys.map((k) => (
+                    <option key={k.id} value={k.id}>{k.name}{k.prefix ? ` (${k.prefix})` : ''}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </div>
+
           {metrics && (
-            <section data-testid="v1-monitor-metrics" style={{ border: '1px solid #ccc', padding: 10, background: '#fafafa' }}>
-              <h2 style={{ fontSize: 14, margin: '0 0 8px' }}>Metrics (last {metrics.days} days · {metrics.timeZone})</h2>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8, fontSize: 12 }}>
-                <div style={{ border: '1px solid #ddd', background: '#fff', padding: 8 }}>
-                  <div style={{ color: '#555' }}>Conversations</div>
-                  <strong style={{ fontSize: 15 }}>{metrics.conversations}</strong>
-                </div>
-                <div style={{ border: '1px solid #ddd', background: '#fff', padding: 8 }}>
-                  <div style={{ color: '#555' }}>Spend (7d / 30d)</div>
-                  <strong style={{ fontSize: 15 }}>${metrics.spendWindowUsd.toFixed(4)} / ${metrics.spend30dUsd.toFixed(4)}</strong>
-                </div>
-                <div style={{ border: '1px solid #ddd', background: '#fff', padding: 8 }}>
-                  <div style={{ color: '#555' }}>Response time (avg / p95)</div>
-                  <strong style={{ fontSize: 15 }}>
-                    {metrics.avgResponseMs != null ? `${metrics.avgResponseMs} ms` : 'n/a'}
-                    {metrics.p95ResponseMs != null ? ` / ${metrics.p95ResponseMs} ms` : ''}
-                  </strong>
-                </div>
-                <div style={{ border: '1px solid #ddd', background: '#fff', padding: 8 }}>
-                  <div style={{ color: '#555' }}>Errors (7d)</div>
-                  <strong style={{ fontSize: 15 }}>
-                    {metrics.errors}{metrics.errorRatePct != null ? ` (${metrics.errorRatePct}%)` : ''}
-                  </strong>
-                </div>
-                <div style={{ border: '1px solid #ddd', background: '#fff', padding: 8 }}>
-                  <div style={{ color: '#555' }}>Flagged answers (7d)</div>
-                  <strong style={{ fontSize: 15 }}>{metrics.flagged}</strong>
-                </div>
-              </div>
-              {metrics.daily.length > 0 && (
-                <table style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse', marginTop: 8 }}>
-                  <thead>
-                    <tr style={{ textAlign: 'left', borderBottom: '1px solid #ccc' }}>
-                      <th style={{ padding: '3px 8px 3px 0' }}>Day</th>
-                      <th style={{ padding: '3px 8px' }}>Conversations</th>
-                      <th style={{ padding: '3px 8px' }}>Spend</th>
-                      <th style={{ padding: '3px 8px' }}>Avg latency</th>
-                      <th style={{ padding: '3px 0' }}>Errors</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {metrics.daily.map((d) => (
-                      <tr key={d.day} style={{ borderBottom: '1px solid #eee' }}>
-                        <td style={{ padding: '3px 8px 3px 0' }}>{d.day}</td>
-                        <td style={{ padding: '3px 8px' }}>{d.conversations}</td>
-                        <td style={{ padding: '3px 8px' }}>${d.spendUsd.toFixed(4)}</td>
-                        <td style={{ padding: '3px 8px' }}>{d.avgResponseMs != null ? `${d.avgResponseMs} ms` : 'n/a'}</td>
-                        <td style={{ padding: '3px 0' }}>{d.errors}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </section>
+            <div data-testid="v1-monitor-metrics" className="v1-kpi-row">
+              <V1Kpi label={`Conversations (${winTag})`} value={metrics.conversations} />
+              <V1Kpi
+                label={`Spend (${winTag} / 30d)`}
+                value={`$${metrics.spendWindowUsd.toFixed(4)}`}
+                detail={`30d: $${metrics.spend30dUsd.toFixed(4)}`}
+              />
+              <V1Kpi
+                label="Response time (avg / p95)"
+                value={metrics.avgResponseMs != null ? `${metrics.avgResponseMs} ms` : 'n/a'}
+                detail={metrics.p95ResponseMs != null ? `p95: ${metrics.p95ResponseMs} ms` : undefined}
+              />
+              <V1Kpi
+                label={`Errors (${winTag})`}
+                value={metrics.errors}
+                detail={metrics.errorRatePct != null ? `${metrics.errorRatePct}% error rate` : '0%'}
+              />
+              <V1Kpi label={`Flagged answers (${winTag})`} value={metrics.flagged} />
+            </div>
           )}
 
-          <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
-            <section style={{ width: '40%', border: '1px solid #888', padding: 8 }}>
-              <h2 style={{ fontSize: 15, margin: '0 0 8px' }}>Conversations</h2>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', fontSize: 12 }}>
-                <label><input type="checkbox" checked={flagged} onChange={(e) => setFlagged(e.target.checked)} /> Flagged</label>
-                <label><input type="checkbox" checked={errors} onChange={(e) => setErrors(e.target.checked)} /> Errors</label>
-                <label>
-                  API key:{' '}
-                  <select
-                    data-testid="v1-monitor-key-filter"
-                    value={apiKeyId}
-                    onChange={(e) => setApiKeyId(e.target.value)}
-                    style={{ fontSize: 12 }}
-                  >
-                    <option value="">All keys</option>
-                    {keys.map((k) => (
-                      <option key={k.id} value={k.id}>{k.name}{k.prefix ? ` (${k.prefix}...)` : ''}</option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  From:{' '}
-                  <input
-                    type="date"
-                    data-testid="v1-monitor-date-from"
-                    value={fromDate}
-                    onChange={(e) => setFromDate(e.target.value)}
-                    style={{ fontSize: 12 }}
+          {status && (
+            <div data-testid="v1-monitor-status">
+              <V1Notice tone={statusTone} role="status">{status}</V1Notice>
+            </div>
+          )}
+
+          <div className="v1-row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
+            <V1Card
+              title="Conversations"
+              badge={<V1Badge tone="neutral">{list.length}</V1Badge>}
+              style={{ width: 420, flex: '0 0 auto', maxWidth: '100%' }}
+            >
+              {list.length === 0 ? (
+                <V1EmptyState
+                  title="No matching conversations"
+                  description="Try widening the period or clearing the Flagged, Errors, or API key filters."
+                />
+              ) : (
+                <div style={{ overflowX: 'auto' }}>
+                  <table className="v1-table" data-testid="v1-monitor-list">
+                    <thead>
+                      <tr>
+                        <th>Conversation</th>
+                        <th className="v1-num">Msgs</th>
+                        <th className="v1-num">Cost</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {list.map((c) => {
+                        const isSel = selected === c.id;
+                        return (
+                          <tr
+                            key={c.id}
+                            className={`v1-row-clickable ${isSel ? 'v1-row-selected' : ''}`.trim()}
+                            onClick={() => void open(c.id)}
+                          >
+                            <td>
+                              <div style={{ fontWeight: isSel ? 'bold' : 500 }}>
+                                {c.title || c.id.slice(0, 8)}
+                              </div>
+                              {(c.flagged || c.errors > 0) && (
+                                <div style={{ display: 'flex', gap: 4, marginTop: 3 }}>
+                                  {c.flagged && <V1Badge tone="warn">Flagged</V1Badge>}
+                                  {c.errors > 0 && <V1Badge tone="bad">{c.errors} err</V1Badge>}
+                                </div>
+                              )}
+                            </td>
+                            <td className="v1-num">{c.messageCount}</td>
+                            <td className="v1-num">{c.costUsd == null ? '' : `$${c.costUsd.toFixed(4)}`}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {metrics && metrics.daily.length > 0 && (
+                <details style={{ marginTop: 12 }}>
+                  <summary className="v1-link v1-small" style={{ cursor: 'pointer' }}>
+                    Daily breakdown ({metrics.daily.length} {metrics.daily.length === 1 ? 'day' : 'days'})
+                  </summary>
+                  <table className="v1-table" style={{ marginTop: 8 }}>
+                    <thead>
+                      <tr>
+                        <th>Day</th>
+                        <th className="v1-num">Convs</th>
+                        <th className="v1-num">Spend</th>
+                        <th className="v1-num">Avg ms</th>
+                        <th className="v1-num">Errs</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {metrics.daily.map((d) => (
+                        <tr key={d.day}>
+                          <td>{d.day}</td>
+                          <td className="v1-num">{d.conversations}</td>
+                          <td className="v1-num">${d.spendUsd.toFixed(4)}</td>
+                          <td className="v1-num">{d.avgResponseMs != null ? `${d.avgResponseMs} ms` : 'n/a'}</td>
+                          <td className="v1-num">{d.errors}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </details>
+              )}
+            </V1Card>
+
+            <V1Card
+              title={selectedConv ? (selectedConv.title || selectedConv.id.slice(0, 8)) : 'Conversation detail'}
+              subtitle={selected ? `${messages.length} ${messages.length === 1 ? 'message' : 'messages'}` : undefined}
+              className="v1-grow"
+              style={{ minWidth: 360 }}
+            >
+              <div data-testid="v1-monitor-detail">
+                {!selected ? (
+                  <V1EmptyState
+                    title="Select a conversation"
+                    description="Click any row on the left to inspect its messages, traces and flags."
                   />
-                </label>
-                <label>
-                  To:{' '}
-                  <input
-                    type="date"
-                    data-testid="v1-monitor-date-to"
-                    value={toDate}
-                    onChange={(e) => setToDate(e.target.value)}
-                    style={{ fontSize: 12 }}
-                  />
-                </label>
-                {(fromDate || toDate) && (
-                  <button type="button" style={button} onClick={() => { setFromDate(''); setToDate(''); }}>Clear dates</button>
+                ) : messages.length === 0 ? (
+                  <V1EmptyState title="No messages in this conversation" />
+                ) : (
+                  <div className="v1-chat-list">
+                    {messages.map((m) => {
+                      const t = m.role === 'assistant' ? traceFor(m.id) : undefined;
+                      const isUser = m.role === 'user';
+                      return (
+                        <div
+                          key={m.id}
+                          className={`v1-bubble ${isUser ? 'v1-bubble-user' : 'v1-bubble-assistant'}`.trim()}
+                        >
+                          <div className="v1-bubble-who">{m.role}</div>
+                          <div>{m.content}</div>
+                          {m.role === 'assistant' && (
+                            <div style={{ marginTop: 8, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                              {m.flagId ? (
+                                <>
+                                  <V1Badge tone="warn">
+                                    Flagged{m.flagNote ? `: ${m.flagNote}` : ''}
+                                  </V1Badge>
+                                  <V1Button size="sm" onClick={() => void improve(m.flagId!)}>
+                                    {m.sentToImprovementAt ? 'Send again to improvement chat' : 'Send to improvement chat'}
+                                  </V1Button>
+                                </>
+                              ) : flaggingMsgId === m.id ? (
+                                <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', width: '100%' }}>
+                                  <input
+                                    type="text"
+                                    aria-label="Flag reason"
+                                    className="v1-input v1-grow"
+                                    placeholder="Why is this answer bad? (optional)"
+                                    value={flagReason}
+                                    onChange={(e) => setFlagReason(e.target.value)}
+                                  />
+                                  <V1Button size="sm" variant="primary" onClick={() => void submitFlag(m.id)}>
+                                    Save flag
+                                  </V1Button>
+                                  <V1Button size="sm" onClick={() => { setFlaggingMsgId(null); setFlagReason(''); }}>
+                                    Cancel
+                                  </V1Button>
+                                </div>
+                              ) : (
+                                <V1Button size="sm" onClick={() => { setFlaggingMsgId(m.id); setFlagReason(''); }}>
+                                  Flag as bad
+                                </V1Button>
+                              )}
+                            </div>
+                          )}
+                          {t && <V1TracePanel trace={t} open />}
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
-              <table data-testid="v1-monitor-list" style={{ fontSize: 12, width: '100%', marginTop: 8, borderCollapse: 'collapse' }}>
-                <tbody>
-                  {list.map((c) => (
-                    <tr key={c.id} style={{ background: selected === c.id ? '#e0e7ff' : undefined }}>
-                      <td style={{ padding: 3 }}><button type="button" style={button} onClick={() => void open(c.id)}>{c.title || c.id.slice(0, 8)}</button></td>
-                      <td>{c.messageCount} msg</td>
-                      <td>{c.flagged ? 'flagged' : ''}</td>
-                      <td>{c.costUsd == null ? '' : `$${c.costUsd.toFixed(4)}`}</td>
-                    </tr>
-                  ))}
-                  {list.length === 0 && (
-                    <tr><td colSpan={4} style={{ padding: 6, color: '#555' }}>No conversations match the current filters.</td></tr>
-                  )}
-                </tbody>
-              </table>
-            </section>
-
-            <section style={{ flex: 1, border: '1px solid #888', padding: 8 }} data-testid="v1-monitor-detail">
-              {!selected && <p style={{ fontSize: 12 }}>Select a conversation.</p>}
-              {messages.map((m) => {
-                const t = m.role === 'assistant' ? traceFor(m.id) : undefined;
-                return (
-                  <div key={m.id} style={{ marginBottom: 10, fontSize: 12 }}>
-                    <strong>{m.role}</strong>
-                    <div style={{ whiteSpace: 'pre-wrap' }}>{m.content}</div>
-                    {m.role === 'assistant' && (
-                      <div style={{ marginTop: 4 }}>
-                        {m.flagId ? <span>Flagged{m.flagNote ? `: ${m.flagNote}` : ''} </span> : <button type="button" style={button} onClick={() => void flag(m.id)}>Flag as bad</button>}
-                        {m.flagId && <button type="button" style={button} onClick={() => void improve(m.flagId!)}>{m.sentToImprovementAt ? 'Send again to improvement chat' : 'Send to improvement chat'}</button>}
-                      </div>
-                    )}
-                    {t && <V1TracePanel trace={t} open />}
-                  </div>
-                );
-              })}
-              {status && <p data-testid="v1-monitor-status" style={{ fontSize: 12 }}>{status}</p>}
-            </section>
+            </V1Card>
           </div>
         </>
       )}

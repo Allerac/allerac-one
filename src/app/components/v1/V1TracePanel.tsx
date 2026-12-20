@@ -18,30 +18,76 @@ export interface V1TraceRecord {
   error: string | null;
 }
 
-export default function V1TracePanel({ trace, open = true }: { trace: V1TraceRecord; open?: boolean }) {
+export default function V1TracePanel({
+  trace,
+  open = true,
+  collapsible = true,
+}: {
+  trace: V1TraceRecord;
+  open?: boolean;
+  collapsible?: boolean;
+}) {
+  const body = (
+    <div style={{ marginTop: collapsible ? 6 : 0 }}>
+      <dl className="v1-kv">
+        <dt>Model</dt>
+        <dd>
+          {trace.model ?? 'n/a'} ({trace.provider ?? 'n/a'}) &middot; mode: {trace.mode ?? 'normal'}
+          {trace.preview ? ' · draft preview' : ''}
+        </dd>
+        <dt>Model attempts</dt>
+        <dd>
+          {trace.modelAttempts.length
+            ? trace.modelAttempts.map((a) => `${a.model} (${a.reason ?? 'ok'})`).join(', ')
+            : 'none'}
+        </dd>
+        <dt>Tools</dt>
+        <dd>
+          {trace.toolSteps.length
+            ? trace.toolSteps.map((s) => `${s.name}${s.ok === false ? ' (failed)' : ''}`).join(', ')
+            : 'none'}
+        </dd>
+        <dt>Duration</dt>
+        <dd>{trace.durationMs ?? 0} ms</dd>
+        <dt>Tokens</dt>
+        <dd>{trace.promptTokens ?? 0} in / {trace.completionTokens ?? 0} out</dd>
+        <dt>Cost</dt>
+        <dd>{trace.costUsd == null ? 'unknown' : `$${trace.costUsd.toFixed(6)}`}</dd>
+      </dl>
+      <div className="v1-xs v1-muted" style={{ marginTop: 8 }}>
+        Request: {trace.requestId ?? 'n/a'} &middot; Release: {trace.releaseId ?? 'none'}
+      </div>
+      {trace.error && (
+        <div className="v1-notice v1-notice-bad" style={{ marginTop: 8 }}>
+          <strong>Error:</strong> {trace.error}
+        </div>
+      )}
+    </div>
+  );
+
+  if (!collapsible) {
+    return (
+      <div data-testid="v1-trace-panel">
+        {body}
+      </div>
+    );
+  }
+
   return (
-    <details data-testid="v1-trace-panel" open={open} style={{ marginTop: 4, background: '#f3f4f6', border: '1px solid #ddd', padding: 6, fontSize: 12 }}>
-      <summary style={{ cursor: 'pointer', fontWeight: 'bold' }}>Trace</summary>
-      <div><strong>Request:</strong> {trace.requestId ?? 'n/a'}</div>
-      <div>
-        <strong>Model:</strong> {trace.model ?? 'n/a'} ({trace.provider ?? 'n/a'}) · <strong>mode:</strong> {trace.mode ?? 'normal'}
-        {trace.preview ? ' · draft preview' : ''}
-      </div>
-      <div><strong>Release:</strong> {trace.releaseId ?? 'none'}</div>
-      <div>
-        <strong>Model attempts:</strong>{' '}
-        {trace.modelAttempts.length ? trace.modelAttempts.map((a) => `${a.model} (${a.reason ?? 'ok'})`).join(', ') : 'none'}
-      </div>
-      <div>
-        <strong>Tools:</strong>{' '}
-        {trace.toolSteps.length ? trace.toolSteps.map((s) => `${s.name}${s.ok === false ? ' (failed)' : ''}`).join(', ') : 'none'}
-      </div>
-      <div>
-        <strong>Duration:</strong> {trace.durationMs ?? 0} ms ·{' '}
-        <strong>Tokens:</strong> {trace.promptTokens ?? 0} in / {trace.completionTokens ?? 0} out ·{' '}
-        <strong>Cost:</strong> {trace.costUsd == null ? 'unknown' : `$${trace.costUsd.toFixed(6)}`}
-      </div>
-      {trace.error && <div style={{ color: '#a00' }}><strong>Error:</strong> {trace.error}</div>}
+    <details
+      data-testid="v1-trace-panel"
+      open={open}
+      style={{
+        marginTop: 8,
+        background: '#f6f6f8',
+        border: '1px solid #e3e3e8',
+        borderRadius: 3,
+        padding: '6px 10px',
+        fontSize: 12,
+      }}
+    >
+      <summary style={{ cursor: 'pointer', fontWeight: 'bold', color: '#4c1d95' }}>Trace</summary>
+      {body}
     </details>
   );
 }

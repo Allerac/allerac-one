@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { V1Badge, V1Button, V1Card, V1Segmented } from './v1-ui';
 
 interface LogEntry {
   id?: number;
@@ -10,8 +11,6 @@ interface LogEntry {
   context?: string;
   message: string;
 }
-
-const button: React.CSSProperties = { fontSize: 12, padding: '2px 8px' };
 
 /** Per-agent technical logs SSE viewer (reuses logBuffer via /api/v1/monitor/logs). */
 export default function V1AgentLogs({ domain }: { domain: string }) {
@@ -54,56 +53,63 @@ export default function V1AgentLogs({ domain }: { domain: string }) {
   });
 
   return (
-    <section data-testid="v1-agent-logs" style={{ border: '1px solid #888', padding: 10 }}>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', marginBottom: 8, fontSize: 12 }}>
-        <strong>Technical logs: {domain}</strong>
-        <span style={{ color: connected ? '#1a6b1a' : '#888' }}>{connected ? '● connected' : '○ disconnected'}</span>
-        <label>
-          Level:{' '}
-          <select value={level} onChange={(e) => setLevel(e.target.value as typeof level)} style={{ fontSize: 12 }}>
-            <option value="ALL">All</option>
-            <option value="info">Info</option>
-            <option value="warn">Warn</option>
-            <option value="error">Error</option>
-          </select>
-        </label>
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Filter log text..."
-          style={{ fontSize: 12, padding: '2px 6px', width: 200 }}
-        />
-        <label>
-          <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow
-        </label>
-        <button type="button" style={button} onClick={() => setEntries([])}>Clear</button>
-      </div>
-
-      <div
-        data-testid="v1-agent-logs-output"
-        style={{
-          fontFamily: 'monospace',
-          fontSize: 11,
-          background: '#111',
-          color: '#e5e7eb',
-          padding: 8,
-          height: 360,
-          overflowY: 'auto',
-          whiteSpace: 'pre-wrap',
-        }}
+    <div data-testid="v1-agent-logs" className="v1-col">
+      <V1Card
+        title="Technical logs"
+        badge={<V1Badge tone={connected ? 'ok' : 'neutral'}>{connected ? 'connected' : 'disconnected'}</V1Badge>}
+        subtitle={domain}
+        actions={
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            <V1Segmented
+              ariaLabel="Log level filter"
+              value={level}
+              onChange={setLevel}
+              options={[
+                { value: 'ALL', label: 'All' },
+                { value: 'info', label: 'Info' },
+                { value: 'warn', label: 'Warn' },
+                { value: 'error', label: 'Error' },
+              ]}
+            />
+            <input
+              type="text"
+              className="v1-input"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter log text..."
+              style={{ width: 200 }}
+            />
+            <label className="v1-small" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+              <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow
+            </label>
+            <V1Button size="sm" onClick={() => setEntries([])}>Clear</V1Button>
+          </div>
+        }
       >
-        {filtered.length === 0 ? (
-          <div style={{ color: '#9ca3af' }}>No log entries matching &ldquo;{domain}&rdquo; yet. New entries stream in real time.</div>
-        ) : (
-          filtered.map((e, i) => (
-            <div key={`${e.id ?? i}-${i}`} style={{ color: e.level === 'error' ? '#fca5a5' : e.level === 'warn' ? '#fde68a' : '#e5e7eb' }}>
-              [{e.ts ?? e.timestamp ?? ''}] [{e.level.toUpperCase()}]{e.context ? ` [${e.context}]` : ''} {e.message}
+        <div
+          data-testid="v1-agent-logs-output"
+          className="v1-log-box"
+          style={{ height: 420 }}
+        >
+          {filtered.length === 0 ? (
+            <div style={{ color: '#9ca3af' }}>
+              No log entries matching &ldquo;{domain}&rdquo; yet. New entries stream in real time.
             </div>
-          ))
-        )}
-        <div ref={endRef} />
-      </div>
-    </section>
+          ) : (
+            filtered.map((e, i) => (
+              <div
+                key={`${e.id ?? i}-${i}`}
+                style={{
+                  color: e.level === 'error' ? '#fca5a5' : e.level === 'warn' ? '#fde68a' : '#e5e7eb',
+                }}
+              >
+                [{e.ts ?? e.timestamp ?? ''}] [{e.level.toUpperCase()}]{e.context ? ` [${e.context}]` : ''} {e.message}
+              </div>
+            ))
+          )}
+          <div ref={endRef} />
+        </div>
+      </V1Card>
+    </div>
   );
 }

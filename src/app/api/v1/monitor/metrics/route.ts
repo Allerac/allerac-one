@@ -5,6 +5,7 @@ import { serverTimeZone } from '@/app/lib/v1-budget';
 
 export const dynamic = 'force-dynamic';
 const DOMAIN_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Simple per-agent Monitor metrics (conversations, spend, latency, errors, flags). Admins only; 404 while traces flag is off. */
 export async function GET(request: Request): Promise<Response> {
@@ -14,60 +15,89 @@ export async function GET(request: Request): Promise<Response> {
     const q = new URL(request.url).searchParams;
     const domain = q.get('domain') ?? '';
     if (!DOMAIN_RE.test(domain)) return apiError('validation_error', 'Invalid domain', 400);
+
+    const rawFrom = q.get('from');
+    const rawTo = q.get('to');
+    if (rawFrom && !DATE_RE.test(rawFrom)) {
+      return apiError('validation_error', 'Invalid from date (expected YYYY-MM-DD)', 400);
+    }
+    if (rawTo && !DATE_RE.test(rawTo)) {
+      return apiError('validation_error', 'Invalid to date (expected YYYY-MM-DD)', 400);
+    }
+    if (rawFrom && rawTo && rawFrom > rawTo) {
+      return apiError('validation_error', 'from date must be on or before to date', 400);
+    }
+
+    const useCustomRange = Boolean(rawFrom || rawTo);
     const days = Math.min(30, Math.max(1, Number(q.get('days')) || 7));
     const tz = serverTimeZone();
 
+    const rangeWhere = (col: string) =>
+      useCustomRange
+        ? `($2::date IS NULL OR ${col} >= ($2::date::timestamp AT TIME ZONE $4)) AND ($3::date IS NULL OR ${col} < (($3::date + interval '1 day')::timestamp AT TIME ZONE $4))`
+        : `${col} >= NOW() - make_interval(days => $2)`;
+
+    const summaryParams: unknown[] = useCustomRange
+      ? [domain, rawFrom ?? null, rawTo ?? null, tz]
+      : [domain, days];
+
+    const dailyParams: unknown[] = useCustomRange
+      ? [domain, rawFrom ?? null, rawTo ?? null, tz]
+      : [domain, days, tz];
+
+    const tzParam = useCustomRange ? '$4' : '$3';
+
     const [convSummary, spendSummary, traceSummary, flagSummary, dailyConv, dailySpend, dailyTrace] = await Promise.all([
-      pool.query(
+      pool.query<Record<string, unknown>>(
         `SELECT COUNT(*) AS n FROM chat_conversations
-         WHERE domain_slug = $1 AND created_at >= NOW() - make_interval(days => $2)`,
-        [domain, days],
+         WHERE domain_slug = $1 AND ${rangeWhere('created_at')}`,
+        summaryParams,
       ),
-      pool.query(
+      pool.query<Record<string, unknown>>(
         `SELECT
-           COALESCE(SUM(estimated_cost_usd) FILTER (WHERE timestamp >= NOW() - make_interval(days => $2)), 0) AS spend_window,
+           COALESCE(SUM(estimated_cost_usd) FILTER (WHERE ${rangeWhere('timestamp')}), 0) AS spend_window,
            COALESCE(SUM(estimated_cost_usd) FILTER (WHERE timestamp >= NOW() - interval '30 days'), 0) AS spend_30d
          FROM tokens_usage WHERE domain_slug = $1`,
-        [domain, days],
+        summaryParams,
       ),
-      pool.query(
+      pool.query<Record<string, unknown>>(
         `SELECT
            COUNT(*) AS total,
            COUNT(*) FILTER (WHERE error IS NOT NULL) AS errs,
            AVG(duration_ms) AS avg_ms,
            PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS p95_ms
          FROM message_traces
-         WHERE domain_slug = $1 AND created_at >= NOW() - make_interval(days => $2)`,
-        [domain, days],
+         WHERE domain_slug = $1 AND ${rangeWhere('created_at')}`,
+        summaryParams,
       ),
-      pool.query(
+      pool.query<Record<string, unknown>>(
         `SELECT COUNT(*) AS n FROM message_flags f
          JOIN chat_conversations c ON c.id = f.conversation_id
-         WHERE c.domain_slug = $1 AND f.created_at >= NOW() - make_interval(days => $2)`,
-        [domain, days],
+         WHERE c.domain_slug = $1 AND ${rangeWhere('f.created_at')}`,
+        summaryParams,
       ),
-      pool.query(
-        `SELECT to_char(created_at AT TIME ZONE $3, 'YYYY-MM-DD') AS day, COUNT(*) AS n
+      pool.query<Record<string, unknown>>(
+        `SELECT to_char(created_at AT TIME ZONE ${tzParam}, 'YYYY-MM-DD') AS day, COUNT(*) AS n
          FROM chat_conversations
-         WHERE domain_slug = $1 AND created_at >= NOW() - make_interval(days => $2)
+         WHERE domain_slug = $1 AND ${rangeWhere('created_at')}
          GROUP BY 1 ORDER BY 1`,
-        [domain, days, tz],
+        dailyParams,
       ),
-      pool.query(
-        `SELECT to_char(timestamp AT TIME ZONE $3, 'YYYY-MM-DD') AS day, COALESCE(SUM(estimated_cost_usd), 0) AS usd
+      pool.query<Record<string, unknown>>(
+        `SELECT to_char(timestamp AT TIME ZONE ${tzParam}, 'YYYY-MM-DD') AS day, COALESCE(SUM(estimated_cost_usd), 0) AS usd
          FROM tokens_usage
-         WHERE domain_slug = $1 AND timestamp >= NOW() - make_interval(days => $2)
+         WHERE domain_slug = $1 AND ${rangeWhere('timestamp')}
          GROUP BY 1 ORDER BY 1`,
-        [domain, days, tz],
+        dailyParams,
       ),
-      pool.query(
-        `SELECT to_char(created_at AT TIME ZONE $3, 'YYYY-MM-DD') AS day,
+      pool.query<Record<string, unknown>>(
+        `SELECT to_char(created_at AT TIME ZONE ${tzParam}, 'YYYY-MM-DD') AS day,
                 AVG(duration_ms) AS avg_ms,
                 COUNT(*) FILTER (WHERE error IS NOT NULL) AS errs
          FROM message_traces
-         WHERE domain_slug = $1 AND created_at >= NOW() - make_interval(days => $2)
+         WHERE domain_slug = $1 AND ${rangeWhere('created_at')}
          GROUP BY 1 ORDER BY 1`,
-        [domain, days, tz],
+        dailyParams,
       ),
     ]);
 
@@ -95,7 +125,9 @@ export async function GET(request: Request): Promise<Response> {
     return apiData({
       metrics: {
         domain,
-        days,
+        days: useCustomRange ? null : days,
+        from: rawFrom ?? null,
+        to: rawTo ?? null,
         timeZone: tz,
         conversations: Number(convSummary.rows[0]?.n ?? 0),
         spendWindowUsd: Number(spendSummary.rows[0]?.spend_window ?? 0),
