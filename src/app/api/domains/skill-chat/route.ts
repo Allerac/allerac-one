@@ -17,6 +17,7 @@ import { UserSettingsService } from '@/app/services/user/user-settings.service';
 import { SkillsService } from '@/app/services/skills/skills.service';
 import { skillChatHistoryService } from '@/app/services/skills/skill-chat-history.service';
 import { generateResponse } from '../../skill-eval/generate-response';
+import { isServiceUnavailableError } from '@/app/lib/v1-unavailable';
 
 const userSettingsService = new UserSettingsService();
 const skillsService       = new SkillsService();
@@ -159,6 +160,10 @@ Return ONLY valid JSON, no markdown fences, no explanation outside the JSON:
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    // Additive flag for the V1 Configure screen; the error text and status are unchanged.
+    if (isServiceUnavailableError(err)) {
+      return Response.json({ error: `LLM error: ${message}`, code: 'model_unavailable' }, { status: 500 });
+    }
     return Response.json({ error: `LLM error: ${message}` }, { status: 500 });
   }
 

@@ -11,6 +11,7 @@ import {
   V1Notice,
   V1Switch,
 } from './v1-ui';
+import { MODEL_UNAVAILABLE_MESSAGE } from '@/app/lib/v1-unavailable';
 
 /** Allowed Max tokens range, matching the draft API validation (min 64, max 128000). */
 const MAX_TOKENS_MIN = 64;
@@ -255,7 +256,9 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
       });
       const body = await res.json();
       if (!res.ok) {
-        setChatNote(body.error ?? `Improvement chat failed (${res.status}).`);
+        setChatNote(body.code === 'model_unavailable'
+          ? MODEL_UNAVAILABLE_MESSAGE
+          : (body.error ?? `Improvement chat failed (${res.status}).`));
         return;
       }
       setChatHistory((prev) => [...prev, {
