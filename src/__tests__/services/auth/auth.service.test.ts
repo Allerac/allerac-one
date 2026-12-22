@@ -415,37 +415,74 @@ describe('AuthService', () => {
   });
 
   describe('migratePassword()', () => {
-    it('should migrate v1 account to v2', async () => {
-      const email = 'v1user@test.com';
-      const newPassword = 'newpassword123';
+    const currentPassword = 'legacy-password';
+    const newPassword = 'newpassword123';
+    const v1Row = {
+      id: 'user_v1',
+      email: 'v1user@test.com',
+      name: 'V1 User',
+      password_hash: `hashed_${currentPassword}`,
+      password_hash_version: 1,
+      created_at: new Date(),
+    };
 
+    it('should migrate a v1 account to v2 after verifying the current password', async () => {
       // Query: find v1 user
-      mockQuery.mockResolvedValueOnce({
-        rows: [
-          {
-            id: 'user_v1',
-            email,
-            name: 'V1 User',
-            password_hash_version: 1,
-            created_at: new Date(),
-          },
-        ],
-      });
+      mockQuery.mockResolvedValueOnce({ rows: [v1Row] });
       // Query: update password
-      mockQuery.mockResolvedValueOnce({ rows: [] });
+      mockQuery.mockResolvedValueOnce({ rows: [], rowCount: 1 });
       // Query: create session
       mockQuery.mockResolvedValueOnce({ rows: [] });
 
-      const result = await authService.migratePassword(email, newPassword);
+      const result = await authService.migratePassword(v1Row.email, currentPassword, newPassword);
 
       expect(result.success).toBe(true);
-      expect((result as any).user.email).toBe(email);
+      expect((result as any).user.email).toBe(v1Row.email);
       expect((result as any).session.token).toBeDefined();
 
       // Check update query
       const updateCall = mockQuery.mock.calls[1];
       expect(updateCall[0]).toContain('UPDATE users');
+      expect(updateCall[0]).toContain('password_hash_version = 1');
+      expect(updateCall[1][0]).toBe(`hashed_${newPassword}`);
       expect(updateCall[1][1]).toBe('user_v1'); // user ID
+    });
+
+    it('should not change the password or create a session when the current password is wrong', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [v1Row] });
+
+      const result = await authService.migratePassword(v1Row.email, 'wrong-password', newPassword);
+
+      expect(result.success).toBe(false);
+      expect((result as any).error).toBe('Invalid email or password');
+      expect(mockQuery).toHaveBeenCalledTimes(1);
+      expect(mockQuery.mock.calls.some(([sql]: [string]) => String(sql).includes('UPDATE users'))).toBe(false);
+    });
+
+    it('should not change the password when the current password is missing', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [v1Row] });
+
+      const result = await authService.migratePassword(
+        v1Row.email,
+        undefined as unknown as string,
+        newPassword
+      );
+
+      expect(result.success).toBe(false);
+      expect((result as any).error).toBe('Invalid email or password');
+      expect(mockQuery).toHaveBeenCalledTimes(1);
+    });
+
+    it('should fail when the account was migrated concurrently', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [v1Row] });
+      // The guarded UPDATE matches no row because the version is no longer 1
+      mockQuery.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+
+      const result = await authService.migratePassword(v1Row.email, currentPassword, newPassword);
+
+      expect(result.success).toBe(false);
+      expect((result as any).error).toBe('Invalid email or password');
+      expect(mockQuery).toHaveBeenCalledTimes(2);
     });
 
     it('should reject migration for v2 accounts', async () => {
@@ -455,6 +492,7 @@ describe('AuthService', () => {
           {
             id: 'user_v2',
             email: 'v2user@test.com',
+            password_hash: `hashed_${currentPassword}`,
             password_hash_version: 2,
             created_at: new Date(),
           },
@@ -463,11 +501,13 @@ describe('AuthService', () => {
 
       const result = await authService.migratePassword(
         'v2user@test.com',
-        'newpassword'
+        currentPassword,
+        newPassword
       );
 
       expect(result.success).toBe(false);
       expect((result as any).error).toBe('Invalid email or password');
+      expect(mockQuery).toHaveBeenCalledTimes(1);
     });
 
     it('should return error for non-existent user', async () => {
@@ -475,6 +515,7 @@ describe('AuthService', () => {
 
       const result = await authService.migratePassword(
         'nonexistent@test.com',
+        currentPassword,
         'password'
       );
 
@@ -485,7 +526,7 @@ describe('AuthService', () => {
     it('should handle migration errors', async () => {
       mockQuery.mockRejectedValueOnce(new Error('DB error'));
 
-      const result = await authService.migratePassword('user@test.com', 'password');
+      const result = await authService.migratePassword('user@test.com', currentPassword, 'password');
 
       expect(result.success).toBe(false);
       expect((result as any).error).toBe('Migration failed');

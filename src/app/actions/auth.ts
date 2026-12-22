@@ -185,21 +185,27 @@ export async function login(
 }
 
 /**
- * One-time unauthenticated migration for v1 (plaintext-bcrypt) accounts.
- * Only succeeds for accounts that still have password_hash_version = 1.
+ * One-time migration for v1 (plaintext-bcrypt) accounts.
+ * Only succeeds for accounts that still have password_hash_version = 1 and
+ * only when currentPassword matches the account's current password.
+ *
+ * @param currentPassword - the password typed on the login form (plain text,
+ *   as v1 hashes were computed from the plain text password)
+ * @param hashedPassword - SHA-256 pre-hash of the new password
  */
 export async function migratePassword(
   email: string,
+  currentPassword: string,
   hashedPassword: string
 ): Promise<{ success: true; user: User } | { success: false; error: string }> {
-  if (!email || !hashedPassword) {
+  if (!email || !currentPassword || !hashedPassword) {
     return { success: false, error: 'Email and password are required' };
   }
   if (rejectsPasswordFormat('migratePassword', hashedPassword)) {
     return { success: false, error: PASSWORD_FORMAT_ERROR };
   }
 
-  const result = await authService.migratePassword(email, hashedPassword);
+  const result = await authService.migratePassword(email, currentPassword, hashedPassword);
 
   if (!result.success) {
     return { success: false, error: result.error };

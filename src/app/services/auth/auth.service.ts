@@ -206,15 +206,21 @@ export class AuthService {
 
   /**
    * Migrate a v1 (plaintext-bcrypt) account to v2 (sha256-bcrypt).
-   * This is an unauthenticated one-time operation — only available for v1 accounts.
+   * Only available for v1 accounts, and only after the account's current
+   * password has been verified against the stored v1 hash.
+   *
+   * @param currentPassword - the account's current password, as plain text
+   *   (v1 hashes were computed from the plain text password)
+   * @param newHashedPassword - SHA-256 pre-hash of the new password
    */
   async migratePassword(
     email: string,
+    currentPassword: string,
     newHashedPassword: string
   ): Promise<{ success: true; user: User; session: { token: string; expiresAt: Date } } | { success: false; error: string }> {
     try {
       const result = await pool.query(
-        'SELECT id, email, name, password_hash_version, created_at FROM users WHERE email = $1',
+        'SELECT id, email, name, password_hash, password_hash_version, created_at FROM users WHERE email = $1',
         [email.toLowerCase()]
       );
 
@@ -225,16 +231,25 @@ export class AuthService {
       const row = result.rows[0];
 
       // Only allow migration for v1 accounts
-      if (row.password_hash_version !== 1) {
+      if (row.password_hash_version !== 1 || !row.password_hash) {
+        return { success: false, error: 'Invalid email or password' };
+      }
+
+      // The caller must know the current password before it can be replaced.
+      if (!currentPassword || !(await this.verifyPassword(currentPassword, row.password_hash))) {
         return { success: false, error: 'Invalid email or password' };
       }
 
       const newHash = await this.hashPassword(newHashedPassword);
 
-      await pool.query(
-        'UPDATE users SET password_hash = $1, password_hash_version = 2 WHERE id = $2',
+      // Guard against a concurrent migration: only a row still on v1 is updated.
+      const update = await pool.query(
+        'UPDATE users SET password_hash = $1, password_hash_version = 2 WHERE id = $2 AND password_hash_version = 1',
         [newHash, row.id]
       );
+      if (update.rowCount === 0) {
+        return { success: false, error: 'Invalid email or password' };
+      }
 
       const user: User = {
         id: row.id,
