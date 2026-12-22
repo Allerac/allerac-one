@@ -50,6 +50,7 @@ const sendMessageSchema = z.object({
   message: z.string().max(100_000).optional(),
   // Optional: omit to use the account's configured model (domain model → main
   // model → the Unit's default; see resolveChatModel below) instead of naming one.
+  // Ignored for public domains, which always use the configured model.
   model: z.string().trim().min(1).max(200).optional(),
   provider: z.enum(CHAT_PROVIDERS).optional(),
   imageAttachments: z.array(z.object({
@@ -222,8 +223,13 @@ async function postMessage(request: Request, context: RouteContext, budget: Budg
       void domainRateLimitSettingsService.checkAndAlert(domain, usage, domainRateLimitSettings);
     }
 
-    let modelId = parsed.data.model;
-    let provider = parsed.data.provider;
+    // Public domains are reached by anonymous website visitors through public
+    // API keys, so they always answer with the unit's configured model. A
+    // model/provider named in the request is only honoured for other domains
+    // (for example the CLI).
+    const callerModelAllowed = !isPublicDomain;
+    let modelId = callerModelAllowed ? parsed.data.model : undefined;
+    let provider = callerModelAllowed ? parsed.data.provider : undefined;
     if ((!modelId || !provider) && isReleasesEnabled()) {
       const releaseRuntime = await resolveReleaseRuntime(domain);
       const releaseModel = findModel(releaseRuntime?.model?.primaryModelId);
