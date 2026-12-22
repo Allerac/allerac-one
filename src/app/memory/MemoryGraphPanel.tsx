@@ -409,6 +409,8 @@ export default function MemoryGraphPanel() {
               type="button"
               onClick={async () => {
                 const res = await noteActions.promoteMemoryToPage(selected.sourceId);
+                // Full page load kept on purpose (unchanged behaviour).
+                // eslint-disable-next-line @next/next/no-location-assign-relative-destination
                 if (res.success && res.note) window.location.href = `/notes?note=${encodeURIComponent((res.note as { id: string }).id)}`;
                 else window.alert(res.error || 'Could not create the page');
               }}

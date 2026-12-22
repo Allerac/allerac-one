@@ -87,6 +87,8 @@ export default function InstagramSettings({ userId, isDarkMode }: InstagramSetti
   }
 
   function handleConnect() {
+    // Full browser navigation is required to start the OAuth redirect.
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
     window.location.href = '/api/instagram/auth';
   }
 

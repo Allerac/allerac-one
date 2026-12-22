@@ -96,6 +96,8 @@ export default function JoinClient({ token, email, domainSlug, error }: Props) {
   const handleGoogleLogin = () => {
     // Store invite token in a cookie so the OAuth callback can consume it
     document.cookie = `pending_invite=${token}; path=/; max-age=600; samesite=lax${location.protocol === 'https:' ? '; secure' : ''}`;
+    // Full browser navigation is required to start the OAuth redirect.
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
     location.href = '/api/auth/google';
   };
 

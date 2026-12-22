@@ -454,7 +454,7 @@ describe('AuthService', () => {
       const result = await authService.migratePassword(v1Row.email, 'wrong-password', newPassword);
 
       expect(result.success).toBe(false);
-      expect((result as any).error).toBe('Invalid email or password');
+      expect(result.success ? undefined : result.error).toBe('Invalid email or password');
       expect(mockQuery).toHaveBeenCalledTimes(1);
       expect(mockQuery.mock.calls.some(([sql]: [string]) => String(sql).includes('UPDATE users'))).toBe(false);
     });
@@ -469,7 +469,7 @@ describe('AuthService', () => {
       );
 
       expect(result.success).toBe(false);
-      expect((result as any).error).toBe('Invalid email or password');
+      expect(result.success ? undefined : result.error).toBe('Invalid email or password');
       expect(mockQuery).toHaveBeenCalledTimes(1);
     });
 
@@ -481,7 +481,7 @@ describe('AuthService', () => {
       const result = await authService.migratePassword(v1Row.email, currentPassword, newPassword);
 
       expect(result.success).toBe(false);
-      expect((result as any).error).toBe('Invalid email or password');
+      expect(result.success ? undefined : result.error).toBe('Invalid email or password');
       expect(mockQuery).toHaveBeenCalledTimes(2);
     });
 
