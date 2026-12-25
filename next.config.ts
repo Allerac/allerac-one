@@ -1,10 +1,19 @@
 import type { NextConfig } from "next";
 import createNextIntlPlugin from 'next-intl/plugin';
+import { getSecurityHeaders } from './src/app/lib/security-headers';
 
 const withNextIntl = createNextIntlPlugin('./src/i18n/request.ts');
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  async headers() {
+    return [
+      {
+        source: '/:path*',
+        headers: getSecurityHeaders(),
+      },
+    ];
+  },
   reactCompiler: true,
   // Skip type-checking and linting during Docker build — these run in dev/CI, not prod builds
   typescript: { ignoreBuildErrors: true },
