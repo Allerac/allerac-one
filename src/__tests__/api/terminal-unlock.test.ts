@@ -4,6 +4,7 @@ import { requireCurrentUser, UnauthorizedError } from '@/app/lib/auth-session';
 import { checkTerminalUnlock, revokeTerminalUnlock } from '@/app/lib/terminal-unlock';
 import { AuthService } from '@/app/services/auth/auth.service';
 import pool from '@/app/clients/db';
+import { resetOperationLimitsForTests } from '@/app/lib/operation-limiter';
 
 jest.mock('next/headers', () => ({ cookies: jest.fn(async () => ({ get: (name: string) => (name === 'session_token' ? { value: 'session-token' } : undefined) })) }));
 jest.mock('@/app/lib/auth-session', () => {
@@ -27,7 +28,7 @@ beforeEach(() => {
   jest.mocked(AuthService).mockImplementation(() => ({ verifyUserPassword, getSessionCreatedAt }) as unknown as AuthService);
   verifyUserPassword.mockResolvedValue('valid');
   getSessionCreatedAt.mockResolvedValue(null);
-  globalThis.__alleracOperationLimiterStore?.entries.clear();
+  resetOperationLimitsForTests();
 });
 afterEach(() => { jest.clearAllMocks(); revokeTerminalUnlock('session-token'); process.env = { ...originalEnv }; });
 

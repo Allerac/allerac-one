@@ -37,6 +37,8 @@ describe('auth action rate limiting', () => {
     resetOperationLimitsForTests();
     process.env.RATE_LIMIT_AUTH_LOGIN_REQUESTS = '2';
     process.env.RATE_LIMIT_AUTH_MIGRATE_REQUESTS = '2';
+    // Per-IP limits only read proxy headers when a trusted proxy is configured.
+    process.env.ALLERAC_TRUSTED_PROXY = 'reverse-proxy';
     mockHeaders.mockResolvedValue(new Headers({ 'x-forwarded-for': '203.0.113.50' }));
     mockLogin.mockResolvedValue({ success: false, error: 'Invalid email or password' });
     mockMigrate.mockResolvedValue({ success: false, error: 'Invalid email or password' });
@@ -82,5 +84,36 @@ describe('auth action rate limiting', () => {
     expect(r2.success).toBe(false);
     expect(r3).toEqual({ success: false, error: 'Too many password migration attempts. Please try again later.' });
     expect(mockMigrate).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores client-supplied proxy IP headers by default while keeping the per-email limit', async () => {
+    delete process.env.ALLERAC_TRUSTED_PROXY;
+
+    // Same x-forwarded-for across different emails: no per-IP bucket is derived from it.
+    const r1 = await login('a@example.com', prehash);
+    const r2 = await login('b@example.com', prehash);
+    const r3 = await login('c@example.com', prehash);
+    expect([r1.success, r2.success, r3.success]).toEqual([false, false, false]);
+    expect(r3).toEqual({ success: false, error: 'Invalid email or password' });
+    expect(mockLogin).toHaveBeenCalledTimes(3);
+
+    // The per-email limit still applies.
+    mockHeaders.mockResolvedValueOnce(new Headers({ 'x-forwarded-for': '203.0.113.77' }));
+    await login('a@example.com', prehash);
+    mockHeaders.mockResolvedValueOnce(new Headers({ 'cf-connecting-ip': '203.0.113.78' }));
+    const blocked = await login('A@example.com', prehash);
+    expect(blocked).toEqual({ success: false, error: 'Too many login attempts. Please try again later.' });
+  });
+
+  it('throttles login attempts by cf-connecting-ip when ALLERAC_TRUSTED_PROXY=cloudflare', async () => {
+    process.env.ALLERAC_TRUSTED_PROXY = 'cloudflare';
+    mockHeaders.mockResolvedValue(new Headers({ 'cf-connecting-ip': '203.0.113.90', 'x-forwarded-for': '198.51.100.1' }));
+
+    await login('a@example.com', prehash);
+    await login('b@example.com', prehash);
+    const r3 = await login('c@example.com', prehash);
+
+    expect(r3).toEqual({ success: false, error: 'Too many login attempts. Please try again later.' });
+    expect(mockLogin).toHaveBeenCalledTimes(2);
   });
 });

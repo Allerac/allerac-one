@@ -26,9 +26,27 @@ interface LimiterEntry {
   windowMs: number;
 }
 
-interface LimiterStore {
+/**
+ * Limiter entries are kept in separate bounded maps per category so that a
+ * flood of distinct client IPs can only evict other IP entries, never active
+ * authentication or per-key/per-user entries.
+ */
+type LimiterCategory = 'auth' | 'ip' | 'general';
+
+interface CategoryStore {
   entries: Map<string, LimiterEntry>;
   writesSinceSweep: number;
+}
+
+interface LimiterStore {
+  categories: Record<LimiterCategory, CategoryStore>;
+}
+
+/** Legacy shape kept on globalThis by earlier builds (single shared map). */
+interface LegacyLimiterStore {
+  entries?: Map<string, LimiterEntry>;
+  writesSinceSweep?: number;
+  categories?: Partial<Record<LimiterCategory, CategoryStore>>;
 }
 
 export interface OperationLease {
@@ -49,17 +67,52 @@ export type OperationLimitResult =
     };
 
 declare global {
-  var __alleracOperationLimiterStore: LimiterStore | undefined;
+  var __alleracOperationLimiterStore: (LimiterStore & LegacyLimiterStore) | undefined;
 }
 
-const store: LimiterStore = globalThis.__alleracOperationLimiterStore ?? {
-  entries: new Map(),
-  writesSinceSweep: 0,
-};
-if (typeof store.writesSinceSweep !== 'number') {
-  store.writesSinceSweep = 0;
+function newCategoryStore(): CategoryStore {
+  return { entries: new Map(), writesSinceSweep: 0 };
 }
+
+function categoryForOperation(operation: ExpensiveOperation): LimiterCategory {
+  switch (operation) {
+    case 'auth-login':
+    case 'auth-migrate':
+      return 'auth';
+    case 'public-chat-ip':
+    case 'conversation-create-ip':
+      return 'ip';
+    default:
+      return 'general';
+  }
+}
+
+function initStore(): LimiterStore {
+  const existing = globalThis.__alleracOperationLimiterStore;
+  const categories: Record<LimiterCategory, CategoryStore> = {
+    auth: existing?.categories?.auth ?? newCategoryStore(),
+    ip: existing?.categories?.ip ?? newCategoryStore(),
+    general: existing?.categories?.general ?? newCategoryStore(),
+  };
+  // Carry over entries from the previous single-map layout after a hot reload.
+  if (existing?.entries instanceof Map) {
+    for (const [key, entry] of existing.entries) {
+      const operation = key.slice(0, key.indexOf(':')) as ExpensiveOperation;
+      categories[categoryForOperation(operation)].entries.set(key, entry);
+    }
+  }
+  for (const category of Object.values(categories)) {
+    if (typeof category.writesSinceSweep !== 'number') category.writesSinceSweep = 0;
+  }
+  return { categories };
+}
+
+const store: LimiterStore = initStore();
 globalThis.__alleracOperationLimiterStore = store;
+
+function categoryStore(operation: ExpensiveOperation): CategoryStore {
+  return store.categories[categoryForOperation(operation)];
+}
 
 const SWEEP_WRITE_INTERVAL = 500;
 export { extractClientIp } from './client-ip';
@@ -73,38 +126,38 @@ function getMaxEntries(): number {
   return positiveInteger('RATE_LIMIT_MAX_ENTRIES', 10_000);
 }
 
-function sweepStore(now: number, maxEntries: number): void {
-  for (const [key, entry] of store.entries) {
+function sweepStore(category: CategoryStore, now: number, maxEntries: number): void {
+  for (const [key, entry] of category.entries) {
     if (entry.active > 0) continue;
     const cutoff = now - entry.windowMs;
     const latest = entry.requests.length > 0 ? entry.requests[entry.requests.length - 1] : 0;
     if (latest <= cutoff) {
-      store.entries.delete(key);
+      category.entries.delete(key);
     }
   }
 
-  if (store.entries.size >= maxEntries) {
-    for (const [key, entry] of store.entries) {
-      if (store.entries.size < maxEntries) break;
+  if (category.entries.size >= maxEntries) {
+    for (const [key, entry] of category.entries) {
+      if (category.entries.size < maxEntries) break;
       if (entry.active === 0) {
-        store.entries.delete(key);
+        category.entries.delete(key);
       }
     }
   }
 }
 
-function setBoundedEntry(key: string, entry: LimiterEntry, now: number): void {
+function setBoundedEntry(category: CategoryStore, key: string, entry: LimiterEntry, now: number): void {
   const maxEntries = getMaxEntries();
-  store.writesSinceSweep += 1;
-  if (store.writesSinceSweep >= SWEEP_WRITE_INTERVAL || store.entries.size >= maxEntries) {
-    store.writesSinceSweep = 0;
-    sweepStore(now, maxEntries);
+  category.writesSinceSweep += 1;
+  if (category.writesSinceSweep >= SWEEP_WRITE_INTERVAL || category.entries.size >= maxEntries) {
+    category.writesSinceSweep = 0;
+    sweepStore(category, now, maxEntries);
   }
   // Refresh insertion order so recently active keys are retained during eviction.
-  if (store.entries.has(key)) {
-    store.entries.delete(key);
+  if (category.entries.has(key)) {
+    category.entries.delete(key);
   }
-  store.entries.set(key, entry);
+  category.entries.set(key, entry);
 }
 
 function getLimit(operation: ExpensiveOperation): OperationLimit {
@@ -243,7 +296,8 @@ export function acquireOperationLimit(
   const limit = applyOverride(getLimit(operation), override);
   const subject = limit.scope === 'global' ? 'global' : userId;
   const key = `${operation}:${subject}`;
-  const entry: LimiterEntry = store.entries.get(key) ?? {
+  const category = categoryStore(operation);
+  const entry: LimiterEntry = category.entries.get(key) ?? {
     active: 0,
     requests: [],
     windowMs: limit.windowMs,
@@ -257,7 +311,7 @@ export function acquireOperationLimit(
     : Math.ceil(limit.windowMs / 1_000);
 
   if (entry.active >= limit.concurrency) {
-    setBoundedEntry(key, entry, now);
+    setBoundedEntry(category, key, entry, now);
     return {
       allowed: false,
       reason: 'concurrency',
@@ -271,7 +325,7 @@ export function acquireOperationLimit(
 
   if (entry.requests.length >= limit.requests) {
     const retryAfterSeconds = Math.max(1, resetSeconds);
-    setBoundedEntry(key, entry, now);
+    setBoundedEntry(category, key, entry, now);
     return {
       allowed: false,
       reason: 'rate',
@@ -285,7 +339,7 @@ export function acquireOperationLimit(
 
   entry.requests.push(now);
   entry.active += 1;
-  setBoundedEntry(key, entry, now);
+  setBoundedEntry(category, key, entry, now);
   let released = false;
 
   return {
@@ -299,11 +353,11 @@ export function acquireOperationLimit(
       release() {
         if (released) return;
         released = true;
-        const current = store.entries.get(key);
+        const current = category.entries.get(key);
         if (!current) return;
         current.active = Math.max(0, current.active - 1);
         if (current.active === 0 && current.requests.length === 0) {
-          store.entries.delete(key);
+          category.entries.delete(key);
         }
       },
     },
@@ -331,7 +385,7 @@ export function peekOperationLimit(
   const limit = applyOverride(getLimit(operation), override);
   const subject = limit.scope === 'global' ? 'global' : userId;
   const key = `${operation}:${subject}`;
-  const entry = store.entries.get(key);
+  const entry = categoryStore(operation).entries.get(key);
   const windowStart = now - limit.windowMs;
   const requests: number[] = entry ? entry.requests.filter((timestamp: number) => timestamp > windowStart) : [];
   const resetSeconds = requests.length > 0
@@ -357,10 +411,16 @@ export function operationLimitResponse(result: Extract<OperationLimitResult, { a
 }
 
 export function resetOperationLimitsForTests(): void {
-  store.entries.clear();
-  store.writesSinceSweep = 0;
+  for (const category of Object.values(store.categories)) {
+    category.entries.clear();
+    category.writesSinceSweep = 0;
+  }
 }
 
 export function getOperationLimiterSizeForTests(): number {
-  return store.entries.size;
+  return Object.values(store.categories).reduce((total, category) => total + category.entries.size, 0);
+}
+
+export function getOperationLimiterCategorySizeForTests(category: LimiterCategory): number {
+  return store.categories[category].entries.size;
 }

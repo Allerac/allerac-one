@@ -98,6 +98,8 @@ describe('Public API per-key and per-IP rate limiting', () => {
     process.env.RATE_LIMIT_CONVERSATION_CREATE_IP_REQUESTS = '2';
     process.env.RATE_LIMIT_CHAT_REQUESTS = '2';
     process.env.RATE_LIMIT_PUBLIC_CHAT_IP_REQUESTS = '2';
+    // Per-IP limits only read proxy headers when a trusted proxy is configured.
+    process.env.ALLERAC_TRUSTED_PROXY = 'cloudflare';
     mockAssertDomain.mockResolvedValue(undefined);
     mockChatServiceFns.createConversation.mockResolvedValue('conv-1');
     mockChatServiceFns.getConversationForUser.mockResolvedValue({
@@ -164,6 +166,7 @@ describe('Public API per-key and per-IP rate limiting', () => {
   });
 
   it('enforces per-key and per-IP rate limits on public message sending', async () => {
+    process.env.ALLERAC_TRUSTED_PROXY = 'reverse-proxy';
     const params = { params: Promise.resolve({ id: 'conv-1' }) };
     mockValidate.mockImplementation(async (token: string) => ({
       ...sharedBotUser,
@@ -189,5 +192,48 @@ describe('Public API per-key and per-IP rate limiting', () => {
     expect(mB2.status).toBe(201);
     expect(mB3.status).toBe(429);
     expect(mB3.headers.get('Retry-After')).toBeTruthy();
+  });
+
+  it('ignores client-supplied proxy IP headers by default when no trusted proxy is configured', async () => {
+    delete process.env.ALLERAC_TRUSTED_PROXY;
+    process.env.RATE_LIMIT_CONVERSATION_CREATE_REQUESTS = '10';
+    mockValidate.mockResolvedValue({ ...sharedBotUser, apiKeyId: 'key-shared' });
+
+    // Rotating cf-connecting-ip / x-forwarded-for values are not trusted, so no per-IP bucket applies.
+    const statuses: number[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const res = await createConversation(postJson('http://localhost/api/v1/conversations', { title: `t${i}`, domainSlug: 'alleracweb' }, {
+        Authorization: 'Bearer alr_live_s',
+        'cf-connecting-ip': `203.0.113.${i}`,
+        'x-forwarded-for': `198.51.100.${i}`,
+      }));
+      statuses.push(res.status);
+    }
+    expect(statuses).toEqual([201, 201, 201, 201]);
+
+    // The per-key limit still applies regardless of proxy headers.
+    process.env.RATE_LIMIT_CONVERSATION_CREATE_REQUESTS = '2';
+    resetOperationLimitsForTests();
+    const k1 = await createConversation(postJson('http://localhost/api/v1/conversations', { title: 'k1', domainSlug: 'alleracweb' }, { Authorization: 'Bearer alr_live_s', 'x-forwarded-for': '198.51.100.1' }));
+    const k2 = await createConversation(postJson('http://localhost/api/v1/conversations', { title: 'k2', domainSlug: 'alleracweb' }, { Authorization: 'Bearer alr_live_s', 'x-forwarded-for': '198.51.100.2' }));
+    const k3 = await createConversation(postJson('http://localhost/api/v1/conversations', { title: 'k3', domainSlug: 'alleracweb' }, { Authorization: 'Bearer alr_live_s', 'x-forwarded-for': '198.51.100.3' }));
+    expect([k1.status, k2.status, k3.status]).toEqual([201, 201, 429]);
+  });
+
+  it('applies per-IP limits on public messages using the rightmost x-forwarded-for entry behind a reverse proxy', async () => {
+    process.env.ALLERAC_TRUSTED_PROXY = 'reverse-proxy';
+    process.env.RATE_LIMIT_CHAT_REQUESTS = '10';
+    const params = { params: Promise.resolve({ id: 'conv-1' }) };
+    mockValidate.mockResolvedValue({ ...sharedBotUser, apiKeyId: 'key-shared' });
+
+    // Leftmost entries differ, but the rightmost entry (appended by the proxy) is the same client.
+    const m1 = await sendMessage(postJson('http://localhost/api/v1/conversations/conv-1/messages', { message: 'a' }, { Authorization: 'Bearer alr_live_s', 'x-forwarded-for': '192.0.2.1, 198.51.100.20' }), params);
+    const m2 = await sendMessage(postJson('http://localhost/api/v1/conversations/conv-1/messages', { message: 'b' }, { Authorization: 'Bearer alr_live_s', 'x-forwarded-for': '192.0.2.2, 198.51.100.20' }), params);
+    const m3 = await sendMessage(postJson('http://localhost/api/v1/conversations/conv-1/messages', { message: 'c' }, { Authorization: 'Bearer alr_live_s', 'x-forwarded-for': '192.0.2.3, 198.51.100.20' }), params);
+    const other = await sendMessage(postJson('http://localhost/api/v1/conversations/conv-1/messages', { message: 'd' }, { Authorization: 'Bearer alr_live_s', 'x-forwarded-for': '192.0.2.3, 198.51.100.21' }), params);
+
+    expect([m1.status, m2.status, m3.status]).toEqual([201, 201, 429]);
+    expect(m3.headers.get('Retry-After')).toBeTruthy();
+    expect(other.status).toBe(201);
   });
 });
