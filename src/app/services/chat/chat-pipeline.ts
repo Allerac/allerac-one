@@ -1,4 +1,5 @@
 import { dataPageLinkForTool } from '@/lib/legacy-domains';
+import { formatWebSearchToolResult } from './prompt-delimiters';
 import type { User } from '@/app/services/auth/auth.service';
 import { LLMService } from '@/app/services/llm/llm.service';
 import type { Skill } from '@/app/services/skills/skills.service';
@@ -333,7 +334,9 @@ export async function runChatPipeline(input: RunChatPipelineInput): Promise<stri
         input.messages.push({
           role: 'tool',
           tool_call_id: toolCallId,
-          content: JSON.stringify(toolResult),
+          content: toolName === 'search_web'
+            ? formatWebSearchToolResult(toolResult)
+            : JSON.stringify(toolResult),
         });
       } catch (error: any) {
         logChatEvent('tool_call', {

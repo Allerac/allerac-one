@@ -1,4 +1,5 @@
 import { LLMService } from '../llm/llm.service';
+import { formatWebSearchToolResult } from '@/app/services/chat/prompt-delimiters';
 import { SearchWebTool } from '../../tools/search-web.tool';
 import { ShellTool } from '../../tools/shell.tool';
 import { buildGithubTools } from '../../tools/github.tool';
@@ -206,7 +207,9 @@ export class WorkerService {
             messages.push({
               role: 'tool',
               tool_call_id: toolCallId,
-              content: JSON.stringify(toolResult),
+              content: toolName === 'search_web'
+                ? formatWebSearchToolResult(toolResult)
+                : JSON.stringify(toolResult),
             });
           } catch (error: any) {
             console.error(`[Worker] Tool ${toolName} failed:`, error.message);

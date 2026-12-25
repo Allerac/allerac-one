@@ -3,6 +3,7 @@ import { isPublicDomain as isPublicDomainSlug, isTextOnlyPublicDomain } from './
 import type { User } from '@/app/services/auth/auth.service';
 import type { Skill } from '@/app/services/skills/skills.service';
 import { localDateParts, resolveTimeZone } from '@/app/lib/timezone';
+import { wrapRetrievedKnowledge } from './prompt-delimiters';
 
 const LANGUAGE_NAMES: Record<string, string> = {
   en: 'English',
@@ -84,7 +85,7 @@ Never show the user which tool you called, its raw arguments, or its raw output 
   }
 
   if (!isPublicDomain && input.relevantContext && !input.relevantContext.includes('No relevant documents found')) {
-    prompt += `\n\n${input.relevantContext}`;
+    prompt += `\n\n${wrapRetrievedKnowledge(input.relevantContext)}`;
   }
 
   if (input.activeSkill?.name === 'programmer') {
