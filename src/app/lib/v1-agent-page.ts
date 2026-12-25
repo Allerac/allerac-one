@@ -411,6 +411,7 @@ export interface AgentPublicApiKey {
 const AGENT_PUBLIC_KEY_WHERE = `
   k.principal_id IS NULL
   AND u.is_admin = FALSE
+  AND u.is_service_account = TRUE
   AND NOT (k.scopes && $2::text[])
   AND EXISTS (
     SELECT 1 FROM user_domain_access uda
@@ -468,12 +469,14 @@ export async function createAgentPublicApiKey(
   }
   const domainId = String(domRow.id);
 
-  // Reuse an existing single-domain non-admin bot account for this domain if present.
+  // Reuse an existing single-domain non-admin service account for this domain if present.
+  // Never match or attach to a human user account.
   let botUserRow = (await pool.query(
     `SELECT u.id
      FROM users u
      JOIN user_domain_access uda ON uda.user_id = u.id
      WHERE u.is_admin = FALSE
+       AND u.is_service_account = TRUE
        AND uda.domain_id = $1
        AND (SELECT COUNT(*) FROM user_domain_access uda2 WHERE uda2.user_id = u.id) = 1
      ORDER BY u.created_at ASC
@@ -483,21 +486,67 @@ export async function createAgentPublicApiKey(
 
   if (!botUserRow) {
     const botEmail = `bot-${domain}@allerac.local`;
-    const unusablePasswordHash = `!locked-${randomBytes(32).toString('hex')}`;
-    const createdUser = (await pool.query(
-      `INSERT INTO users (email, password_hash, name, is_admin)
-       VALUES ($1, $2, $3, FALSE)
-       ON CONFLICT (email) DO UPDATE SET name = EXCLUDED.name
-       RETURNING id`,
-      [botEmail, unusablePasswordHash, `${domain} public bot`],
+    const existingByEmail = (await pool.query(
+      `SELECT id, is_admin, is_service_account
+       FROM users
+       WHERE LOWER(email) = LOWER($1)
+       LIMIT 1`,
+      [botEmail],
     )).rows[0];
+
+    if (existingByEmail) {
+      if (!existingByEmail.is_service_account || existingByEmail.is_admin) {
+        throw new Error(
+          `Cannot create public API key for domain "${domain}": reserved service account email belongs to an existing user account.`,
+        );
+      }
+      const otherDomains = (await pool.query(
+        `SELECT COUNT(*)::int AS count
+         FROM user_domain_access
+         WHERE user_id = $1 AND domain_id <> $2`,
+        [existingByEmail.id, domainId],
+      )).rows[0];
+      if (Number(otherDomains?.count ?? 0) > 0) {
+        throw new Error(
+          `Cannot create public API key for domain "${domain}": reserved service account is assigned to another domain.`,
+        );
+      }
+      botUserRow = { id: existingByEmail.id };
+    } else {
+      const unusablePasswordHash = `!locked-${randomBytes(32).toString('hex')}`;
+      const inserted = (await pool.query(
+        `INSERT INTO users (email, password_hash, name, is_admin, is_active, is_service_account)
+         VALUES ($1, $2, $3, FALSE, TRUE, TRUE)
+         ON CONFLICT (email) DO NOTHING
+         RETURNING id`,
+        [botEmail, unusablePasswordHash, `${domain} public bot`],
+      )).rows[0];
+
+      if (inserted) {
+        botUserRow = inserted;
+      } else {
+        const raced = (await pool.query(
+          `SELECT id, is_admin, is_service_account
+           FROM users
+           WHERE LOWER(email) = LOWER($1)
+           LIMIT 1`,
+          [botEmail],
+        )).rows[0];
+        if (!raced || !raced.is_service_account || raced.is_admin) {
+          throw new Error(
+            `Cannot create public API key for domain "${domain}": reserved service account email belongs to an existing user account.`,
+          );
+        }
+        botUserRow = { id: raced.id };
+      }
+    }
+
     await pool.query(
       `INSERT INTO user_domain_access (user_id, domain_id)
        VALUES ($1, $2)
        ON CONFLICT (user_id, domain_id) DO NOTHING`,
-      [createdUser.id, domainId],
+      [botUserRow.id, domainId],
     );
-    botUserRow = createdUser;
   }
 
   const created = await apiKeyService.create({
