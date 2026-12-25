@@ -15,6 +15,10 @@ import {
 import { apiAuthError, apiData, apiError, apiInternalError } from '../../../_lib/responses';
 import { CHAT_PROVIDERS } from '@/app/services/chat/chat-request-parser';
 import {
+  getPublicChatMaxMessageLength,
+  validateImageAttachments,
+} from '@/app/services/chat/image-attachment-validation';
+import {
   ChatConversationNotFoundError,
   ChatMessagePersistenceError,
   executeChatMessage,
@@ -167,6 +171,30 @@ async function postMessage(request: Request, context: RouteContext, budget: Budg
         'Skill selection and post context are not allowed for public domains',
         400,
       );
+    }
+
+    if (isPublicDomain) {
+      if (parsed.data.imageAttachments?.length) {
+        return apiError(
+          'invalid_request',
+          'Attachments are not supported on public domains',
+          400,
+        );
+      }
+
+      const maxPublicMessageLength = getPublicChatMaxMessageLength();
+      if ((parsed.data.message?.length ?? 0) > maxPublicMessageLength) {
+        return apiError(
+          'invalid_request',
+          `Message exceeds maximum length of ${maxPublicMessageLength} characters`,
+          400,
+        );
+      }
+    } else if (parsed.data.imageAttachments?.length) {
+      const imageCheck = validateImageAttachments(parsed.data.imageAttachments);
+      if (!imageCheck.ok) {
+        return apiError('invalid_request', imageCheck.error, 400);
+      }
     }
 
     if (isPublicDomain) {

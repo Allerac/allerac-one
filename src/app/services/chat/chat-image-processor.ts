@@ -1,5 +1,9 @@
 import { getImageUploadService } from '@/app/services/image-upload';
 import type { ChatImageAttachment } from './chat-request-parser';
+import {
+  InvalidImageAttachmentError,
+  validateImageDataUri,
+} from './image-attachment-validation';
 
 export async function processChatImages(
   attachments?: ChatImageAttachment[],
@@ -11,17 +15,19 @@ export async function processChatImages(
     const processed: ChatImageAttachment[] = [];
 
     for (const image of attachments) {
-      const dataUri = image.url.match(/^data:image\/(\w+);base64,(.+)$/);
-      if (!dataUri) {
+      if (!image.url.startsWith('data:image/')) {
         processed.push(image);
         continue;
       }
 
-      const [, mimeType, base64] = dataUri;
-      const buffer = Buffer.from(base64, 'base64');
-      const extension = mimeType === 'jpeg' ? 'jpg' : mimeType;
+      const validated = validateImageDataUri(image.url);
+      if (!validated.ok) {
+        throw new InvalidImageAttachmentError(validated.error);
+      }
+
+      const extension = validated.format === 'jpeg' ? 'jpg' : validated.format;
       const uploaded = await uploadService.upload(
-        buffer,
+        validated.buffer,
         `chat-image-${Date.now()}.${extension}`,
       );
       processed.push({ url: uploaded.publicUrl });
@@ -29,6 +35,9 @@ export async function processChatImages(
 
     return processed;
   } catch (error: any) {
+    if (error instanceof InvalidImageAttachmentError) {
+      throw error;
+    }
     console.warn('[ChatImageProcessor] Image upload failed:', error.message);
     return attachments;
   }
