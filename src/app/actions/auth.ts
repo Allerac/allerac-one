@@ -1,7 +1,9 @@
 'use server';
 
 import { homePathFor } from '@/app/lib/home-path';
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
+import { acquireOperationLimit } from '@/app/lib/operation-limiter';
+import { extractClientIp } from '@/app/lib/client-ip';
 import { AuthService, User } from '@/app/services/auth/auth.service';
 import { SystemSettingsService } from '@/app/services/system/system-settings.service';
 import crypto from 'crypto';
@@ -28,6 +30,16 @@ const SETUP_IN_PROGRESS_COOKIE = 'setup_in_progress';
  * login form can never match, so refuse it loudly instead.
  */
 const PASSWORD_FORMAT_ERROR = 'Unsupported password format. Please reload the page and try again.';
+
+async function getRequestClientIp(): Promise<string | null> {
+  if (typeof headers !== 'function') return null;
+  try {
+    const hdrs = await headers();
+    return extractClientIp(hdrs);
+  } catch {
+    return null;
+  }
+}
 
 function rejectsPasswordFormat(action: string, value: string): boolean {
   if (isPrehashedPassword(value)) return false;
@@ -165,7 +177,25 @@ export async function login(
     return { success: false, error: PASSWORD_FORMAT_ERROR };
   }
 
-  const result = await authService.login(email, password);
+  const normalizedEmail = email.trim().toLowerCase();
+  const clientIp = await getRequestClientIp();
+  const emailLimit = acquireOperationLimit('auth-login', `email:${normalizedEmail}`);
+  if (!emailLimit.allowed) {
+    return { success: false, error: 'Too many login attempts. Please try again later.' };
+  }
+  const ipLimit = clientIp ? acquireOperationLimit('auth-login', `ip:${clientIp}`) : null;
+  if (ipLimit && !ipLimit.allowed) {
+    emailLimit.lease.release();
+    return { success: false, error: 'Too many login attempts. Please try again later.' };
+  }
+
+  let result: Awaited<ReturnType<typeof authService.login>>;
+  try {
+    result = await authService.login(email, password);
+  } finally {
+    emailLimit.lease.release();
+    if (ipLimit?.allowed) ipLimit.lease.release();
+  }
 
   if (!result.success) {
     return { success: false, needsMigration: result.needsMigration, error: result.error };
@@ -205,7 +235,25 @@ export async function migratePassword(
     return { success: false, error: PASSWORD_FORMAT_ERROR };
   }
 
-  const result = await authService.migratePassword(email, currentPassword, hashedPassword);
+  const normalizedEmail = email.trim().toLowerCase();
+  const clientIp = await getRequestClientIp();
+  const emailLimit = acquireOperationLimit('auth-migrate', `email:${normalizedEmail}`);
+  if (!emailLimit.allowed) {
+    return { success: false, error: 'Too many password migration attempts. Please try again later.' };
+  }
+  const ipLimit = clientIp ? acquireOperationLimit('auth-migrate', `ip:${clientIp}`) : null;
+  if (ipLimit && !ipLimit.allowed) {
+    emailLimit.lease.release();
+    return { success: false, error: 'Too many password migration attempts. Please try again later.' };
+  }
+
+  let result: Awaited<ReturnType<typeof authService.migratePassword>>;
+  try {
+    result = await authService.migratePassword(email, currentPassword, hashedPassword);
+  } finally {
+    emailLimit.lease.release();
+    if (ipLimit?.allowed) ipLimit.lease.release();
+  }
 
   if (!result.success) {
     return { success: false, error: result.error };

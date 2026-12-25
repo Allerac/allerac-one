@@ -9,6 +9,7 @@ export interface ApiUser {
   name: string | null;
   isAdmin: boolean;
   authMode: 'session' | 'api_key' | 'service_key';
+  apiKeyId?: string;
 }
 
 /** Who is calling: a person (session or personal key) or a service principal. */
@@ -60,13 +61,14 @@ export async function requireSessionAdmin(): Promise<ApiUser> {
   return user;
 }
 
-function toApiUser(user: User, authMode: ApiUser['authMode']): ApiUser {
+function toApiUser(user: User & { apiKeyId?: string }, authMode: ApiUser['authMode']): ApiUser {
   return {
     id: user.id,
     email: user.email,
     name: user.name,
     isAdmin: user.is_admin,
     authMode,
+    ...(user.apiKeyId ? { apiKeyId: user.apiKeyId } : {}),
   };
 }
 

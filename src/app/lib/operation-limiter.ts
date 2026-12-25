@@ -1,6 +1,11 @@
 export type ExpensiveOperation =
   | 'chat'
   | 'public-chat'
+  | 'public-chat-ip'
+  | 'conversation-create'
+  | 'conversation-create-ip'
+  | 'auth-login'
+  | 'auth-migrate'
   | 'benchmark'
   | 'image-edit'
   | 'model-download'
@@ -18,10 +23,12 @@ interface OperationLimit {
 interface LimiterEntry {
   active: number;
   requests: number[];
+  windowMs: number;
 }
 
 interface LimiterStore {
   entries: Map<string, LimiterEntry>;
+  writesSinceSweep: number;
 }
 
 export interface OperationLease {
@@ -45,12 +52,59 @@ declare global {
   var __alleracOperationLimiterStore: LimiterStore | undefined;
 }
 
-const store = globalThis.__alleracOperationLimiterStore ?? { entries: new Map() };
+const store: LimiterStore = globalThis.__alleracOperationLimiterStore ?? {
+  entries: new Map(),
+  writesSinceSweep: 0,
+};
+if (typeof store.writesSinceSweep !== 'number') {
+  store.writesSinceSweep = 0;
+}
 globalThis.__alleracOperationLimiterStore = store;
+
+const SWEEP_WRITE_INTERVAL = 500;
+export { extractClientIp } from './client-ip';
 
 function positiveInteger(name: string, fallback: number): number {
   const value = Number.parseInt(process.env[name] ?? '', 10);
   return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
+function getMaxEntries(): number {
+  return positiveInteger('RATE_LIMIT_MAX_ENTRIES', 10_000);
+}
+
+function sweepStore(now: number, maxEntries: number): void {
+  for (const [key, entry] of store.entries) {
+    if (entry.active > 0) continue;
+    const cutoff = now - entry.windowMs;
+    const latest = entry.requests.length > 0 ? entry.requests[entry.requests.length - 1] : 0;
+    if (latest <= cutoff) {
+      store.entries.delete(key);
+    }
+  }
+
+  if (store.entries.size >= maxEntries) {
+    for (const [key, entry] of store.entries) {
+      if (store.entries.size < maxEntries) break;
+      if (entry.active === 0) {
+        store.entries.delete(key);
+      }
+    }
+  }
+}
+
+function setBoundedEntry(key: string, entry: LimiterEntry, now: number): void {
+  const maxEntries = getMaxEntries();
+  store.writesSinceSweep += 1;
+  if (store.writesSinceSweep >= SWEEP_WRITE_INTERVAL || store.entries.size >= maxEntries) {
+    store.writesSinceSweep = 0;
+    sweepStore(now, maxEntries);
+  }
+  // Refresh insertion order so recently active keys are retained during eviction.
+  if (store.entries.has(key)) {
+    store.entries.delete(key);
+  }
+  store.entries.set(key, entry);
 }
 
 function getLimit(operation: ExpensiveOperation): OperationLimit {
@@ -62,17 +116,48 @@ function getLimit(operation: ExpensiveOperation): OperationLimit {
         concurrency: positiveInteger('CONCURRENCY_LIMIT_CHAT', 2),
         scope: 'user',
       };
-    // Extra daily budget cap stacked on top of 'chat' for public-facing domains
-    // (see PUBLIC_DOMAINS in chat-tool-registry.ts). Every website visitor shares
-    // the same service account, so 'chat's per-minute window alone doesn't stop
-    // sustained abuse (VPN/IP rotation) from running up real LLM spend over a day.
-    // Concurrency is set high — this is a volume cap, not a concurrency cap;
-    // 'chat' already enforces concurrency for this account.
+    // Extra daily volume cap stacked on top of 'chat' for public-facing domains
+    // (see PUBLIC_DOMAINS in chat-tool-registry.ts).
     case 'public-chat':
       return {
         requests: positiveInteger('RATE_LIMIT_PUBLIC_CHAT_REQUESTS', 300),
         windowMs: positiveInteger('RATE_LIMIT_PUBLIC_CHAT_WINDOW_SECONDS', 86_400) * 1_000,
         concurrency: positiveInteger('CONCURRENCY_LIMIT_PUBLIC_CHAT', 20),
+        scope: 'user',
+      };
+    case 'public-chat-ip':
+      return {
+        requests: positiveInteger('RATE_LIMIT_PUBLIC_CHAT_IP_REQUESTS', 20),
+        windowMs: positiveInteger('RATE_LIMIT_PUBLIC_CHAT_IP_WINDOW_SECONDS', 60) * 1_000,
+        concurrency: positiveInteger('CONCURRENCY_LIMIT_PUBLIC_CHAT_IP', 2),
+        scope: 'user',
+      };
+    case 'conversation-create':
+      return {
+        requests: positiveInteger('RATE_LIMIT_CONVERSATION_CREATE_REQUESTS', 30),
+        windowMs: positiveInteger('RATE_LIMIT_CONVERSATION_CREATE_WINDOW_SECONDS', 60) * 1_000,
+        concurrency: positiveInteger('CONCURRENCY_LIMIT_CONVERSATION_CREATE', 5),
+        scope: 'user',
+      };
+    case 'conversation-create-ip':
+      return {
+        requests: positiveInteger('RATE_LIMIT_CONVERSATION_CREATE_IP_REQUESTS', 20),
+        windowMs: positiveInteger('RATE_LIMIT_CONVERSATION_CREATE_IP_WINDOW_SECONDS', 60) * 1_000,
+        concurrency: positiveInteger('CONCURRENCY_LIMIT_CONVERSATION_CREATE_IP', 5),
+        scope: 'user',
+      };
+    case 'auth-login':
+      return {
+        requests: positiveInteger('RATE_LIMIT_AUTH_LOGIN_REQUESTS', 10),
+        windowMs: positiveInteger('RATE_LIMIT_AUTH_LOGIN_WINDOW_SECONDS', 900) * 1_000,
+        concurrency: positiveInteger('CONCURRENCY_LIMIT_AUTH_LOGIN', 5),
+        scope: 'user',
+      };
+    case 'auth-migrate':
+      return {
+        requests: positiveInteger('RATE_LIMIT_AUTH_MIGRATE_REQUESTS', 5),
+        windowMs: positiveInteger('RATE_LIMIT_AUTH_MIGRATE_WINDOW_SECONDS', 900) * 1_000,
+        concurrency: positiveInteger('CONCURRENCY_LIMIT_AUTH_MIGRATE', 2),
         scope: 'user',
       };
     case 'benchmark':
@@ -112,7 +197,7 @@ function getLimit(operation: ExpensiveOperation): OperationLimit {
         concurrency: positiveInteger('CONCURRENCY_LIMIT_FEDERATION_ASK', 1),
         scope: 'user',
       };
-    // Password re-entry before unit terminal access; bounds online guessing.
+    // Password re-entry before unit terminal access.
     case 'terminal-unlock':
       return {
         requests: positiveInteger('RATE_LIMIT_TERMINAL_UNLOCK_REQUESTS', 5),
@@ -158,7 +243,12 @@ export function acquireOperationLimit(
   const limit = applyOverride(getLimit(operation), override);
   const subject = limit.scope === 'global' ? 'global' : userId;
   const key = `${operation}:${subject}`;
-  const entry: LimiterEntry = store.entries.get(key) ?? { active: 0, requests: [] };
+  const entry: LimiterEntry = store.entries.get(key) ?? {
+    active: 0,
+    requests: [],
+    windowMs: limit.windowMs,
+  };
+  entry.windowMs = limit.windowMs;
   const windowStart = now - limit.windowMs;
   entry.requests = entry.requests.filter(timestamp => timestamp > windowStart);
 
@@ -167,7 +257,7 @@ export function acquireOperationLimit(
     : Math.ceil(limit.windowMs / 1_000);
 
   if (entry.active >= limit.concurrency) {
-    store.entries.set(key, entry);
+    setBoundedEntry(key, entry, now);
     return {
       allowed: false,
       reason: 'concurrency',
@@ -181,7 +271,7 @@ export function acquireOperationLimit(
 
   if (entry.requests.length >= limit.requests) {
     const retryAfterSeconds = Math.max(1, resetSeconds);
-    store.entries.set(key, entry);
+    setBoundedEntry(key, entry, now);
     return {
       allowed: false,
       reason: 'rate',
@@ -195,7 +285,7 @@ export function acquireOperationLimit(
 
   entry.requests.push(now);
   entry.active += 1;
-  store.entries.set(key, entry);
+  setBoundedEntry(key, entry, now);
   let released = false;
 
   return {
@@ -268,4 +358,9 @@ export function operationLimitResponse(result: Extract<OperationLimitResult, { a
 
 export function resetOperationLimitsForTests(): void {
   store.entries.clear();
+  store.writesSinceSweep = 0;
+}
+
+export function getOperationLimiterSizeForTests(): number {
+  return store.entries.size;
 }

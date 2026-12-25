@@ -5,6 +5,8 @@ import { requireApiUser } from '../_lib/auth';
 import { conversationDto } from '../_lib/conversations';
 import { attributeConversation, currentKeyAttribution, runWithKeyAttribution } from '@/app/lib/v1-attribution';
 import { apiAuthError, apiData, apiError, apiInternalError } from '../_lib/responses';
+import { acquireOperationLimit } from '@/app/lib/operation-limiter';
+import { extractClientIp } from '@/app/lib/client-ip';
 
 const chatService = new ChatService();
 
@@ -44,6 +46,8 @@ export async function POST(request: Request): Promise<Response> {
 }
 
 async function createConversation(request: Request): Promise<Response> {
+  let keyLimitResult: ReturnType<typeof acquireOperationLimit> | null = null;
+  let ipLimitResult: ReturnType<typeof acquireOperationLimit> | null = null;
   try {
     const user = await requireApiUser('chat:write', request);
     const parsed = createConversationSchema.safeParse(await request.json());
@@ -57,6 +61,47 @@ async function createConversation(request: Request): Promise<Response> {
       is_admin: user.isAdmin,
     }, domainSlug);
 
+    const apiKeyId = user.apiKeyId ?? currentKeyAttribution()?.apiKeyId ?? null;
+    const rateSubject = apiKeyId ? `key:${apiKeyId}` : user.id;
+    keyLimitResult = acquireOperationLimit('conversation-create', rateSubject);
+    if (!keyLimitResult.allowed) {
+      const code = keyLimitResult.reason === 'concurrency' ? 'concurrency_limited' : 'rate_limited';
+      const message = keyLimitResult.reason === 'concurrency'
+        ? 'Too many concurrent conversation requests'
+        : 'Conversation creation rate limit exceeded';
+      return Response.json(
+        {
+          error: {
+            code,
+            message,
+            details: { retryAfterSeconds: keyLimitResult.retryAfterSeconds },
+          },
+        },
+        { status: 429, headers: keyLimitResult.headers },
+      );
+    }
+
+    const clientIp = extractClientIp(request.headers);
+    if (clientIp) {
+      ipLimitResult = acquireOperationLimit('conversation-create-ip', `ip:${domainSlug}:${clientIp}`);
+      if (!ipLimitResult.allowed) {
+        const code = ipLimitResult.reason === 'concurrency' ? 'concurrency_limited' : 'rate_limited';
+        const message = ipLimitResult.reason === 'concurrency'
+          ? 'Too many concurrent conversation requests'
+          : 'Conversation creation rate limit exceeded';
+        return Response.json(
+          {
+            error: {
+              code,
+              message,
+              details: { retryAfterSeconds: ipLimitResult.retryAfterSeconds },
+            },
+          },
+          { status: 429, headers: ipLimitResult.headers },
+        );
+      }
+    }
+
     const id = await chatService.createConversation(
       user.id,
       parsed.data.title,
@@ -67,7 +112,7 @@ async function createConversation(request: Request): Promise<Response> {
       return apiError('internal_error', 'Failed to create conversation', 500);
     }
 
-    await attributeConversation(id, currentKeyAttribution()?.apiKeyId ?? null);
+    await attributeConversation(id, apiKeyId);
 
     const conversation = await chatService.getConversationForUser(id, user.id);
     return apiData({
@@ -79,10 +124,17 @@ async function createConversation(request: Request): Promise<Response> {
         createdAt: null,
         updatedAt: null,
       },
-    }, { status: 201 });
+    }, { status: 201, headers: keyLimitResult.headers });
   } catch (error: unknown) {
     const authError = apiAuthError(error);
     if (authError) return authError;
     return apiInternalError('POST /api/v1/conversations failed', error);
+  } finally {
+    if (keyLimitResult?.allowed) {
+      keyLimitResult.lease.release();
+    }
+    if (ipLimitResult?.allowed) {
+      ipLimitResult.lease.release();
+    }
   }
 }

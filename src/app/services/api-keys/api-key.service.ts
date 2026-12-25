@@ -28,7 +28,7 @@ export interface ServicePrincipalRef {
 }
 
 /** User returned by bearer validation; `principal` is set for service keys. */
-export type BearerUser = User & { principal?: ServicePrincipalRef };
+export type BearerUser = User & { apiKeyId?: string; principal?: ServicePrincipalRef };
 
 export interface CreatedControlApiKey {
   apiKey: ControlApiKey;
@@ -239,6 +239,7 @@ export class ApiKeyService {
       name: row.name,
       is_admin: row.is_admin,
       created_at: row.created_at,
+      apiKeyId: row.key_id,
       ...(isService
         ? { principal: { id: row.principal_id, name: row.principal_name, kind: row.principal_kind } }
         : {}),

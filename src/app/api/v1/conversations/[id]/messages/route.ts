@@ -21,6 +21,7 @@ import {
 } from '@/app/services/chat/chat-execution.service';
 import { ChatProviderConfigurationError } from '@/app/services/chat/chat-runtime-context';
 import { acquireOperationLimit } from '@/app/lib/operation-limiter';
+import { extractClientIp } from '@/app/lib/client-ip';
 import { findModel, NoChatModelError, resolveChatModel } from '@/app/services/llm/chat-model-resolver';
 import { PUBLIC_DOMAINS } from '@/app/services/chat/chat-tool-registry';
 import { UserSettingsService } from '@/app/services/user/user-settings.service';
@@ -116,6 +117,7 @@ async function postMessage(request: Request, context: RouteContext, budget: Budg
   let limitDomain: string | null = null;
   let limitLocale: string | undefined;
   let publicLimitResult: ReturnType<typeof acquireOperationLimit> | null = null;
+  let ipLimitResult: ReturnType<typeof acquireOperationLimit> | null = null;
   try {
     const user = await requireApiUser('chat:write', request);
     const { id } = await context.params;
@@ -178,7 +180,9 @@ async function postMessage(request: Request, context: RouteContext, budget: Budg
       }
     }
 
-    limitResult = acquireOperationLimit('chat', user.id);
+    const apiKeyId = user.apiKeyId ?? currentKeyAttribution()?.apiKeyId ?? null;
+    const chatRateSubject = apiKeyId ? `key:${apiKeyId}` : user.id;
+    limitResult = acquireOperationLimit('chat', chatRateSubject);
     if (!limitResult.allowed) {
       const code = limitResult.reason === 'concurrency' ? 'concurrency_limited' : 'rate_limited';
       const message = limitResult.reason === 'concurrency'
@@ -196,9 +200,30 @@ async function postMessage(request: Request, context: RouteContext, budget: Budg
       );
     }
 
+    const clientIp = extractClientIp(request.headers);
+    if (isPublicDomain && clientIp) {
+      ipLimitResult = acquireOperationLimit('public-chat-ip', `ip:${domain}:${clientIp}`);
+      if (!ipLimitResult.allowed) {
+        const code = ipLimitResult.reason === 'concurrency' ? 'concurrency_limited' : 'rate_limited';
+        const message = ipLimitResult.reason === 'concurrency'
+          ? 'Too many concurrent chat operations'
+          : 'Chat rate limit exceeded';
+        return Response.json(
+          {
+            error: {
+              code,
+              message,
+              details: { retryAfterSeconds: ipLimitResult.retryAfterSeconds },
+            },
+          },
+          { status: 429, headers: ipLimitResult.headers },
+        );
+      }
+    }
+
     // Extra daily volume cap for public domains — every anonymous visitor shares this
     // one service account, so 'chat's per-minute window alone doesn't stop sustained
-    // abuse (VPN/IP rotation) from running up real LLM spend over a day.
+    // traffic from running up real LLM spend over a day.
     let domainRateLimitSettings: Awaited<ReturnType<typeof domainRateLimitSettingsService.get>> | null = null;
     if (isPublicDomain) {
       domainRateLimitSettings = await domainRateLimitSettingsService.get(domain);
@@ -350,6 +375,9 @@ async function postMessage(request: Request, context: RouteContext, budget: Budg
     }
     if (publicLimitResult?.allowed) {
       publicLimitResult.lease.release();
+    }
+    if (ipLimitResult?.allowed) {
+      ipLimitResult.lease.release();
     }
   }
 }
