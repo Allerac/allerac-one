@@ -41,11 +41,87 @@ describe('createAgentPublicApiKey service-account isolation', () => {
     expect(result.apiKey.id).toBe('key-1');
     expect(mockQuery).toHaveBeenCalledTimes(2);
     expect(String(mockQuery.mock.calls[1][0])).toContain('u.is_service_account = TRUE');
+    expect(String(mockQuery.mock.calls[1][0])).toContain('LOWER(u.email) = LOWER($2)');
+    expect(mockQuery.mock.calls[1][1]).toEqual(['dom-1', 'bot-alleracweb@allerac.local']);
     expect(mockApiKeyCreate).toHaveBeenCalledWith({
       userId: 'svc-user-1',
       name: 'widget',
       scopes: ['chat:read', 'chat:write'],
     });
+  });
+
+  it('only reuses the dedicated bot account email for the unit, not any single-domain service account', async () => {
+    mockQuery
+      .mockResolvedValueOnce({ rows: [{ id: 'dom-1' }] })
+      .mockResolvedValueOnce({ rows: [] }) // reuse query restricted to the reserved bot email finds nothing
+      .mockResolvedValueOnce({ rows: [] }) // no existing user with reserved email
+      .mockResolvedValueOnce({ rows: [{ id: 'new-svc-web' }] }) // INSERT INTO users
+      .mockResolvedValueOnce({ rows: [] }); // INSERT INTO user_domain_access
+
+    await createAgentPublicApiKey('openworld', 'site-key');
+
+    const reuseSql = String(mockQuery.mock.calls[1][0]);
+    expect(reuseSql).toContain('LOWER(u.email) = LOWER($2)');
+    expect(mockQuery.mock.calls[1][1]).toEqual(['dom-1', 'bot-openworld@allerac.local']);
+    const insertUserCall = mockQuery.mock.calls[3];
+    expect(String(insertUserCall[0])).toContain('INSERT INTO users');
+    expect(insertUserCall[1][0]).toBe('bot-openworld@allerac.local');
+    expect(mockApiKeyCreate).toHaveBeenCalledWith({
+      userId: 'new-svc-web',
+      name: 'site-key',
+      scopes: ['chat:read', 'chat:write'],
+    });
+  });
+
+  it('reuses the account created concurrently when the insert race resolves to a dedicated service account', async () => {
+    mockQuery
+      .mockResolvedValueOnce({ rows: [{ id: 'dom-1' }] })
+      .mockResolvedValueOnce({ rows: [] }) // reuse
+      .mockResolvedValueOnce({ rows: [] }) // existing by email
+      .mockResolvedValueOnce({ rows: [] }) // INSERT ... ON CONFLICT DO NOTHING returned nothing
+      .mockResolvedValueOnce({ rows: [{ id: 'raced-svc', is_admin: false, is_service_account: true }] })
+      .mockResolvedValueOnce({ rows: [{ count: 0 }] }) // not bound to another domain
+      .mockResolvedValueOnce({ rows: [] }); // INSERT INTO user_domain_access
+
+    await createAgentPublicApiKey('alleracweb', 'widget');
+
+    const otherDomainCall = mockQuery.mock.calls[5];
+    expect(String(otherDomainCall[0])).toContain('domain_id <> $2');
+    expect(otherDomainCall[1]).toEqual(['raced-svc', 'dom-1']);
+    expect(String(mockQuery.mock.calls[6][0])).toContain('INSERT INTO user_domain_access');
+    expect(mockApiKeyCreate).toHaveBeenCalledWith({
+      userId: 'raced-svc',
+      name: 'widget',
+      scopes: ['chat:read', 'chat:write'],
+    });
+  });
+
+  it('fails closed when the account found after an insert race is bound to another domain', async () => {
+    mockQuery
+      .mockResolvedValueOnce({ rows: [{ id: 'dom-1' }] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ id: 'raced-other', is_admin: false, is_service_account: true }] })
+      .mockResolvedValueOnce({ rows: [{ count: 1 }] });
+
+    await expect(createAgentPublicApiKey('alleracweb', 'widget')).rejects.toThrow(/another domain/i);
+    expect(mockQuery).toHaveBeenCalledTimes(6);
+    expect(mockQuery.mock.calls.some(call => String(call[0]).includes('INSERT INTO user_domain_access'))).toBe(false);
+    expect(mockApiKeyCreate).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the account found after an insert race is a human account', async () => {
+    mockQuery
+      .mockResolvedValueOnce({ rows: [{ id: 'dom-1' }] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ id: 'raced-human', is_admin: false, is_service_account: false }] });
+
+    await expect(createAgentPublicApiKey('alleracweb', 'widget')).rejects.toThrow(/existing user account/i);
+    expect(mockQuery.mock.calls.some(call => String(call[0]).includes('INSERT INTO user_domain_access'))).toBe(false);
+    expect(mockApiKeyCreate).not.toHaveBeenCalled();
   });
 
   it('creates a dedicated service account with is_service_account = TRUE when none exists', async () => {

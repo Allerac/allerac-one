@@ -469,23 +469,26 @@ export async function createAgentPublicApiKey(
   }
   const domainId = String(domRow.id);
 
-  // Reuse an existing single-domain non-admin service account for this domain if present.
-  // Never match or attach to a human user account.
+  const botEmail = `bot-${domain}@allerac.local`;
+
+  // Reuse this unit's dedicated single-domain non-admin bot service account if present.
+  // Only the reserved bot-<domain>@allerac.local account is eligible; other service
+  // accounts and human user accounts are never matched or attached.
   let botUserRow = (await pool.query(
     `SELECT u.id
      FROM users u
      JOIN user_domain_access uda ON uda.user_id = u.id
      WHERE u.is_admin = FALSE
        AND u.is_service_account = TRUE
+       AND LOWER(u.email) = LOWER($2)
        AND uda.domain_id = $1
        AND (SELECT COUNT(*) FROM user_domain_access uda2 WHERE uda2.user_id = u.id) = 1
      ORDER BY u.created_at ASC
      LIMIT 1`,
-    [domainId],
+    [domainId, botEmail],
   )).rows[0];
 
   if (!botUserRow) {
-    const botEmail = `bot-${domain}@allerac.local`;
     const existingByEmail = (await pool.query(
       `SELECT id, is_admin, is_service_account
        FROM users
@@ -535,6 +538,19 @@ export async function createAgentPublicApiKey(
         if (!raced || !raced.is_service_account || raced.is_admin) {
           throw new Error(
             `Cannot create public API key for domain "${domain}": reserved service account email belongs to an existing user account.`,
+          );
+        }
+        // Same guard as the existing-by-email path: never attach this domain to an
+        // account that already belongs to a different domain.
+        const racedOtherDomains = (await pool.query(
+          `SELECT COUNT(*)::int AS count
+           FROM user_domain_access
+           WHERE user_id = $1 AND domain_id <> $2`,
+          [raced.id, domainId],
+        )).rows[0];
+        if (Number(racedOtherDomains?.count ?? 0) > 0) {
+          throw new Error(
+            `Cannot create public API key for domain "${domain}": reserved service account is assigned to another domain.`,
           );
         }
         botUserRow = { id: raced.id };
