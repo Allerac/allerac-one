@@ -1,6 +1,6 @@
 /** @jest-environment node */
 
-import { assertDomainAccess, requireCurrentUser, UnauthorizedError } from '@/app/lib/auth-session';
+import { assertDomainAccess, ForbiddenError, requireCurrentUser, UnauthorizedError } from '@/app/lib/auth-session';
 import { ApiKeyMissingScopeError, apiKeyService } from '@/app/services/api-keys/api-key.service';
 import { GET as listConversations, POST as createConversation } from '@/app/api/v1/conversations/route';
 import { GET as listMessages, POST as sendMessage } from '@/app/api/v1/conversations/[id]/messages/route';
@@ -384,6 +384,61 @@ describe('Control API v1 conversations', () => {
         message: 'GitHub token not configured',
       },
     });
+  });
+
+  it('rejects cross-domain conversation creation when domain access is denied', async () => {
+    mockAssertDomainAccess.mockRejectedValueOnce(new ForbiddenError('No access to domain'));
+
+    const response = await createConversation(jsonRequest(
+      'http://localhost/api/v1/conversations',
+      'POST',
+      { title: 'Cross-domain attempt', domainSlug: 'openworld' },
+    ));
+
+    expect(response.status).toBe(403);
+    expect(mockAssertDomainAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: user.id, is_admin: false }),
+      'openworld',
+    );
+    expect(mockChatService.createConversation).not.toHaveBeenCalled();
+  });
+
+  it('enforces domain access on the default chat domain when domainSlug is omitted', async () => {
+    mockAssertDomainAccess.mockRejectedValueOnce(new ForbiddenError('No access to chat'));
+
+    const response = await createConversation(jsonRequest(
+      'http://localhost/api/v1/conversations',
+      'POST',
+      { title: 'Default domain attempt' },
+    ));
+
+    expect(response.status).toBe(403);
+    expect(mockAssertDomainAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: user.id }),
+      'chat',
+    );
+    expect(mockChatService.createConversation).not.toHaveBeenCalled();
+  });
+
+  it('creates a conversation when domain access is granted', async () => {
+    mockChatService.getConversationForUser.mockResolvedValueOnce({
+      ...conversation,
+      domain_slug: 'alleracweb',
+      title: 'Allowed domain',
+    });
+
+    const response = await createConversation(jsonRequest(
+      'http://localhost/api/v1/conversations',
+      'POST',
+      { title: 'Allowed domain', domainSlug: 'alleracweb' },
+    ));
+
+    expect(response.status).toBe(201);
+    expect(mockAssertDomainAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: user.id }),
+      'alleracweb',
+    );
+    expect(mockChatService.createConversation).toHaveBeenCalledWith(user.id, 'Allowed domain', 'alleracweb');
   });
 
   it('returns a stable 401 envelope when unauthenticated', async () => {

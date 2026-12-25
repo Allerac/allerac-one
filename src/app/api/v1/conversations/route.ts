@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ChatService } from '@/app/services/database/chat.service';
+import { assertDomainAccess } from '@/app/lib/auth-session';
 import { requireApiUser } from '../_lib/auth';
 import { conversationDto } from '../_lib/conversations';
 import { attributeConversation, currentKeyAttribution, runWithKeyAttribution } from '@/app/lib/v1-attribution';
@@ -50,10 +51,16 @@ async function createConversation(request: Request): Promise<Response> {
       return apiError('validation_error', 'Invalid conversation payload', 400, parsed.error.flatten());
     }
 
+    const domainSlug = parsed.data.domainSlug ?? 'chat';
+    await assertDomainAccess({
+      id: user.id,
+      is_admin: user.isAdmin,
+    }, domainSlug);
+
     const id = await chatService.createConversation(
       user.id,
       parsed.data.title,
-      parsed.data.domainSlug ?? 'chat',
+      domainSlug,
     );
 
     if (!id) {
@@ -67,7 +74,7 @@ async function createConversation(request: Request): Promise<Response> {
       conversation: conversation ? conversationDto(conversation) : {
         id,
         title: parsed.data.title,
-        domainSlug: parsed.data.domainSlug ?? 'chat',
+        domainSlug,
         pinned: false,
         createdAt: null,
         updatedAt: null,
