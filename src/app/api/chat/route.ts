@@ -325,6 +325,7 @@ export async function POST(request: Request): Promise<Response> {
           : [];
         const chatIdentity = bot ? null : await loadChatSoulIdentity(effectiveDomain, federationOffered, listActivePeerLabels);
 
+        const isPublicDomain = PUBLIC_DOMAINS.includes(effectiveDomain);
         const enrichedSystemMessage = buildChatSystemPrompt({
           user,
           locale,
@@ -336,7 +337,7 @@ export async function POST(request: Request): Promise<Response> {
           postContext,
           activeSkill,
           skillContent,
-          relevantContext,
+          ...(isPublicDomain ? { publicKnowledgeContext: relevantContext } : { relevantContext }),
           unitIdentity: bot
             ? botSoulIdentity(bot, await loadUnitProfile(), await listUnitAgents())
             : chatIdentity && managedBots.length > 0

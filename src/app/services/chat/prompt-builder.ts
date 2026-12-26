@@ -27,6 +27,8 @@ export interface PromptBuilderInput {
   releaseInstructions?: boolean;
   conversationMemories?: string;
   relevantContext?: string;
+  /** Domain-scoped knowledge retrieved specifically for a public domain (never private memories/notes). */
+  publicKnowledgeContext?: string;
   now?: Date;
   timezone?: string;
   /**
@@ -84,8 +86,9 @@ Never show the user which tool you called, its raw arguments, or its raw output 
     prompt = `${input.conversationMemories}\n\n${prompt}`;
   }
 
-  if (!isPublicDomain && input.relevantContext && !input.relevantContext.includes('No relevant documents found')) {
-    prompt += `\n\n${wrapRetrievedKnowledge(input.relevantContext)}`;
+  const knowledgeContext = isPublicDomain ? input.publicKnowledgeContext : input.relevantContext;
+  if (knowledgeContext && !knowledgeContext.includes('No relevant documents found')) {
+    prompt += `\n\n${wrapRetrievedKnowledge(knowledgeContext)}`;
   }
 
   if (input.activeSkill?.name === 'programmer') {

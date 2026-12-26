@@ -56,7 +56,8 @@ export class VectorSearchService {
     // Lower threshold = accepts more distant matches. 0.2 similarity → 0.8 distance threshold
     const similarityThreshold = options.similarityThreshold || 0.2;
 
-    console.log('[RAG] searchSimilarChunks:', { query: query.substring(0, 30), userId, limit, similarityThreshold });
+    const domainSlug = options.domainSlug ?? null;
+    console.log('[RAG] searchSimilarChunks:', { queryLength: query.length, domainSlug, userId, limit, similarityThreshold });
 
     try {
       // Step 1: Generate embedding for the query
@@ -71,7 +72,6 @@ export class VectorSearchService {
       // Now includes user_id parameter for security filtering
       console.log('[RAG] Querying DB with:', { userId, threshold: 1 - similarityThreshold, limit });
 
-      const domainSlug = options.domainSlug ?? null;
       // V1 knowledge: a managed domain searches its release's knowledge revision.
       const revision = await searchableRevision(domainSlug);
       const res = revision
