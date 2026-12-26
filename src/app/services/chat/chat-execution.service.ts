@@ -29,6 +29,12 @@ export interface ChatExecutionInput {
   conversationId: string;
   domain: string;
   message: string;
+  /**
+   * Optional override for the user message text persisted to PostgreSQL.
+   * Used when local Ollama answers during a PIIno outage so raw PII is never
+   * stored in 30-day public conversation history.
+   */
+  persistedMessage?: string;
   modelId: string;
   provider: ChatProvider;
   locale: string;
@@ -155,9 +161,11 @@ async function executeChatTurn(
     finalMessage += `\n\n[Image URLs: ${imageUrls.join(', ')}]`;
   }
 
-  const messageToSave = processedImages && processedImages.length > 0
-    ? `${finalMessage} [Image attached: ${processedImages.length} file(s)]`
-    : input.message;
+  const messageToSave = input.persistedMessage !== undefined
+    ? input.persistedMessage
+    : processedImages && processedImages.length > 0
+      ? `${finalMessage} [Image attached: ${processedImages.length} file(s)]`
+      : input.message;
   const savedUserMessage = await chatService.saveMessage(input.conversationId, 'user', messageToSave, { userId: input.user.id });
   if (!savedUserMessage.success) {
     throw new ChatMessagePersistenceError('Failed to save user message');

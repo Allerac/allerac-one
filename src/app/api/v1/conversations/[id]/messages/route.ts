@@ -30,8 +30,9 @@ import { findModel, NoChatModelError, resolveChatModel } from '@/app/services/ll
 import { PUBLIC_DOMAINS } from '@/app/services/chat/chat-tool-registry';
 import { UserSettingsService } from '@/app/services/user/user-settings.service';
 import { domainRateLimitSettingsService } from '@/app/services/domains/domain-rate-limit-settings.service';
-import { isSpendLimitExceededError } from '@/app/services/llm/spend-limit';
+import { assertWithinSpendLimit, isSpendLimitExceededError } from '@/app/services/llm/spend-limit';
 import {
+  fallbackModelId,
   isBudgetFallbackEnabled,
   isMonthlySpendError,
   alertBudgetMode,
@@ -41,6 +42,13 @@ import {
   setBudgetMode,
   type BudgetContext,
 } from '@/app/lib/v1-budget';
+import {
+  isExternalLlmProvider,
+  isPiinoEnabled,
+  PiinoUnavailableError,
+  pseudonymizeText,
+  REDACTION_UNAVAILABLE_PLACEHOLDER,
+} from '@/app/services/privacy/piino-client';
 
 const chatService = new ChatService();
 const userSettingsService = new UserSettingsService();
@@ -329,6 +337,68 @@ async function postMessage(request: Request, context: RouteContext, budget: Budg
     // falls back to English.
     const locale = rawLocale.split('-')[0];
     limitLocale = locale;
+    const rawUserMessage = parsed.data.message || 'What do you see in this image?';
+    let llmUserMessage = rawUserMessage;
+    let persistedUserMessage: string | undefined;
+
+    if (isPublicDomain && isPiinoEnabled()) {
+      try {
+        const masked = await pseudonymizeText({
+          text: rawUserMessage,
+          mappingId: id,
+          maskOrganizations: false,
+        });
+        llmUserMessage = masked.text;
+        persistedUserMessage = masked.text;
+      } catch (piinoError) {
+        const reason = piinoError instanceof PiinoUnavailableError
+          ? `${piinoError.code}${piinoError.status ? `:${piinoError.status}` : ''}`
+          : 'unexpected_error';
+
+        // If monthly budget fallback to local Ollama is already active, route
+        // directly to local Ollama so no data leaves the server.
+        if (isExternalLlmProvider(provider) && isBudgetFallbackEnabled()) {
+          const localFallbackModel = fallbackModelId();
+          if (localFallbackModel) {
+            try {
+              await assertWithinSpendLimit(domain, provider ?? '');
+            } catch (spendError) {
+              if (isMonthlySpendError(spendError)) {
+                modelId = localFallbackModel;
+                provider = 'ollama';
+                setBudgetMode('fallback');
+                void alertBudgetMode(domain, 'fallback');
+              }
+            }
+          }
+        }
+
+        if (isExternalLlmProvider(provider)) {
+          console.error(
+            '[PIIno] Privacy service unavailable for external provider (%s) on public domain "%s" (%s); failing closed.',
+            provider ?? 'unknown',
+            domain,
+            reason,
+          );
+          return Response.json(
+            {
+              error: 'service_unavailable',
+              message: 'Privacy protection service is temporarily unavailable. Please try again shortly.',
+            },
+            { status: 503 },
+          );
+        }
+
+        console.warn(
+          '[PIIno] Privacy service unavailable for local provider (%s) on public domain "%s" (%s); continuing locally and persisting redaction placeholder.',
+          provider,
+          domain,
+          reason,
+        );
+        persistedUserMessage = REDACTION_UNAVAILABLE_PLACEHOLDER;
+      }
+    }
+
     const events: Array<Record<string, any>> = [];
     const result = await executeChatMessage({
       user: {
@@ -340,7 +410,8 @@ async function postMessage(request: Request, context: RouteContext, budget: Budg
       },
       conversationId: id,
       domain,
-      message: parsed.data.message || 'What do you see in this image?',
+      message: llmUserMessage,
+      ...(persistedUserMessage !== undefined ? { persistedMessage: persistedUserMessage } : {}),
       modelId,
       provider,
       locale,
