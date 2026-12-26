@@ -113,10 +113,10 @@ describe('V1NewUnit 4-section flow', () => {
     fireEvent.change(screen.getByLabelText('Profile'), { target: { value: 'alleracweb' } });
     fireEvent.click(screen.getByTestId('v1-new-unit-generate'));
 
-    const edinburghPre = screen.getByTestId('v1-new-unit-edinburgh-pre');
-    expect(edinburghPre).toHaveClass('v1-pre');
-    expect(edinburghPre).not.toHaveClass('v1-log-box');
-    expect(edinburghPre).toHaveTextContent(
+    const hostPre = screen.getByTestId('v1-new-unit-host-pre');
+    expect(hostPre).toHaveClass('v1-pre');
+    expect(hostPre).not.toHaveClass('v1-log-box');
+    expect(hostPre).toHaveTextContent(
       'scripts/units/new-unit.sh website --profile alleracweb --hostname website.allerac.ai --dry-run',
     );
     expect(screen.getByTestId('v1-new-unit-cloudflare-pre')).toHaveTextContent('http://localhost:8083');
@@ -166,7 +166,9 @@ describe('V1NewUnit 4-section flow', () => {
     }));
     global.fetch = fetchMock as unknown as typeof fetch;
 
-    renderApp({ snapshotAvailable: false, snapshotAgeLabel: null });
+    renderApp({ serverName: 'glasgow', snapshotAvailable: false, snapshotAgeLabel: null });
+    expect(screen.getByText('A. Start the Unit on glasgow')).toBeInTheDocument();
+    expect(screen.getByText(/run them yourself on glasgow\./)).toBeInTheDocument();
     expect(screen.getByText(/Inventory snapshot is unavailable/)).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText('Unit slug'), { target: { value: 'demo' } });

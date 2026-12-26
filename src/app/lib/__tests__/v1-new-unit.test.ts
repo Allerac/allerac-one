@@ -2,7 +2,7 @@ import { isV1NewUnitEnabled } from '@/app/lib/v1-ui';
 import {
   ALLOWED_UNIT_PROFILES,
   buildCloudflareInstructions,
-  buildEdinburghCommands,
+  buildHostUnitCommands,
   isAllowedDetectHostname,
   isForbiddenIpAddress,
   parseAllowedDetectDomains,
@@ -149,7 +149,7 @@ describe('command builders', () => {
   it('builds real scripts/units/new-unit.sh and Cloudflare instructions', () => {
     expect(ALLOWED_UNIT_PROFILES).toEqual(['openworld', 'alleracweb', 'academy', 'personal', 'all']);
 
-    const cmds = buildEdinburghCommands({
+    const cmds = buildHostUnitCommands({
       slug: 'website',
       profile: 'alleracweb',
       hostname: 'website.allerac.ai',
@@ -177,7 +177,7 @@ describe('command builders', () => {
 
   it('refuses to build commands with invalid or shell-injectable parameters', () => {
     expect(() =>
-      buildEdinburghCommands({
+      buildHostUnitCommands({
         slug: 'bad;rm -rf /',
         profile: 'openworld',
         hostname: 'website.allerac.ai',

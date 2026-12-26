@@ -23,7 +23,7 @@ export default async function NewUnitPage() {
   if (!inventoryResult.available) {
     return (
       <V1NewUnit
-        serverName={serverDisplayName(null) ?? 'edinburgh'}
+        serverName={serverDisplayName(null) ?? 'this server'}
         snapshotAvailable={false}
         snapshotAgeLabel={null}
         existingSlugs={[]}
@@ -45,7 +45,7 @@ export default async function NewUnitPage() {
 
   return (
     <V1NewUnit
-      serverName={serverDisplayName(inventory.server) ?? 'edinburgh'}
+      serverName={serverDisplayName(inventory.server) ?? 'this server'}
       snapshotAvailable={true}
       snapshotAgeLabel={formatAge(snapshotAgeMs(inventory.generatedAt))}
       existingSlugs={existingSlugs}

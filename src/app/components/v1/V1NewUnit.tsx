@@ -5,7 +5,7 @@ import Link from 'next/link';
 import {
   ALLOWED_UNIT_PROFILES,
   buildCloudflareInstructions,
-  buildEdinburghCommands,
+  buildHostUnitCommands,
   isAllowedUnitProfile,
   suggestNextPort,
   validateUnitHostname,
@@ -39,11 +39,11 @@ interface GeneratedPlan {
   profile: UnitProfile;
   hostname: string;
   port: number;
-  edinburghCommands: string;
+  hostCommands: string;
   cloudflareInstructions: string;
 }
 
-type CopyKey = 'edinburgh' | 'cloudflare' | 'url';
+type CopyKey = 'host' | 'cloudflare' | 'url';
 
 function formatTime(iso: string): string {
   const date = new Date(iso);
@@ -176,7 +176,7 @@ export default function V1NewUnit({
       return;
     }
 
-    const edinburghCommands = buildEdinburghCommands({
+    const hostCommands = buildHostUnitCommands({
       slug,
       profile,
       hostname,
@@ -194,7 +194,7 @@ export default function V1NewUnit({
       profile,
       hostname,
       port: portValidation.port,
-      edinburghCommands,
+      hostCommands,
       cloudflareInstructions,
     });
     setDetectResult(null);
@@ -520,16 +520,16 @@ export default function V1NewUnit({
                     variant="secondary"
                     size="sm"
                     disabled={!activePlan}
-                    data-testid="v1-new-unit-copy-edinburgh"
-                    onClick={() => activePlan && void handleCopy('edinburgh', activePlan.edinburghCommands)}
+                    data-testid="v1-new-unit-copy-host"
+                    onClick={() => activePlan && void handleCopy('host', activePlan.hostCommands)}
                   >
-                    {copiedKey === 'edinburgh' ? 'Copied' : 'Copy'}
+                    {copiedKey === 'host' ? 'Copied' : 'Copy'}
                   </V1Button>
                 }
               >
-                <pre className="v1-pre" data-testid="v1-new-unit-edinburgh-pre">
+                <pre className="v1-pre" data-testid="v1-new-unit-host-pre">
                   {activePlan
-                    ? activePlan.edinburghCommands
+                    ? activePlan.hostCommands
                     : 'Complete Section 1 and click Generate commands to preview the server commands.'}
                 </pre>
               </V1Card>

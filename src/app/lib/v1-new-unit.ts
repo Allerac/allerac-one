@@ -299,10 +299,10 @@ export interface NewUnitCommandParams {
 }
 
 /**
- * Generates copy-ready bash commands to create and start the Unit on edinburgh.
+ * Generates copy-ready bash commands to create and start the Unit on the host server.
  * Re-validates every parameter so unvalidated strings can never be interpolated.
  */
-export function buildEdinburghCommands(params: NewUnitCommandParams): string {
+export function buildHostUnitCommands(params: NewUnitCommandParams): string {
   const slugErr = validateUnitSlug(params.slug);
   if (slugErr) throw new Error(slugErr);
   if (!isAllowedUnitProfile(params.profile)) throw new Error('Invalid profile.');
