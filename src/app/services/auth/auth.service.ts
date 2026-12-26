@@ -27,6 +27,14 @@ export interface Session {
   created_at: Date;
 }
 
+/**
+ * Compute the SHA-256 hex digest for a raw session token.
+ * Only the digest is persisted in or queried against user_sessions.token.
+ */
+export function hashSessionToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
 export class AuthService {
   private async isFirstRealUser(): Promise<boolean> {
     const result = await pool.query(
@@ -51,6 +59,13 @@ export class AuthService {
   }
 
   /**
+   * Compute the SHA-256 hex digest stored in user_sessions.token.
+   */
+  hashSessionToken(token: string): string {
+    return hashSessionToken(token);
+  }
+
+  /**
    * Generate a cryptographically secure session token
    */
   generateSessionToken(): string {
@@ -65,10 +80,11 @@ export class AuthService {
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + SESSION_EXPIRY_DAYS);
 
+    const tokenHash = hashSessionToken(token);
     await pool.query(
       `INSERT INTO user_sessions (user_id, token, expires_at)
        VALUES ($1, $2, $3)`,
-      [userId, token, expiresAt]
+      [userId, tokenHash, expiresAt]
     );
 
     return { token, expiresAt };
@@ -279,7 +295,7 @@ export class AuthService {
          JOIN users u ON s.user_id = u.id
          WHERE s.token = $1 AND s.expires_at > NOW() AND u.is_active = true
            AND u.is_service_account = false`,
-        [token]
+        [hashSessionToken(token)]
       );
 
       if (result.rows.length === 0) {
@@ -316,7 +332,7 @@ export class AuthService {
   async getSessionCreatedAt(token: string, userId: string): Promise<Date | null> {
     const result = await pool.query(
       'SELECT created_at FROM user_sessions WHERE token = $1 AND user_id = $2 AND expires_at > NOW()',
-      [token, userId]
+      [hashSessionToken(token), userId]
     );
     return result.rows[0]?.created_at ? new Date(result.rows[0].created_at) : null;
   }
@@ -328,7 +344,7 @@ export class AuthService {
     try {
       await pool.query(
         'DELETE FROM user_sessions WHERE token = $1',
-        [token]
+        [hashSessionToken(token)]
       );
       return { success: true };
     } catch (error) {

@@ -1,5 +1,6 @@
 import '../../../__tests__/__mocks__/db'; // Import mock first
-import { AuthService, User } from '@/app/services/auth/auth.service';
+import crypto from 'crypto';
+import { AuthService, User, hashSessionToken } from '@/app/services/auth/auth.service';
 import pool from '@/app/clients/db';
 
 jest.mock('bcrypt', () => ({
@@ -553,7 +554,7 @@ describe('AuthService', () => {
       expect(result).toEqual(user);
       expect(mockQuery).toHaveBeenCalledWith(
         expect.stringContaining('JOIN users u ON s.user_id = u.id'),
-        [token]
+        [hashSessionToken(token)]
       );
     });
 
@@ -593,7 +594,7 @@ describe('AuthService', () => {
       expect(result.success).toBe(true);
       expect(mockQuery).toHaveBeenCalledWith(
         expect.stringContaining('DELETE FROM user_sessions WHERE token'),
-        [token]
+        [hashSessionToken(token)]
       );
     });
 
@@ -603,6 +604,49 @@ describe('AuthService', () => {
       const result = await authService.logout('token');
 
       expect(result.success).toBe(false);
+    });
+  });
+
+  describe('session token hashing', () => {
+    it('stores only the SHA-256 hash in user_sessions and returns the raw token', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [] });
+
+      const result = await authService.createSession('user_hash_1');
+      const expectedHash = crypto.createHash('sha256').update(result.token).digest('hex');
+
+      const [, params] = mockQuery.mock.calls[0];
+      expect(params[1]).toBe(expectedHash);
+      expect(params[1]).not.toBe(result.token);
+    });
+
+    it('hashes the token when checking session creation time', async () => {
+      const rawToken = 'raw_session_token_abc';
+      const createdAt = new Date('2026-12-26T10:00:00Z');
+      mockQuery.mockResolvedValueOnce({ rows: [{ created_at: createdAt }] });
+
+      const result = await authService.getSessionCreatedAt(rawToken, 'user_1');
+
+      expect(result).toEqual(createdAt);
+      expect(mockQuery).toHaveBeenCalledWith(
+        expect.stringContaining('SELECT created_at FROM user_sessions WHERE token = $1'),
+        [hashSessionToken(rawToken), 'user_1'],
+      );
+    });
+
+    it('does not authenticate plaintext token rows in user_sessions', async () => {
+      const rawToken = 'legacy_plaintext_session_token';
+      const plaintextStore = new Map<string, { id: string; email: string }>([
+        [rawToken, { id: 'u-legacy', email: 'legacy@example.com' }],
+      ]);
+
+      mockQuery.mockImplementationOnce(async (_sql: string, params: unknown[]) => {
+        const queriedToken = String(params[0]);
+        const row = plaintextStore.get(queriedToken);
+        return { rows: row ? [row] : [] };
+      });
+
+      const user = await authService.validateSession(rawToken);
+      expect(user).toBeNull();
     });
   });
 
