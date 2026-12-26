@@ -180,15 +180,23 @@ fi
 # ------------------------------------------------------------------
 others="$(printf '%s\n' "SELECT count(*) FROM users WHERE email <> 'dev@local.host' AND email NOT LIKE '%@ci.invalid';" | psql_q)"
 [ "$others" = "0" ] || die "The database of Unit '$UNIT' has $others real user(s); refusing to seed test accounts."
+# Session tokens are stored as lowercase SHA-256 hex digests (see
+# hashSessionToken in src/app/services/auth/auth.service.ts). Only the digest
+# is written to user_sessions.token; the raw token is sent in the cookie.
+sha256_hex() {
+    printf '%s' "$1" | sha256sum | cut -d ' ' -f 1
+}
 ADMIN_TOKEN="$(openssl rand -hex 32 2>/dev/null || od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
 USER_TOKEN="$(openssl rand -hex 32 2>/dev/null || od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+ADMIN_TOKEN_HASH="$(sha256_hex "$ADMIN_TOKEN")"
+USER_TOKEN_HASH="$(sha256_hex "$USER_TOKEN")"
 seed="$(psql_q <<SQL
 INSERT INTO users (email, name, is_admin, is_active) VALUES
   ('ci-admin@ci.invalid', 'CI Admin', true, true),
   ('ci-user@ci.invalid',  'CI User',  false, true)
 ON CONFLICT (email) DO UPDATE SET is_admin = EXCLUDED.is_admin, is_active = true;
 INSERT INTO user_sessions (user_id, token, expires_at)
-  SELECT id, CASE WHEN is_admin THEN '${ADMIN_TOKEN}' ELSE '${USER_TOKEN}' END, NOW() + INTERVAL '1 hour'
+  SELECT id, CASE WHEN is_admin THEN '${ADMIN_TOKEN_HASH}' ELSE '${USER_TOKEN_HASH}' END, NOW() + INTERVAL '1 hour'
   FROM users WHERE email IN ('ci-admin@ci.invalid', 'ci-user@ci.invalid');
 SELECT id FROM users WHERE email = 'ci-admin@ci.invalid';
 SQL

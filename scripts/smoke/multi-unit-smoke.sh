@@ -109,6 +109,12 @@ rand_hex() {
     if command -v openssl >/dev/null; then openssl rand -hex 32
     else od -An -tx1 -N32 /dev/urandom | tr -d ' \n'; fi
 }
+# Session tokens are stored as lowercase SHA-256 hex digests (see
+# hashSessionToken in src/app/services/auth/auth.service.ts). Only the digest
+# is written to user_sessions.token; the raw token is sent in the cookie.
+sha256_hex() {
+    printf '%s' "$1" | sha256sum | cut -d ' ' -f 1
+}
 port_in_use() {
     if command -v ss >/dev/null; then
         ss -ltnH 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]$1\$"
@@ -305,6 +311,7 @@ code="$(http_code -X POST -H 'Content-Type: application/json' -d '{"command":"id
 # 5. Admin session created directly in the throwaway database
 # ------------------------------------------------------------------
 TOKEN="$(rand_hex)"
+TOKEN_HASH="$(sha256_hex "$TOKEN")"
 psql_out="$(dc exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -v ON_ERROR_STOP=1 -qtA -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<SQL 2>&1 || true
 WITH u AS (
   INSERT INTO users (email, name, is_admin, is_active)
@@ -312,7 +319,7 @@ WITH u AS (
   RETURNING id
 )
 INSERT INTO user_sessions (user_id, token, expires_at)
-SELECT id, '${TOKEN}', NOW() + INTERVAL '1 hour' FROM u
+SELECT id, '${TOKEN_HASH}', NOW() + INTERVAL '1 hour' FROM u
 RETURNING user_id;
 SQL
 )"
