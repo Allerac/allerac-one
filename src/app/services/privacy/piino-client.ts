@@ -101,10 +101,43 @@ export function parsePiinoCountryPacks(raw: string | undefined): string[] {
   return packs.length > 0 ? packs : [...DEFAULT_PIINO_COUNTRY_PACKS];
 }
 
+export const DEFAULT_PIINO_RETRY_AFTER_SECONDS = 30;
+const MAX_PIINO_RETRY_AFTER_SECONDS = 3600;
+
+/**
+ * Accepts only absolute http: or https: PIINO_URL values.
+ * Invalid URLs and other schemes are treated as unconfigured (fail-closed).
+ */
+export function resolvePiinoBaseUrl(raw: string | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  return trimmed.replace(/\/+$/, '');
+}
+
 function resolveBaseUrl(env: Record<string, string | undefined>): string | null {
-  const raw = env.PIINO_URL?.trim();
-  if (!raw) return null;
-  return raw.replace(/\/+$/, '');
+  return resolvePiinoBaseUrl(env.PIINO_URL);
+}
+
+/**
+ * Safe Retry-After value for the external-LLM fail-closed 503.
+ * Forwards a bounded positive integer from PIIno when present; otherwise 30.
+ */
+export function piinoRetryAfterHeader(retryAfter?: string | null): string {
+  const trimmed = retryAfter?.trim();
+  if (trimmed && /^\d+$/.test(trimmed)) {
+    const seconds = Number.parseInt(trimmed, 10);
+    if (Number.isSafeInteger(seconds) && seconds >= 1 && seconds <= MAX_PIINO_RETRY_AFTER_SECONDS) {
+      return String(seconds);
+    }
+  }
+  return String(DEFAULT_PIINO_RETRY_AFTER_SECONDS);
 }
 
 function resolveApiKey(env: Record<string, string | undefined>): string | null {
@@ -163,6 +196,7 @@ export async function pseudonymizeText(
       },
       body: JSON.stringify(payload),
       signal: controller.signal,
+      redirect: 'error',
     });
   } catch (error: unknown) {
     if (error instanceof Error && error.name === 'AbortError') {
@@ -234,6 +268,7 @@ export async function checkPiinoReadiness(
     const response = await fetch(`${baseUrl}/readyz`, {
       method: 'GET',
       signal: controller.signal,
+      redirect: 'error',
     });
     return {
       ok: response.status === 200,

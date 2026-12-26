@@ -224,12 +224,33 @@ describe('POST /api/v1/conversations/[id]/messages — PIIno integration', () =>
     );
 
     expect(res.status).toBe(503);
+    expect(res.headers.get('Retry-After')).toBe('30');
     expect(await res.json()).toEqual({
       error: 'service_unavailable',
       message: 'Privacy protection service is temporarily unavailable. Please try again shortly.',
     });
     expect(mockExecute).not.toHaveBeenCalled();
     expect(chat().saveMessage).not.toHaveBeenCalled();
+  });
+
+  it('forwards a bounded PIIno Retry-After value on the external-LLM 503', async () => {
+    process.env.ALLERAC_V1_PIINO_ENABLED = 'true';
+    mockPseudonymize.mockRejectedValue(
+      new PiinoUnavailableError('PIIno service returned HTTP 429', {
+        code: 'http_error',
+        status: 429,
+        retryAfter: '12',
+      }),
+    );
+
+    const res = await sendMessage(
+      makeRequest({ message: 'My CPF is 123.456.789-00' }),
+      routeContext,
+    );
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get('Retry-After')).toBe('12');
+    expect(mockExecute).not.toHaveBeenCalled();
   });
 
   it('masks public-domain user messages for local Ollama when PIIno succeeds', async () => {

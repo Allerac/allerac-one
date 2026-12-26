@@ -9,7 +9,9 @@ import {
   parsePiinoCountryPacks,
   parsePiinoTimeoutMs,
   PiinoUnavailableError,
+  piinoRetryAfterHeader,
   pseudonymizeText,
+  resolvePiinoBaseUrl,
 } from '@/app/services/privacy/piino-client';
 
 const originalFetch = global.fetch;
@@ -281,6 +283,73 @@ describe('piino-client', () => {
         ok: false,
         status: null,
       });
+    });
+  });
+
+  describe('PIINO_URL scheme validation', () => {
+    it('accepts http and https URLs and strips trailing slashes', () => {
+      expect(resolvePiinoBaseUrl('http://piino:8080/')).toBe('http://piino:8080');
+      expect(resolvePiinoBaseUrl('https://piino.internal:8443')).toBe('https://piino.internal:8443');
+    });
+
+    it('rejects invalid URLs and non-http(s) schemes fail-closed', async () => {
+      expect(resolvePiinoBaseUrl(undefined)).toBeNull();
+      expect(resolvePiinoBaseUrl('not a url')).toBeNull();
+      expect(resolvePiinoBaseUrl('file:///etc/passwd')).toBeNull();
+      expect(resolvePiinoBaseUrl('ftp://piino:8080')).toBeNull();
+      expect(resolvePiinoBaseUrl('javascript:alert(1)')).toBeNull();
+
+      const mockFetch = jest.fn();
+      global.fetch = mockFetch as unknown as typeof fetch;
+      await expect(pseudonymizeText(
+        { text: 'hello' },
+        { PIINO_URL: 'file:///tmp/piino', PIINO_API_KEY: 'test-key' },
+      )).rejects.toMatchObject({ name: 'PiinoUnavailableError', code: 'unconfigured' });
+      await expect(pseudonymizeText(
+        { text: 'hello' },
+        { PIINO_URL: 'ftp://piino:8080', PIINO_API_KEY: 'test-key' },
+      )).rejects.toMatchObject({ name: 'PiinoUnavailableError', code: 'unconfigured' });
+      expect(mockFetch).not.toHaveBeenCalled();
+
+      await expect(checkPiinoReadiness({ PIINO_URL: 'file:///tmp/piino' })).resolves.toEqual({
+        ok: false,
+        status: null,
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('redirect handling', () => {
+    it('sets redirect: error on pseudonymize and readiness requests', async () => {
+      const mockFetch = jest.fn().mockResolvedValue({
+        status: 200,
+        ok: true,
+        headers: new Headers(),
+        json: async () => ({ text: 'masked' }),
+      });
+      global.fetch = mockFetch as unknown as typeof fetch;
+
+      await pseudonymizeText(
+        { text: 'hello' },
+        { PIINO_URL: 'http://piino:8080', PIINO_API_KEY: 'test-key' },
+      );
+      expect(mockFetch.mock.calls[0][1]).toEqual(expect.objectContaining({ redirect: 'error' }));
+
+      mockFetch.mockResolvedValue({ status: 200, ok: true });
+      await checkPiinoReadiness({ PIINO_URL: 'http://piino:8080' });
+      expect(mockFetch.mock.calls[1][1]).toEqual(expect.objectContaining({ redirect: 'error' }));
+    });
+  });
+
+  describe('piinoRetryAfterHeader', () => {
+    it('returns a bounded positive integer or the default of 30', () => {
+      expect(piinoRetryAfterHeader(undefined)).toBe('30');
+      expect(piinoRetryAfterHeader('12')).toBe('12');
+      expect(piinoRetryAfterHeader(' 8 ')).toBe('8');
+      expect(piinoRetryAfterHeader('0')).toBe('30');
+      expect(piinoRetryAfterHeader('-3')).toBe('30');
+      expect(piinoRetryAfterHeader('99999')).toBe('30');
+      expect(piinoRetryAfterHeader('Wed, 21 Oct 2015 07:28:00 GMT')).toBe('30');
     });
   });
 });

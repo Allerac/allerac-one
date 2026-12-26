@@ -45,6 +45,7 @@ import {
 import {
   isExternalLlmProvider,
   isPiinoEnabled,
+  piinoRetryAfterHeader,
   PiinoUnavailableError,
   pseudonymizeText,
   REDACTION_UNAVAILABLE_PLACEHOLDER,
@@ -380,12 +381,15 @@ async function postMessage(request: Request, context: RouteContext, budget: Budg
             domain,
             reason,
           );
+          const retryAfter = piinoError instanceof PiinoUnavailableError
+            ? piinoRetryAfterHeader(piinoError.retryAfter)
+            : piinoRetryAfterHeader();
           return Response.json(
             {
               error: 'service_unavailable',
               message: 'Privacy protection service is temporarily unavailable. Please try again shortly.',
             },
-            { status: 503 },
+            { status: 503, headers: { 'Retry-After': retryAfter } },
           );
         }
 
