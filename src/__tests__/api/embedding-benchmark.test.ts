@@ -13,10 +13,14 @@ jest.mock('@/app/services/benchmark/embedding-benchmark.service', () => ({
   listEmbeddingBenchmarkModels: jest.fn(),
   runEmbeddingBenchmark: jest.fn(),
 }));
-jest.mock('@/app/lib/operation-limiter', () => ({
-  acquireOperationLimit: jest.fn(),
-  operationLimitResponse: jest.fn(),
-}));
+jest.mock('@/app/lib/operation-limiter', () => {
+  const acquireOperationLimit = jest.fn();
+  return {
+    acquireOperationLimit,
+    acquireOperationLimitAsync: jest.fn(async (...args: unknown[]) => acquireOperationLimit(...args)),
+    operationLimitResponse: jest.fn(),
+  };
+});
 
 const apiUser = {
   id: 'admin-a',
