@@ -1,3 +1,8 @@
+import {
+  acquireRedisRateLimit,
+  resetRedisRateLimit,
+} from './redis-rate-limit-store';
+
 export type ExpensiveOperation =
   | 'chat'
   | 'public-chat'
@@ -362,6 +367,101 @@ export function acquireOperationLimit(
       },
     },
   };
+}
+
+
+/**
+ * Acquires a rate/concurrency limit slot using the distributed Redis store when
+ * REDIS_URL is configured, falling back to the isolated bounded in-memory maps
+ * if Redis is not configured or temporarily unreachable.
+ */
+export async function acquireOperationLimitAsync(
+  operation: ExpensiveOperation,
+  userId: string,
+  now = Date.now(),
+  override?: OperationLimitOverride,
+): Promise<OperationLimitResult> {
+  const limit = applyOverride(getLimit(operation), override);
+  const subject = limit.scope === 'global' ? 'global' : userId;
+  const category = categoryForOperation(operation);
+
+  const redisResult = await acquireRedisRateLimit({
+    category,
+    operation,
+    subject,
+    requests: limit.requests,
+    windowMs: limit.windowMs,
+    concurrency: limit.concurrency,
+  });
+
+  if (!redisResult) {
+    return acquireOperationLimit(operation, userId, now, override);
+  }
+
+  const resetSeconds = Math.max(1, Math.ceil(redisResult.ttlMs / 1_000));
+
+  if (!redisResult.allowed) {
+    if (redisResult.reason === 'concurrency') {
+      return {
+        allowed: false,
+        reason: 'concurrency',
+        retryAfterSeconds: 5,
+        headers: {
+          ...limitHeaders(limit, limit.requests - redisResult.count, resetSeconds),
+          'Retry-After': '5',
+        },
+      };
+    }
+
+    return {
+      allowed: false,
+      reason: 'rate',
+      retryAfterSeconds: resetSeconds,
+      headers: {
+        ...limitHeaders(limit, 0, resetSeconds),
+        'Retry-After': String(resetSeconds),
+      },
+    };
+  }
+
+  return {
+    allowed: true,
+    headers: limitHeaders(
+      limit,
+      limit.requests - redisResult.count,
+      resetSeconds,
+    ),
+    lease: {
+      release() {
+        redisResult.release();
+      },
+    },
+  };
+}
+
+/**
+ * Clears the in-memory rate-limit counter for a specific operation/subject.
+ */
+export function resetOperationLimit(operation: ExpensiveOperation, userId: string): void {
+  const limit = getLimit(operation);
+  const subject = limit.scope === 'global' ? 'global' : userId;
+  const key = `${operation}:${subject}`;
+  categoryStore(operation).entries.delete(key);
+}
+
+/**
+ * Clears both the in-memory and distributed Redis rate-limit counters for a
+ * specific operation/subject (for example, resetting an email login bucket on
+ * successful authentication).
+ */
+export async function resetOperationLimitAsync(
+  operation: ExpensiveOperation,
+  userId: string,
+): Promise<void> {
+  resetOperationLimit(operation, userId);
+  const limit = getLimit(operation);
+  const subject = limit.scope === 'global' ? 'global' : userId;
+  await resetRedisRateLimit(categoryForOperation(operation), operation, subject);
 }
 
 export interface OperationLimitStatus {

@@ -1,4 +1,4 @@
-import { acquireOperationLimit, operationLimitResponse } from '@/app/lib/operation-limiter';
+import { acquireOperationLimitAsync, operationLimitResponse } from '@/app/lib/operation-limiter';
 import { pairingService } from '@/federation/pairing.instance';
 import { pairingCompleteSchema } from '@/federation/peer-client';
 import { federationErrorResponse, readJson } from '../../../../_lib/federation';
@@ -8,7 +8,7 @@ type Context = { params: Promise<{ id: string }> };
 
 /** The responder finishes a pairing we initiated. Authenticated by the one-time pairing secret. */
 export async function POST(request: Request, context: Context): Promise<Response> {
-  const limit = acquireOperationLimit('federation-pairing', 'global');
+  const limit = await acquireOperationLimitAsync('federation-pairing', 'global');
   if (!limit.allowed) return operationLimitResponse(limit);
   try {
     const { id } = await context.params;

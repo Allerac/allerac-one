@@ -73,7 +73,8 @@ jest.mock('@/app/services/user/user-settings.service', () => ({
 
 jest.mock('@/app/lib/operation-limiter', () => {
   (globalThis as unknown as { __s0ChatService?: MockChatService; __s0Limit?: jest.Mock; __s0DomainSettings?: DomainSettings }).__s0Limit = jest.fn();
-  return { acquireOperationLimit: (...args: unknown[]) => (globalThis as unknown as { __s0ChatService?: MockChatService; __s0Limit?: jest.Mock; __s0DomainSettings?: DomainSettings }).__s0Limit!(...args) };
+  const callLimit = (...args: unknown[]) => (globalThis as unknown as { __s0ChatService?: MockChatService; __s0Limit?: jest.Mock; __s0DomainSettings?: DomainSettings }).__s0Limit!(...args);
+  return { acquireOperationLimit: callLimit, acquireOperationLimitAsync: async (...args: unknown[]) => callLimit(...args) };
 });
 
 jest.mock('@/app/services/domains/domain-rate-limit-settings.service', () => {

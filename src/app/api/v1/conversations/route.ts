@@ -5,7 +5,7 @@ import { requireApiUser } from '../_lib/auth';
 import { conversationDto } from '../_lib/conversations';
 import { attributeConversation, currentKeyAttribution, runWithKeyAttribution } from '@/app/lib/v1-attribution';
 import { apiAuthError, apiData, apiError, apiInternalError } from '../_lib/responses';
-import { acquireOperationLimit } from '@/app/lib/operation-limiter';
+import { acquireOperationLimitAsync, type OperationLimitResult } from '@/app/lib/operation-limiter';
 import { extractClientIp } from '@/app/lib/client-ip';
 
 const chatService = new ChatService();
@@ -46,8 +46,8 @@ export async function POST(request: Request): Promise<Response> {
 }
 
 async function createConversation(request: Request): Promise<Response> {
-  let keyLimitResult: ReturnType<typeof acquireOperationLimit> | null = null;
-  let ipLimitResult: ReturnType<typeof acquireOperationLimit> | null = null;
+  let keyLimitResult: OperationLimitResult | null = null;
+  let ipLimitResult: OperationLimitResult | null = null;
   try {
     const user = await requireApiUser('chat:write', request);
     const parsed = createConversationSchema.safeParse(await request.json());
@@ -63,7 +63,7 @@ async function createConversation(request: Request): Promise<Response> {
 
     const apiKeyId = user.apiKeyId ?? currentKeyAttribution()?.apiKeyId ?? null;
     const rateSubject = apiKeyId ? `key:${apiKeyId}` : user.id;
-    keyLimitResult = acquireOperationLimit('conversation-create', rateSubject);
+    keyLimitResult = await acquireOperationLimitAsync('conversation-create', rateSubject);
     if (!keyLimitResult.allowed) {
       const code = keyLimitResult.reason === 'concurrency' ? 'concurrency_limited' : 'rate_limited';
       const message = keyLimitResult.reason === 'concurrency'
@@ -83,7 +83,7 @@ async function createConversation(request: Request): Promise<Response> {
 
     const clientIp = extractClientIp(request.headers);
     if (clientIp) {
-      ipLimitResult = acquireOperationLimit('conversation-create-ip', `ip:${domainSlug}:${clientIp}`);
+      ipLimitResult = await acquireOperationLimitAsync('conversation-create-ip', `ip:${domainSlug}:${clientIp}`);
       if (!ipLimitResult.allowed) {
         const code = ipLimitResult.reason === 'concurrency' ? 'concurrency_limited' : 'rate_limited';
         const message = ipLimitResult.reason === 'concurrency'

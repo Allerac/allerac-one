@@ -1,6 +1,6 @@
 /** Default, DB-backed AgentsService wiring for the inbound federation routes. */
 import pool from '@/app/clients/db';
-import { acquireOperationLimit } from '@/app/lib/operation-limiter';
+import { acquireOperationLimitAsync } from '@/app/lib/operation-limiter';
 import { assertDomainAccess } from '@/app/lib/domain-access-check';
 import { getOrCreatePrimaryConversation, insertTopicMarker } from '@/app/services/chat/primary-conversation';
 import { executeChatMessage } from '@/app/services/chat/chat-execution.service';
@@ -38,7 +38,7 @@ async function configuredProviders(userId: string): Promise<Set<ResolvedProvider
 export const agentsService = new AgentsService({
   store: peerRepository,
   audit: federationAuditRepository,
-  acquire: (operation, subject) => acquireOperationLimit(operation, subject),
+  acquire: (operation, subject) => acquireOperationLimitAsync(operation, subject),
   loadProfile: loadUnitProfile,
   dedupe: askDedupeRepository,
   runtime: {

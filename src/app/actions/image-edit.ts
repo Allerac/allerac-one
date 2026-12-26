@@ -4,7 +4,7 @@ import { SystemSettingsService } from '@/app/services/system/system-settings.ser
 import { UserSettingsService } from '@/app/services/user/user-settings.service';
 import { assertDomainAccess, requireCurrentUser } from '@/app/lib/auth-session';
 import sharp from 'sharp';
-import { acquireOperationLimit } from '@/app/lib/operation-limiter';
+import { acquireOperationLimitAsync } from '@/app/lib/operation-limiter';
 import {
   CreditAccountBlockedError,
   CreditService,
@@ -298,7 +298,7 @@ export async function editProductImage(
       return { success: false, error: 'Entrada de imagem inválida' };
     }
 
-    const limitResult = acquireOperationLimit('image-edit', user.id);
+    const limitResult = await acquireOperationLimitAsync('image-edit', user.id);
     if (!limitResult.allowed) {
       return {
         success: false,

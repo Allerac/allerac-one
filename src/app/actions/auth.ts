@@ -2,7 +2,7 @@
 
 import { homePathFor } from '@/app/lib/home-path';
 import { cookies, headers } from 'next/headers';
-import { acquireOperationLimit } from '@/app/lib/operation-limiter';
+import { acquireOperationLimitAsync, resetOperationLimitAsync } from '@/app/lib/operation-limiter';
 import { extractClientIp } from '@/app/lib/client-ip';
 import { AuthService, User } from '@/app/services/auth/auth.service';
 import { SystemSettingsService } from '@/app/services/system/system-settings.service';
@@ -179,11 +179,11 @@ export async function login(
 
   const normalizedEmail = email.trim().toLowerCase();
   const clientIp = await getRequestClientIp();
-  const emailLimit = acquireOperationLimit('auth-login', `email:${normalizedEmail}`);
+  const emailLimit = await acquireOperationLimitAsync('auth-login', `email:${normalizedEmail}`);
   if (!emailLimit.allowed) {
     return { success: false, error: 'Too many login attempts. Please try again later.' };
   }
-  const ipLimit = clientIp ? acquireOperationLimit('auth-login', `ip:${clientIp}`) : null;
+  const ipLimit = clientIp ? await acquireOperationLimitAsync('auth-login', `ip:${clientIp}`) : null;
   if (ipLimit && !ipLimit.allowed) {
     emailLimit.lease.release();
     return { success: false, error: 'Too many login attempts. Please try again later.' };
@@ -200,6 +200,10 @@ export async function login(
   if (!result.success) {
     return { success: false, needsMigration: result.needsMigration, error: result.error };
   }
+
+  // Reset the per-email login limiter after a successful authentication so
+  // prior typos do not accumulate into a lockout for a legitimate user.
+  await resetOperationLimitAsync('auth-login', `email:${normalizedEmail}`);
 
   // Set session cookie
   const cookieStore = await cookies();
@@ -237,11 +241,11 @@ export async function migratePassword(
 
   const normalizedEmail = email.trim().toLowerCase();
   const clientIp = await getRequestClientIp();
-  const emailLimit = acquireOperationLimit('auth-migrate', `email:${normalizedEmail}`);
+  const emailLimit = await acquireOperationLimitAsync('auth-migrate', `email:${normalizedEmail}`);
   if (!emailLimit.allowed) {
     return { success: false, error: 'Too many password migration attempts. Please try again later.' };
   }
-  const ipLimit = clientIp ? acquireOperationLimit('auth-migrate', `ip:${clientIp}`) : null;
+  const ipLimit = clientIp ? await acquireOperationLimitAsync('auth-migrate', `ip:${clientIp}`) : null;
   if (ipLimit && !ipLimit.allowed) {
     emailLimit.lease.release();
     return { success: false, error: 'Too many password migration attempts. Please try again later.' };

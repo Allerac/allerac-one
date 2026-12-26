@@ -50,7 +50,7 @@ import {
 } from '@/app/services/chat/chat-runtime-context';
 import { processChatImages } from '@/app/services/chat/chat-image-processor';
 import {
-  acquireOperationLimit,
+  acquireOperationLimitAsync,
   operationLimitResponse,
 } from '@/app/lib/operation-limiter';
 import { describeModel, NoChatModelError, resolveChatModel, type ResolvedChatModel } from '@/app/services/llm/chat-model-resolver';
@@ -177,7 +177,7 @@ export async function POST(request: Request): Promise<Response> {
     }
   }
 
-  const limitResult = acquireOperationLimit('chat', userId);
+  const limitResult = await acquireOperationLimitAsync('chat', userId);
   if (!limitResult.allowed) {
     return operationLimitResponse(limitResult);
   }

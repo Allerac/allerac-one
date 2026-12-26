@@ -26,7 +26,7 @@ import {
   type NormalizedUsage,
 } from '@/app/services/llm/usage';
 import {
-  acquireOperationLimit,
+  acquireOperationLimitAsync,
   operationLimitResponse,
 } from '@/app/lib/operation-limiter';
 
@@ -317,7 +317,7 @@ export async function POST(request: Request) {
     return Response.json({ error: `API key for ${provider} is not configured` }, { status: 422 });
   }
 
-  const limitResult = acquireOperationLimit('benchmark', userId);
+  const limitResult = await acquireOperationLimitAsync('benchmark', userId);
   if (!limitResult.allowed) {
     return operationLimitResponse(limitResult);
   }

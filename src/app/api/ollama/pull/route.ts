@@ -6,7 +6,7 @@ import {
   UnauthorizedError,
 } from '@/app/lib/auth-session';
 import {
-  acquireOperationLimit,
+  acquireOperationLimitAsync,
   operationLimitResponse,
 } from '@/app/lib/operation-limiter';
 
@@ -26,7 +26,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid model ID' }, { status: 400 });
     }
 
-    const limitResult = acquireOperationLimit('model-download', user.id);
+    const limitResult = await acquireOperationLimitAsync('model-download', user.id);
     if (!limitResult.allowed) {
       return operationLimitResponse(limitResult);
     }

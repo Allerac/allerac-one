@@ -75,6 +75,7 @@ jest.mock('@/app/services/user/user-settings.service', () => ({
 
 jest.mock('@/app/lib/operation-limiter', () => ({
   acquireOperationLimit: jest.fn(() => ({ allowed: true, lease: { release: jest.fn() }, headers: {} })),
+  acquireOperationLimitAsync: jest.fn(async () => ({ allowed: true, lease: { release: jest.fn() }, headers: {} })),
 }));
 
 jest.mock('@/app/services/domains/domain-rate-limit-settings.service', () => {

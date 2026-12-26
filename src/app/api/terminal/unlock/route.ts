@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { authenticationErrorResponse, ForbiddenError, requireCurrentUser } from '@/app/lib/auth-session';
 import { availableTerminalProviders } from '@/app/lib/unit-terminal';
-import { acquireOperationLimit } from '@/app/lib/operation-limiter';
+import { acquireOperationLimitAsync } from '@/app/lib/operation-limiter';
 import { isPrehashedPassword } from '@/app/lib/password-prehash';
 import {
   checkTerminalUnlock, currentSessionToken, grantTerminalUnlock, revokeTerminalUnlock, TERMINAL_RECENT_SIGN_IN_MS,
@@ -39,7 +39,7 @@ async function handle(request: Request) {
     try { body = unlockSchema.safeParse(JSON.parse(text || '{}')); } catch { return failure('invalid_request', 'Invalid request', 400); }
     if (!body.success || (body.data.password !== undefined && !isPrehashedPassword(body.data.password))) return failure('invalid_request', 'Invalid request', 400);
 
-    const limit = acquireOperationLimit('terminal-unlock', user.id);
+    const limit = await acquireOperationLimitAsync('terminal-unlock', user.id);
     if (!limit.allowed) return failure('rate_limited', 'Too many attempts. Try again later.', 429, limit.headers);
     try {
       const auth = new AuthService();

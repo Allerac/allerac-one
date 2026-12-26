@@ -1,4 +1,4 @@
-import { acquireOperationLimit, operationLimitResponse } from '@/app/lib/operation-limiter';
+import { acquireOperationLimitAsync, operationLimitResponse } from '@/app/lib/operation-limiter';
 import { isPairingAccepted } from '@/federation/manifest';
 import { pairingService } from '@/federation/pairing.instance';
 import { pairingRequestSchema } from '@/federation/peer-client';
@@ -13,7 +13,7 @@ import { apiData, apiError } from '../../_lib/responses';
 export async function POST(request: Request): Promise<Response> {
   if (!isPairingAccepted()) return apiError('not_found', 'Not found', 404);
 
-  const limit = acquireOperationLimit('federation-pairing', 'global');
+  const limit = await acquireOperationLimitAsync('federation-pairing', 'global');
   if (!limit.allowed) return operationLimitResponse(limit);
   try {
     const parsed = pairingRequestSchema.safeParse(await readJson(request));

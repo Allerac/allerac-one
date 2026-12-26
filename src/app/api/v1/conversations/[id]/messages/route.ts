@@ -24,7 +24,7 @@ import {
   executeChatMessage,
 } from '@/app/services/chat/chat-execution.service';
 import { ChatProviderConfigurationError } from '@/app/services/chat/chat-runtime-context';
-import { acquireOperationLimit } from '@/app/lib/operation-limiter';
+import { acquireOperationLimitAsync, type OperationLimitResult } from '@/app/lib/operation-limiter';
 import { extractClientIp } from '@/app/lib/client-ip';
 import { findModel, NoChatModelError, resolveChatModel } from '@/app/services/llm/chat-model-resolver';
 import { PUBLIC_DOMAINS } from '@/app/services/chat/chat-tool-registry';
@@ -117,11 +117,11 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
 }
 
 async function postMessage(request: Request, context: RouteContext, budget: BudgetContext): Promise<Response> {
-  let limitResult: ReturnType<typeof acquireOperationLimit> | null = null;
+  let limitResult: OperationLimitResult | null = null;
   let limitDomain: string | null = null;
   let limitLocale: string | undefined;
-  let publicLimitResult: ReturnType<typeof acquireOperationLimit> | null = null;
-  let ipLimitResult: ReturnType<typeof acquireOperationLimit> | null = null;
+  let publicLimitResult: OperationLimitResult | null = null;
+  let ipLimitResult: OperationLimitResult | null = null;
   try {
     const user = await requireApiUser('chat:write', request);
     const { id } = await context.params;
@@ -210,7 +210,7 @@ async function postMessage(request: Request, context: RouteContext, budget: Budg
 
     const apiKeyId = user.apiKeyId ?? currentKeyAttribution()?.apiKeyId ?? null;
     const chatRateSubject = apiKeyId ? `key:${apiKeyId}` : user.id;
-    limitResult = acquireOperationLimit('chat', chatRateSubject);
+    limitResult = await acquireOperationLimitAsync('chat', chatRateSubject);
     if (!limitResult.allowed) {
       const code = limitResult.reason === 'concurrency' ? 'concurrency_limited' : 'rate_limited';
       const message = limitResult.reason === 'concurrency'
@@ -230,7 +230,7 @@ async function postMessage(request: Request, context: RouteContext, budget: Budg
 
     const clientIp = extractClientIp(request.headers);
     if (isPublicDomain && clientIp) {
-      ipLimitResult = acquireOperationLimit('public-chat-ip', `ip:${domain}:${clientIp}`);
+      ipLimitResult = await acquireOperationLimitAsync('public-chat-ip', `ip:${domain}:${clientIp}`);
       if (!ipLimitResult.allowed) {
         const code = ipLimitResult.reason === 'concurrency' ? 'concurrency_limited' : 'rate_limited';
         const message = ipLimitResult.reason === 'concurrency'
@@ -256,7 +256,7 @@ async function postMessage(request: Request, context: RouteContext, budget: Budg
     if (isPublicDomain) {
       domainRateLimitSettings = await domainRateLimitSettingsService.get(domain);
       const override = domainRateLimitSettingsService.toOverride(domainRateLimitSettings);
-      publicLimitResult = acquireOperationLimit('public-chat', user.id, Date.now(), override);
+      publicLimitResult = await acquireOperationLimitAsync('public-chat', user.id, Date.now(), override);
       if (!publicLimitResult.allowed) {
         // `finally` below releases the already-acquired 'chat' lease.
         return Response.json(

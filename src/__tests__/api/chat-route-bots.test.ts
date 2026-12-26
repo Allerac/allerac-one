@@ -23,6 +23,7 @@ jest.mock('@/app/services/llm/chat-model-resolver', () => ({
 }));
 jest.mock('@/app/lib/operation-limiter', () => ({
   acquireOperationLimit: jest.fn(() => ({ allowed: true, headers: {}, lease: { release: jest.fn() } })),
+  acquireOperationLimitAsync: jest.fn(async () => ({ allowed: true, headers: {}, lease: { release: jest.fn() } })),
   operationLimitResponse: jest.fn(),
 }));
 jest.mock('@/app/services/database/chat.service', () => ({

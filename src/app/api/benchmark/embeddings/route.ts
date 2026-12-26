@@ -11,7 +11,7 @@ import {
   runEmbeddingBenchmark,
 } from '@/app/services/benchmark/embedding-benchmark.service';
 import {
-  acquireOperationLimit,
+  acquireOperationLimitAsync,
   operationLimitResponse,
 } from '@/app/lib/operation-limiter';
 
@@ -38,7 +38,7 @@ export async function POST(request: Request): Promise<Response> {
       return apiError('validation_error', 'Invalid embedding benchmark request', 400, parsed.error.flatten());
     }
 
-    const limit = acquireOperationLimit('benchmark', user.id);
+    const limit = await acquireOperationLimitAsync('benchmark', user.id);
     if (!limit.allowed) return operationLimitResponse(limit);
 
     try {

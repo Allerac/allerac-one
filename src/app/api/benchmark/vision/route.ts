@@ -24,7 +24,7 @@ import {
 } from '@/app/services/llm/usage';
 import * as metricActions from '@/app/actions/metrics';
 import {
-  acquireOperationLimit,
+  acquireOperationLimitAsync,
   operationLimitResponse,
 } from '@/app/lib/operation-limiter';
 
@@ -329,7 +329,7 @@ export async function POST(request: Request) {
   const anthropicToken = settings?.anthropic_api_key || '';
   const openaiToken = settings?.openai_api_key || '';
 
-  const limitResult = acquireOperationLimit('benchmark', user.id);
+  const limitResult = await acquireOperationLimitAsync('benchmark', user.id);
   if (!limitResult.allowed) {
     return operationLimitResponse(limitResult);
   }

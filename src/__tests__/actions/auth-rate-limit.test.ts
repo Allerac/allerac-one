@@ -116,4 +116,45 @@ describe('auth action rate limiting', () => {
     expect(r3).toEqual({ success: false, error: 'Too many login attempts. Please try again later.' });
     expect(mockLogin).toHaveBeenCalledTimes(2);
   });
+
+  it('resets the per-email login counter after a successful login', async () => {
+    delete process.env.ALLERAC_TRUSTED_PROXY;
+    // Limit is 2 per email in this suite.
+    // 1st attempt fails, 2nd attempt succeeds -> counter should reset.
+    mockLogin
+      .mockResolvedValueOnce({ success: false, error: 'Invalid email or password' })
+      .mockResolvedValueOnce({
+        success: true,
+        user: {
+          id: 'u-1',
+          email: 'valid@example.com',
+          name: 'Valid User',
+          is_admin: false,
+          created_at: new Date(),
+        },
+        session: {
+          token: 'raw-session-token',
+          expiresAt: new Date(Date.now() + 86_400_000),
+        },
+      })
+      .mockResolvedValueOnce({ success: false, error: 'Invalid email or password' })
+      .mockResolvedValueOnce({ success: false, error: 'Invalid email or password' });
+
+    const r1 = await login('valid@example.com', prehash);
+    expect(r1.success).toBe(false);
+
+    const r2 = await login('valid@example.com', prehash);
+    expect(r2.success).toBe(true);
+
+    // Because the counter reset on success, two more attempts are allowed before throttling.
+    const r3 = await login('valid@example.com', prehash);
+    const r4 = await login('valid@example.com', prehash);
+    expect(r3).toEqual({ success: false, error: 'Invalid email or password' });
+    expect(r4).toEqual({ success: false, error: 'Invalid email or password' });
+
+    // 3rd failed attempt after reset is throttled.
+    const r5 = await login('valid@example.com', prehash);
+    expect(r5).toEqual({ success: false, error: 'Too many login attempts. Please try again later.' });
+    expect(mockLogin).toHaveBeenCalledTimes(4);
+  });
 });
