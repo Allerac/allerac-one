@@ -789,3 +789,46 @@
   word-break: break-word;
   overflow-y: auto;
 }
+
+/* New unit responsive helpers */
+.v1-new-unit-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.v1-new-unit-handoff {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.v1-new-unit-commands > .v1-card {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.v1-section-disabled {
+  opacity: 0.55;
+}
+
+.v1-error-text {
+  color: #a00;
+}
+
+.v1-btn-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+@media (max-width: 900px) {
+  .v1-new-unit-commands {
+    flex-direction: column;
+  }
+  .v1-new-unit-grid,
+  .v1-new-unit-handoff {
+    grid-template-columns: 1fr;
+  }
+}

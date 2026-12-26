@@ -133,6 +133,18 @@ export default function V1Desktop({ data, clippyEnabled = false }: { data: V1Des
             <span style={labelStyle}>{app.label}</span>
           </button>
         ))}
+        {data.newUnitEnabled && (
+          <button
+            type="button"
+            data-testid="v1-app-new-unit"
+            onClick={() => openPage('/new-unit')}
+            title="New unit — click to open"
+            style={iconButton}
+          >
+            <div style={{ width: 48, height: 48, fontSize: 30, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>➕</div>
+            <span style={labelStyle}>New unit</span>
+          </button>
+        )}
       </div>
       {clippyEnabled ? <V1Clippy /> : null}
     </div>
