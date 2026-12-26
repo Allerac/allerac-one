@@ -5,6 +5,7 @@
  */
 import { isBudgetFallbackEnabled } from '@/app/lib/v1-budget';
 import { isSystemAppsEnabled } from '@/app/lib/v1-system-apps';
+import { isV1NewUnitEnabled } from '@/app/lib/v1-ui';
 import {
   readUnitsInventory,
   serverDisplayName,
@@ -43,6 +44,8 @@ export interface V1DesktopData {
   alerts: Array<{ unit: string; reason: string }>;
   /** True when ALLERAC_V1_SYSTEM_APPS_ENABLED is "true". */
   systemAppsEnabled?: boolean;
+  /** True when ALLERAC_V1_NEW_UNIT_ENABLED is "true". */
+  newUnitEnabled?: boolean;
 }
 
 export async function loadV1DesktopData(
@@ -62,6 +65,7 @@ export async function loadV1DesktopData(
       todayUsd: null,
       alerts: [],
       systemAppsEnabled: isSystemAppsEnabled(env),
+      newUnitEnabled: isV1NewUnitEnabled(env),
     };
   }
 
@@ -100,5 +104,6 @@ export async function loadV1DesktopData(
       : null,
     alerts,
     systemAppsEnabled: isSystemAppsEnabled(env),
+    newUnitEnabled: isV1NewUnitEnabled(env),
   };
 }

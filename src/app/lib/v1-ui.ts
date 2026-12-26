@@ -6,3 +6,11 @@
 export function isV1UiEnabled(env: Record<string, string | undefined> = process.env): boolean {
   return env.ALLERAC_V1_UI_ENABLED === 'true';
 }
+
+/**
+ * Feature flag for the V1.1 semi-automatic New unit app (/new-unit).
+ * Off unless ALLERAC_V1_NEW_UNIT_ENABLED is exactly "true".
+ */
+export function isV1NewUnitEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return env.ALLERAC_V1_NEW_UNIT_ENABLED === 'true';
+}
