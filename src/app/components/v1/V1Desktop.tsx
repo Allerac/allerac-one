@@ -3,6 +3,7 @@
 import type { V1Agent, V1DesktopData } from '@/app/lib/v1-desktop';
 import { V1_SYSTEM_APPS, agentHref, systemAppHref } from '@/app/lib/v1-apps';
 import { BADGE_COLORS, agentBadge, formatAge, formatUsd } from './v1-format';
+import V1Clippy from './V1Clippy';
 
 const UNAVAILABLE: Record<string, string> = {
   not_found: 'No Units inventory found on this server.',
@@ -76,7 +77,7 @@ function AgentIcon({ agent, maxMonthUsd }: { agent: V1Agent; maxMonthUsd: number
   );
 }
 
-export default function V1Desktop({ data }: { data: V1DesktopData }) {
+export default function V1Desktop({ data, clippyEnabled = false }: { data: V1DesktopData; clippyEnabled?: boolean }) {
   const maxMonthUsd = Math.max(0, ...data.agents.map((a) => a.monthUsd ?? 0));
   return (
     <div
@@ -91,6 +92,7 @@ export default function V1Desktop({ data }: { data: V1DesktopData }) {
         userSelect: 'none',
         fontFamily: 'Arial, sans-serif',
         overflow: 'hidden',
+        position: 'relative',
       }}
     >
       <div style={{ padding: '8px 12px 0', color: '#fff', fontSize: 11, textShadow: '1px 1px 1px #000' }}>
@@ -132,6 +134,7 @@ export default function V1Desktop({ data }: { data: V1DesktopData }) {
           </button>
         ))}
       </div>
+      {clippyEnabled ? <V1Clippy /> : null}
     </div>
   );
 }

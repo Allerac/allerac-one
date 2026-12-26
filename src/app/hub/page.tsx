@@ -5,6 +5,7 @@ import pool from '@/app/clients/db';
 import { isGrampeadorEnabled } from '@/app/actions/clippy';
 import { isLegacyDomainsEnabled } from '@/lib/legacy-domains';
 import { isV1UiEnabled } from '@/app/lib/v1-ui';
+import { isV1ClippyEnabled } from '@/app/lib/v1-clippy';
 import { loadV1DesktopData } from '@/app/lib/v1-desktop';
 import V1Desktop from '@/app/components/v1/V1Desktop';
 
@@ -14,7 +15,7 @@ export default async function HubPage() {
 
   // V1 admin desktop: agents from the Units inventory plus system apps.
   if (isV1UiEnabled()) {
-    return <V1Desktop data={await loadV1DesktopData()} />;
+    return <V1Desktop data={await loadV1DesktopData()} clippyEnabled={isV1ClippyEnabled()} />;
   }
 
   let completedHubTour = false;

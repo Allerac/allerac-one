@@ -65,6 +65,19 @@ describe('V1 desktop', () => {
   });
 });
 
+  it('hides Clippy unless the Clippy flag is passed, and opens the helper above the desktop', () => {
+    const { rerender } = render(<V1Desktop data={data()} />);
+    expect(screen.queryByTestId('v1-clippy')).toBeNull();
+    rerender(<V1Desktop data={data()} clippyEnabled />);
+    expect(screen.getByTestId('v1-clippy')).toBeInTheDocument();
+    expect(screen.queryByTestId('v1-clippy-panel')).toBeNull();
+    fireEvent.click(screen.getByTestId('v1-clippy-toggle'));
+    expect(screen.getByTestId('v1-clippy-panel')).toBeInTheDocument();
+    expect(screen.getByText('How many units?')).toBeInTheDocument();
+    expect(screen.getByText('Units status')).toBeInTheDocument();
+    expect(screen.getByText('Server health')).toBeInTheDocument();
+  });
+
 describe('V1 taskbar', () => {
   it('shows Start and the tray: server, spend, alerts, clock', () => {
     render(<V1Taskbar data={data({ alerts: [{ unit: 'web', reason: 'status degraded' }] })} onLogout={jest.fn()} />);
