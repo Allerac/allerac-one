@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import Redis from 'ioredis';
 
 export interface RedisRateLimitClient {
@@ -34,13 +35,33 @@ const MIN_CONCURRENCY_TTL_MS = 300_000;
 const ERROR_LOG_THROTTLE_MS = 30_000;
 
 /**
- * Atomically checks concurrency and fixed-window rate limits, increments both
- * counters when allowed, and sets expiration with PEXPIRE.
+ * Atomically checks concurrency and fixed-window rate limits.
+ *
+ * Concurrency is tracked as a ZSET of individual lease IDs scored by their
+ * expiration timestamp (Redis server time + leaseTtlMs). Expired leases are
+ * pruned on every acquire, so a slot leaked by a crashed worker expires on its
+ * own even while the subject keeps receiving traffic.
+ *
+ * KEYS: [1] rate key, [2] concurrency ZSET key
+ * ARGV: [1] max requests, [2] window ms, [3] max concurrency,
+ *       [4] lease ttl ms, [5] lease id
  *
  * Returns [allowed (1|0), denyReason (0=none, 1=concurrency, 2=rate), count, ttlMs].
  */
 export const ACQUIRE_LUA = `
-local conc = tonumber(redis.call('GET', KEYS[2]) or '0')
+local time = redis.call('TIME')
+local nowMs = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+local leaseTtlMs = tonumber(ARGV[4])
+
+-- Drop a legacy integer counter left by a previous release, if any.
+local concType = redis.call('TYPE', KEYS[2])
+if type(concType) == 'table' then concType = concType['ok'] end
+if concType ~= 'none' and concType ~= 'zset' then
+  redis.call('DEL', KEYS[2])
+end
+
+redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', nowMs)
+local conc = tonumber(redis.call('ZCARD', KEYS[2]) or '0')
 local count = tonumber(redis.call('GET', KEYS[1]) or '0')
 local ttl = redis.call('PTTL', KEYS[1])
 if ttl < 0 then ttl = tonumber(ARGV[2]) end
@@ -66,21 +87,21 @@ else
   end
 end
 
-redis.call('INCR', KEYS[2])
-redis.call('PEXPIRE', KEYS[2], ARGV[4])
+redis.call('ZADD', KEYS[2], nowMs + leaseTtlMs, ARGV[5])
+redis.call('PEXPIRE', KEYS[2], leaseTtlMs)
 return {1, 0, newCount, ttl}
 `;
 
 /**
- * Atomically decrements the concurrency key without letting it go negative.
+ * Releases one concurrency lease by ID. Removing a lease that already expired
+ * (or was pruned) is a no-op, so a delayed release can never free another
+ * active request's slot.
+ *
+ * KEYS: [1] concurrency ZSET key
+ * ARGV: [1] lease id
  */
 export const RELEASE_LUA = `
-local conc = tonumber(redis.call('GET', KEYS[1]) or '0')
-if conc <= 1 then
-  redis.call('DEL', KEYS[1])
-  return 0
-end
-return redis.call('DECR', KEYS[1])
+return redis.call('ZREM', KEYS[1], ARGV[1])
 `;
 
 interface RedisStoreState {
@@ -125,6 +146,7 @@ function getRedisClient(): RedisRateLimitClient | null {
       maxRetriesPerRequest: 1,
       enableOfflineQueue: false,
       connectTimeout: 1_000,
+      commandTimeout: 1_000,
       retryStrategy(times) {
         return Math.min(times * 200, 5_000);
       },
@@ -163,7 +185,8 @@ export async function acquireRedisRateLimit(
     params.operation,
     params.subject,
   );
-  const concTtlMs = Math.max(params.windowMs, MIN_CONCURRENCY_TTL_MS);
+  const leaseTtlMs = Math.max(params.windowMs, MIN_CONCURRENCY_TTL_MS);
+  const leaseId = crypto.randomUUID();
 
   try {
     const raw = await client.eval(
@@ -174,7 +197,8 @@ export async function acquireRedisRateLimit(
       params.requests,
       params.windowMs,
       params.concurrency,
-      concTtlMs,
+      leaseTtlMs,
+      leaseId,
     );
 
     if (!Array.isArray(raw) || raw.length < 4) {
@@ -203,7 +227,7 @@ export async function acquireRedisRateLimit(
       release() {
         if (released) return;
         released = true;
-        void client.eval(RELEASE_LUA, 1, concurrencyKey).catch((err) => {
+        void client.eval(RELEASE_LUA, 1, concurrencyKey, leaseId).catch((err) => {
           logRedisFallback('release', err);
         });
       },
