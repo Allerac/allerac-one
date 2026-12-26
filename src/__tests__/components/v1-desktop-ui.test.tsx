@@ -70,6 +70,8 @@ describe('V1 desktop', () => {
     expect(screen.queryByTestId('v1-clippy')).toBeNull();
     rerender(<V1Desktop data={data()} clippyEnabled />);
     expect(screen.getByTestId('v1-clippy')).toBeInTheDocument();
+    expect(screen.getByTestId('v1-clippy').querySelector('svg')).not.toBeNull();
+    expect(screen.getByTestId('v1-clippy').textContent).not.toContain('📎');
     expect(screen.queryByTestId('v1-clippy-panel')).toBeNull();
     fireEvent.click(screen.getByTestId('v1-clippy-toggle'));
     expect(screen.getByTestId('v1-clippy-panel')).toBeInTheDocument();
