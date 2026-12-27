@@ -348,6 +348,8 @@ export async function resetUserPassword(
   );
 
   if (result.rowCount === 0) return { success: false, error: 'User not found or is an admin' };
+  // A password reset invalidates every existing session of that user.
+  await authService.revokeAllUserSessions(userId);
   return { success: true };
 }
 

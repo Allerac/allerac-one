@@ -432,6 +432,8 @@ describe('AuthService', () => {
       mockQuery.mockResolvedValueOnce({ rows: [v1Row] });
       // Query: update password
       mockQuery.mockResolvedValueOnce({ rows: [], rowCount: 1 });
+      // Query: revoke older sessions
+      mockQuery.mockResolvedValueOnce({ rows: [], rowCount: 2 });
       // Query: create session
       mockQuery.mockResolvedValueOnce({ rows: [] });
 
@@ -447,6 +449,25 @@ describe('AuthService', () => {
       expect(updateCall[0]).toContain('password_hash_version = 1');
       expect(updateCall[1][0]).toBe(`hashed_${newPassword}`);
       expect(updateCall[1][1]).toBe('user_v1'); // user ID
+
+      // Older sessions are revoked after the password update and before the new session is created.
+      const revokeIndex = mockQuery.mock.calls.findIndex(([sql]: [string]) =>
+        String(sql).includes('DELETE FROM user_sessions WHERE user_id'),
+      );
+      const insertIndex = mockQuery.mock.calls.findIndex(([sql]: [string]) =>
+        String(sql).includes('INSERT INTO user_sessions'),
+      );
+      expect(revokeIndex).toBeGreaterThan(1);
+      expect(insertIndex).toBeGreaterThan(revokeIndex);
+      expect(mockQuery.mock.calls[revokeIndex][1]).toEqual(['user_v1']);
+    });
+
+    it('should not revoke sessions when migration fails', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [v1Row] });
+
+      await authService.migratePassword(v1Row.email, 'wrong-password', newPassword);
+
+      expect(mockQuery.mock.calls.some(([sql]: [string]) => String(sql).includes('DELETE FROM user_sessions'))).toBe(false);
     });
 
     it('should not change the password or create a session when the current password is wrong', async () => {

@@ -19,6 +19,14 @@ const nextConfig: NextConfig = {
           { key: 'Cache-Control', value: 'no-store' },
         ],
       },
+      {
+        // Placed after the global rule so it overrides the default Referrer-Policy.
+        source: '/api/v1/private/invites/:path*',
+        headers: [
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'Cache-Control', value: 'no-store' },
+        ],
+      },
     ];
   },
   reactCompiler: true,

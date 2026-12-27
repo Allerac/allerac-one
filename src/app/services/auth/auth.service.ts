@@ -280,6 +280,10 @@ export class AuthService {
         return { success: false, error: 'Invalid email or password' };
       }
 
+      // Changing the password invalidates every older session (e.g. a stolen one).
+      // Done before creating the new session so this login stays signed in.
+      await this.revokeAllUserSessions(row.id);
+
       const user: User = {
         id: row.id,
         email: row.email,

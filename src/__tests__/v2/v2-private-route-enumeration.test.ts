@@ -148,7 +148,8 @@ describe('V2 Private Units — route, action, and page enumeration', () => {
     for (const rel of routes) {
       if (isBlockedRoute(rel)) {
         const src = fs.readFileSync(path.join(APP_ROOT, rel), 'utf8');
-        if (!src.includes('privateUnitBlockedResponse')) {
+        // Require an actual call whose result is returned, not just an import or comment.
+        if (!/return\s+(?:await\s+)?(?:\w+\s*=\s*)?privateUnitBlockedResponse\(/.test(src) && !/const\s+\w+\s*=\s*privateUnitBlockedResponse\([\s\S]*?if\s*\(\w+\)\s*return\s+\w+/.test(src)) {
           missingGuard.push(rel);
         }
       } else if (!isClassifiedOtherRoute(rel)) {
@@ -180,6 +181,30 @@ describe('V2 Private Units — route, action, and page enumeration', () => {
       expect(
         src.includes('requireDomainAccess') || src.includes('isPrivateOrMisconfigured'),
       ).toBe(true);
+    }
+  });
+
+  it('redirects members away from legacy non-admin pages in private mode', () => {
+    const pages = walkFiles(APP_ROOT, 'page.tsx');
+    for (const rel of ['config/page.tsx', 'connections/page.tsx', 'terminal/page.tsx']) {
+      expect(pages).toContain(rel);
+      const src = fs.readFileSync(path.join(APP_ROOT, rel), 'utf8');
+      expect(src).toContain('redirectPrivateMemberToTeam(user)');
+    }
+    // /hub/settings only redirects to /config, which applies the member guard.
+    expect(pages).toContain('hub/settings/page.tsx');
+    expect(fs.readFileSync(path.join(APP_ROOT, 'hub/settings/page.tsx'), 'utf8')).toContain("redirect('/config')");
+
+    const guard = fs.readFileSync(path.join(APP_ROOT, 'lib/domain-access.ts'), 'utf8');
+    expect(guard).toMatch(/export function redirectPrivateMemberToTeam[\s\S]*?isPrivateOrMisconfigured\(\) && !user\.is_admin[\s\S]*?redirect\('\/team'\)/);
+  });
+
+  it('blocks members on every /api/terminal route in private mode', () => {
+    const routes = walkFiles(path.join(APP_ROOT, 'api/terminal'), 'route.ts');
+    expect(routes.length).toBeGreaterThanOrEqual(4);
+    for (const rel of routes) {
+      const src = fs.readFileSync(path.join(APP_ROOT, rel), 'utf8');
+      expect(src).toContain('isPrivateOrMisconfigured() && !user.is_admin');
     }
   });
 

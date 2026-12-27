@@ -102,4 +102,68 @@ describe('V2 Private Units — mode parsing and fail-closed config', () => {
     expect(isSameOriginRequest(crossSiteReq)).toBe(false);
     expect(rejectCrossOriginRequest(crossSiteReq)?.status).toBe(403);
   });
+
+  describe('isSameOriginRequest hardening', () => {
+    const url = 'https://team.allerac.ai/api/v1/private/invites/accept';
+    const noProxy = {};
+
+    it('rejects requests that carry neither Origin nor Sec-Fetch-Site', () => {
+      const req = new Request(url, { method: 'POST' });
+      expect(isSameOriginRequest(req, noProxy)).toBe(false);
+      expect(rejectCrossOriginRequest(req, noProxy)?.status).toBe(403);
+    });
+
+    it('accepts Sec-Fetch-Site: same-origin without Origin, but not Sec-Fetch-Site: none alone', () => {
+      expect(isSameOriginRequest(new Request(url, { method: 'POST', headers: { 'sec-fetch-site': 'same-origin' } }), noProxy)).toBe(true);
+      expect(isSameOriginRequest(new Request(url, { method: 'POST', headers: { 'sec-fetch-site': 'none' } }), noProxy)).toBe(false);
+    });
+
+    it('rejects Origin: null', () => {
+      expect(isSameOriginRequest(new Request(url, { method: 'POST', headers: { origin: 'null' } }), noProxy)).toBe(false);
+    });
+
+    it('rejects a cross-site Sec-Fetch-Site even when Origin matches', () => {
+      const req = new Request(url, {
+        method: 'POST',
+        headers: { origin: 'https://team.allerac.ai', 'sec-fetch-site': 'cross-site' },
+      });
+      expect(isSameOriginRequest(req, noProxy)).toBe(false);
+    });
+
+    it('matches Origin against the Host header when request.url is internal', () => {
+      const req = new Request('http://127.0.0.1:3000/api/v1/private/invites/accept', {
+        method: 'POST',
+        headers: { origin: 'https://team.allerac.ai', host: 'team.allerac.ai' },
+      });
+      expect(isSameOriginRequest(req, noProxy)).toBe(true);
+    });
+
+    it('ignores x-forwarded-host / x-forwarded-proto when no trusted proxy is configured', () => {
+      const headers = {
+        origin: 'https://evil.example',
+        host: 'team.allerac.ai',
+        'x-forwarded-host': 'evil.example',
+        'x-forwarded-proto': 'https',
+      };
+      expect(isSameOriginRequest(new Request(url, { method: 'POST', headers }), noProxy)).toBe(false);
+      expect(isSameOriginRequest(new Request(url, { method: 'POST', headers }), { ALLERAC_TRUSTED_PROXY: 'none' })).toBe(false);
+      expect(isSameOriginRequest(new Request(url, { method: 'POST', headers }), { ALLERAC_TRUSTED_PROXY: 'true' })).toBe(false);
+    });
+
+    it('trusts x-forwarded-host / x-forwarded-proto behind a configured trusted proxy', () => {
+      const req = new Request('http://127.0.0.1:3000/api/v1/private/invites/accept', {
+        method: 'POST',
+        headers: {
+          origin: 'https://team.allerac.ai',
+          host: '127.0.0.1:3000',
+          'x-forwarded-host': 'team.allerac.ai',
+          'x-forwarded-proto': 'https',
+        },
+      });
+      expect(isSameOriginRequest(req, { ALLERAC_TRUSTED_PROXY: 'reverse-proxy' })).toBe(true);
+      expect(isSameOriginRequest(req, { ALLERAC_TRUSTED_PROXY: 'cloudflare' })).toBe(true);
+      // Direct host: the forwarded host is ignored, so the public Origin does not match 127.0.0.1.
+      expect(isSameOriginRequest(req, noProxy)).toBe(false);
+    });
+  });
 });

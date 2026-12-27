@@ -136,7 +136,7 @@ export default function SystemTab({ isDarkMode, userId }: SystemTabProps) {
   const [updateMessage, setUpdateMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [historyRefresh, setHistoryRefresh] = useState(0);
   const [backups, setBackups] = useState<BackupInfo[]>([]);
-  const [backupDownloadAllowed, setBackupDownloadAllowed] = useState(true);
+  const [backupDownloadAllowed, setBackupDownloadAllowed] = useState(false);
   const [isCreatingBackup, setIsCreatingBackup] = useState(false);
   const [isImportingBackup, setIsImportingBackup] = useState(false);
   const [isRestoringBackup, setIsRestoringBackup] = useState<string | null>(null);
@@ -204,7 +204,7 @@ export default function SystemTab({ isDarkMode, userId }: SystemTabProps) {
     try {
       const list = await backupActions.listBackups();
       if (typeof backupActions.isBackupDownloadAllowed === 'function') {
-        const allowed = await backupActions.isBackupDownloadAllowed().catch(() => true);
+        const allowed = await backupActions.isBackupDownloadAllowed().catch(() => false);
         setBackupDownloadAllowed(allowed);
       }
       setBackups(list);

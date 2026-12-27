@@ -27,6 +27,8 @@ jest.mock('@/app/actions/backup', () => ({
   restoreBackup: jest.fn(),
   deleteBackup: jest.fn(),
   downloadBackup: jest.fn(),
+  // Public Unit: downloads allowed once the server answers.
+  isBackupDownloadAllowed: jest.fn(async () => true),
   uploadBackup: jest.fn(),
 }));
 jest.mock('@/app/actions/system', () => ({ getSystemDashboard: jest.fn() }));

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { authenticationErrorResponse, ForbiddenError, requireCurrentUser } from '@/app/lib/auth-session';
+import { isPrivateOrMisconfigured } from '@/app/lib/v2-private-units';
 import { availableTerminalProviders } from '@/app/lib/unit-terminal';
 import { acquireOperationLimitAsync } from '@/app/lib/operation-limiter';
 import { isPrehashedPassword } from '@/app/lib/password-prehash';
@@ -19,6 +20,7 @@ const failure = (code: string, error: string, status: number, headers: Record<st
 async function handle(request: Request) {
   try {
     const user = await requireCurrentUser();
+    if (isPrivateOrMisconfigured() && !user.is_admin) throw new ForbiddenError('Terminal is not available for members in private mode');
     if ((await availableTerminalProviders(user)).length === 0) throw new ForbiddenError('Terminal access is not enabled for this user');
     const token = await currentSessionToken();
     if (!token) return failure('reauth_required', 'Recent sign-in required', 401);

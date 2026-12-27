@@ -118,8 +118,23 @@ export function privateUnitBlockedResponse(
 }
 
 /**
+ * Whether forwarded host/proto headers may be trusted, following the same
+ * ALLERAC_TRUSTED_PROXY convention as client IP extraction: only
+ * "cloudflare", "reverse-proxy" or "proxy" enable trust.
+ */
+function trustsForwardedHeaders(env: Record<string, string | undefined>): boolean {
+  const value = (env.ALLERAC_TRUSTED_PROXY ?? '').trim().toLowerCase();
+  return value === 'cloudflare' || value === 'reverse-proxy' || value === 'proxy';
+}
+
+/**
  * Validates Origin and Sec-Fetch-Site headers for mutating private-mode
  * endpoints (CSRF protection).
+ *
+ * - Requests carrying neither Origin nor Sec-Fetch-Site are rejected.
+ * - Without Origin, only Sec-Fetch-Site: same-origin is accepted.
+ * - x-forwarded-host / x-forwarded-proto are only trusted behind a configured
+ *   trusted proxy; otherwise the expected origin comes from Host / request.url.
  */
 export function isSameOriginRequest(
   request: Request,
@@ -132,9 +147,9 @@ export function isSameOriginRequest(
 
   const origin = request.headers.get('origin')?.trim();
   if (!origin) {
-    // No Origin header: allow only if Sec-Fetch-Site was not cross-site (checked above).
-    return true;
+    return fetchSite === 'same-origin';
   }
+  if (origin.toLowerCase() === 'null') return false;
 
   const allowedOrigins = new Set<string>();
   try {
@@ -143,9 +158,14 @@ export function isSameOriginRequest(
     // ignore malformed URL
   }
 
-  const forwardedHost = request.headers.get('x-forwarded-host')?.split(',')[0]?.trim();
+  const trustForwarded = trustsForwardedHeaders(env);
+  const forwardedHost = trustForwarded
+    ? request.headers.get('x-forwarded-host')?.split(',')[0]?.trim()
+    : undefined;
   const host = forwardedHost || request.headers.get('host')?.trim();
-  const forwardedProto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim();
+  const forwardedProto = trustForwarded
+    ? request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim()
+    : undefined;
   if (host) {
     if (forwardedProto) {
       allowedOrigins.add(`${forwardedProto}://${host}`);

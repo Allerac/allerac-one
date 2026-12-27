@@ -2,6 +2,7 @@ import { notFound } from 'next/navigation';
 import { requireAdmin } from '@/app/lib/domain-access';
 import { isV1UiEnabled } from '@/app/lib/v1-ui';
 import { isTracesEnabled } from '@/app/lib/v1-traces';
+import { isPrivateOrMisconfigured } from '@/app/lib/v2-private-units';
 import { loadAgentHeaderData } from '@/app/lib/v1-agent-page';
 import V1AgentShell from '@/app/components/v1/V1AgentShell';
 import V1MonitorConversations, { type MonitorSubView } from '@/app/components/v1/V1MonitorConversations';
@@ -29,7 +30,7 @@ export default async function V1MonitorPage({
   const header = await loadAgentHeaderData(unit, user.id);
   return (
     <V1AgentShell header={header} activeTab="monitor">
-      <V1MonitorConversations domain={unit} initialConversationId={initialConversationId} initialView={initialView} />
+      <V1MonitorConversations domain={unit} initialConversationId={initialConversationId} initialView={initialView} initialPrivateMode={isPrivateOrMisconfigured()} />
     </V1AgentShell>
   );
 }

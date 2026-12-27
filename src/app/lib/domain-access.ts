@@ -50,6 +50,17 @@ export async function requireDomainAccess(slug: string): Promise<User> {
 }
 
 /**
+ * On a private or misconfigured Unit, legacy pages meant for regular users
+ * (settings, connections, terminal) are admin-only: members are sent to /team.
+ * No effect on public Units.
+ */
+export function redirectPrivateMemberToTeam(user: Pick<User, 'is_admin'>): void {
+  if (isPrivateOrMisconfigured() && !user.is_admin) {
+    redirect('/team');
+  }
+}
+
+/**
  * Validates session and checks admin access (for the desktop / hub).
  * Redirects non-admin users to their first assigned domain.
  * Returns the authenticated admin user.

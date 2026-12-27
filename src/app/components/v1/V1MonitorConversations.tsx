@@ -82,17 +82,20 @@ export default function V1MonitorConversations({
   domain,
   initialConversationId = null,
   initialView = 'conversations',
+  initialPrivateMode = false,
 }: {
   domain: string;
   initialConversationId?: string | null;
   initialView?: MonitorSubView;
+  /** Server-known private Unit flag, so private-only UI and skipped requests apply from first render. */
+  initialPrivateMode?: boolean;
 }) {
   const [view, setView] = useState<MonitorSubView>(initialView);
   const [period, setPeriod] = useState<PeriodPreset>('7d');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [list, setList] = useState<Conversation[]>([]);
-  const [privateMode, setPrivateMode] = useState(false);
+  const [privateMode, setPrivateMode] = useState(initialPrivateMode);
   const [keys, setKeys] = useState<ApiKeyOption[]>([]);
   const [apiKeyId, setApiKeyId] = useState('');
   const [flagged, setFlagged] = useState(false);
@@ -135,7 +138,9 @@ export default function V1MonitorConversations({
       setStatus(`Could not load conversations (${res.status}).`);
       return;
     }
-    setList((await res.json()).data.conversations);
+    const data = (await res.json()).data;
+    setPrivateMode(Boolean(data.privateMode));
+    setList(data.conversations);
   }, [domain, flagged, errors, apiKeyId, period, fromDate, toDate]);
 
   const loadMetrics = useCallback(async () => {
@@ -176,6 +181,8 @@ export default function V1MonitorConversations({
   useEffect(() => { const t = setTimeout(() => { void loadMetrics(); }, 0); return () => clearTimeout(t); }, [loadMetrics]);
 
   useEffect(() => {
+    // API keys are disabled in private mode; the endpoint answers 403, so do not call it.
+    if (initialPrivateMode) return;
     const t = setTimeout(() => {
       void fetch(`/api/v1/manage/agents/${encodeURIComponent(domain)}/keys`, { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
@@ -192,7 +199,7 @@ export default function V1MonitorConversations({
         .catch(() => {});
     }, 0);
     return () => clearTimeout(t);
-  }, [domain]);
+  }, [domain, initialPrivateMode]);
 
   useEffect(() => {
     if (!initialConversationId) return;
@@ -311,6 +318,7 @@ export default function V1MonitorConversations({
               <label className="v1-small" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
                 <input type="checkbox" checked={errors} onChange={(e) => setErrors(e.target.checked)} /> Errors
               </label>
+              {!privateMode && (
               <label className="v1-small" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                 <span className="v1-muted">API key</span>
                 <select
@@ -325,6 +333,7 @@ export default function V1MonitorConversations({
                   ))}
                 </select>
               </label>
+              )}
             </div>
           </div>
 
