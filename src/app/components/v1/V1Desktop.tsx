@@ -134,16 +134,28 @@ export default function V1Desktop({ data, clippyEnabled = false }: { data: V1Des
           </button>
         ))}
         {data.privateMode && (
-          <button
-            type="button"
-            data-testid="v1-app-team"
-            onClick={() => openPage('/team')}
-            title="Team workspace — click to open"
-            style={iconButton}
-          >
-            <div style={{ width: 48, height: 48, fontSize: 30, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>💬</div>
-            <span style={labelStyle}>Team</span>
-          </button>
+          <>
+            <button
+              type="button"
+              data-testid="v1-app-team"
+              onClick={() => openPage('/team')}
+              title="Team workspace — click to open"
+              style={iconButton}
+            >
+              <div style={{ width: 48, height: 48, fontSize: 30, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>💬</div>
+              <span style={labelStyle}>Team</span>
+            </button>
+            <button
+              type="button"
+              data-testid="v1-app-members"
+              onClick={() => openPage('/members')}
+              title="Members — click to open"
+              style={iconButton}
+            >
+              <div style={{ width: 48, height: 48, fontSize: 30, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>👥</div>
+              <span style={labelStyle}>Members</span>
+            </button>
+          </>
         )}
         {data.newUnitEnabled && (
           <button

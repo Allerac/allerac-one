@@ -228,6 +228,39 @@ describe('V2 Private Units — route, action, and page enumeration', () => {
     }
   });
 
+  it('guards /members page, /api/v1/private/knowledge*, and /api/v1/private/members* routes strictly', () => {
+    const pages = walkFiles(APP_ROOT, 'page.tsx');
+    expect(pages).toContain('members/page.tsx');
+    const membersPageSrc = fs.readFileSync(path.join(APP_ROOT, 'members/page.tsx'), 'utf8');
+    expect(membersPageSrc).toContain('isPrivateUnit()');
+    expect(membersPageSrc).toContain('requireAdmin()');
+
+    const knowledgeRoutes = walkFiles(path.join(APP_ROOT, 'api/v1/private/knowledge'), 'route.ts');
+    expect(knowledgeRoutes.length).toBeGreaterThanOrEqual(2);
+    for (const rel of knowledgeRoutes) {
+      const src = fs.readFileSync(path.join(APP_ROOT, rel), 'utf8');
+      expect(src).toContain('isPrivateUnit()');
+      expect(src).toContain('requireCurrentUser()');
+      if (/export async function (POST|PATCH|DELETE)/.test(src)) {
+        expect(src).toContain('rejectCrossOriginRequest');
+      }
+    }
+
+    const membersHelperSrc = fs.readFileSync(path.join(APP_ROOT, 'api/v1/private/members/_helpers.ts'), 'utf8');
+    expect(membersHelperSrc).toContain('isPrivateUnit()');
+    expect(membersHelperSrc).toContain('rejectCrossOriginRequest');
+    expect(membersHelperSrc).toContain('requireCurrentAdmin()');
+
+    const membersRoutes = walkFiles(path.join(APP_ROOT, 'api/v1/private/members'), 'route.ts');
+    expect(membersRoutes.length).toBeGreaterThanOrEqual(8);
+    for (const rel of membersRoutes) {
+      const src = fs.readFileSync(path.join(APP_ROOT, rel), 'utf8');
+      const usesDirectAdminGuard = src.includes('isPrivateUnit()') && src.includes('requireCurrentAdmin()');
+      const usesMutationHelper = src.includes('runPrivateMembersMutation');
+      expect(usesDirectAdminGuard || usesMutationHelper).toBe(true);
+    }
+  });
+
   it('enforces Bearer API-key rejection inside shared /api/v1/_lib/auth.ts', () => {
     const src = fs.readFileSync(path.join(APP_ROOT, 'api/v1/_lib/auth.ts'), 'utf8');
     expect(src).toContain('assertPrivateUnitAllowsApiKeys');

@@ -25,7 +25,9 @@ export type MemberAuditAction =
   | 'reset_link_created'
   | 'sessions_revoked'
   | 'backup_created'
-  | 'backup_download_blocked';
+  | 'backup_download_blocked'
+  | 'knowledge_uploaded'
+  | 'knowledge_deleted';
 
 export function normalizeInviteEmail(email: string): string {
   return email.trim().toLowerCase();
@@ -479,4 +481,183 @@ export async function revokePrivateMemberSessions(input: {
     detail: { revoked },
   }).catch(() => undefined);
   return { success: true, revoked };
+}
+
+/**
+ * Reactivate a previously deactivated member (audited).
+ */
+export async function reactivatePrivateMember(input: {
+  targetUserId: string;
+  actorId: string;
+}): Promise<{ success: true } | { success: false; error: string }> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const targetRes = await client.query(
+      'SELECT id, is_service_account FROM users WHERE id = $1 FOR UPDATE',
+      [input.targetUserId],
+    );
+    const target = targetRes.rows[0];
+    if (!target || target.is_service_account) {
+      await client.query('ROLLBACK');
+      return { success: false, error: 'Member not found' };
+    }
+    await client.query('UPDATE users SET is_active = true WHERE id = $1', [target.id]);
+    await recordMemberAudit(client, {
+      actorId: input.actorId,
+      targetId: target.id,
+      action: 'reactivated',
+    });
+    await client.query('COMMIT');
+    return { success: true };
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    console.error('[private-invites] reactivatePrivateMember failed:', error);
+    return { success: false, error: 'Failed to reactivate member' };
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Revoke an open invite or password reset link by id (audited).
+ */
+export async function revokePrivateInvite(input: {
+  inviteId: string;
+  actorId: string;
+}): Promise<{ success: true } | { success: false; error: string }> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const res = await client.query(
+      `UPDATE unit_invites
+       SET revoked_at = NOW()
+       WHERE id = $1 AND accepted_at IS NULL AND revoked_at IS NULL
+       RETURNING id, email, kind, user_id`,
+      [input.inviteId],
+    );
+    const row = res.rows[0];
+    if (!row) {
+      await client.query('ROLLBACK');
+      return { success: false, error: 'Invite not found or already closed' };
+    }
+    await recordMemberAudit(client, {
+      actorId: input.actorId,
+      targetId: row.user_id ? String(row.user_id) : null,
+      action: 'invite_revoked',
+      detail: { inviteId: String(row.id), email: String(row.email), kind: String(row.kind) },
+    });
+    await client.query('COMMIT');
+    return { success: true };
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    console.error('[private-invites] revokePrivateInvite failed:', error);
+    return { success: false, error: 'Failed to revoke invite' };
+  } finally {
+    client.release();
+  }
+}
+
+export interface PrivateMemberSummary {
+  id: string;
+  email: string;
+  name: string | null;
+  isAdmin: boolean;
+  isActive: boolean;
+  createdAt: string;
+  lastSeenAt: string | null;
+}
+
+export interface PrivateOpenInviteSummary {
+  id: string;
+  email: string;
+  kind: PrivateInviteKind;
+  userId: string | null;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface PrivateMemberAuditEntry {
+  id: string;
+  action: string;
+  actorId: string | null;
+  actorName: string | null;
+  targetId: string | null;
+  targetName: string | null;
+  detail: Record<string, unknown>;
+  at: string;
+}
+
+function toIsoOrNull(val: unknown): string | null {
+  if (!val) return null;
+  if (val instanceof Date) return val.toISOString();
+  return String(val);
+}
+
+/**
+ * Lists all human members, currently open invites/resets (never exposing tokens
+ * or hashes), and recent member audit entries for the /members admin app.
+ */
+export async function listPrivateMembersOverview(): Promise<{
+  members: PrivateMemberSummary[];
+  openInvites: PrivateOpenInviteSummary[];
+  audit: PrivateMemberAuditEntry[];
+}> {
+  const [membersRes, invitesRes, auditRes] = await Promise.all([
+    pool.query(
+      `SELECT u.id, u.email, u.name, u.is_admin, u.is_active, u.created_at,
+              MAX(s.last_seen_at) AS last_seen_at
+       FROM users u
+       LEFT JOIN user_sessions s ON s.user_id = u.id AND s.expires_at > NOW()
+       WHERE u.is_service_account = false
+       GROUP BY u.id
+       ORDER BY u.is_active DESC, u.is_admin DESC, u.created_at ASC`,
+    ),
+    pool.query(
+      `SELECT id, email, kind, user_id, expires_at, created_at
+       FROM unit_invites
+       WHERE accepted_at IS NULL AND revoked_at IS NULL AND expires_at > NOW()
+       ORDER BY created_at DESC`,
+    ),
+    pool.query(
+      `SELECT a.id, a.action, a.actor_id, a.target_id, a.detail, a.at,
+              COALESCE(NULLIF(TRIM(actor.name), ''), actor.email) AS actor_name,
+              COALESCE(NULLIF(TRIM(target.name), ''), target.email) AS target_name
+       FROM unit_member_audit a
+       LEFT JOIN users actor ON actor.id = a.actor_id
+       LEFT JOIN users target ON target.id = a.target_id
+       ORDER BY a.at DESC
+       LIMIT 30`,
+    ),
+  ]);
+
+  return {
+    members: membersRes.rows.map((row: Record<string, unknown>) => ({
+      id: String(row.id),
+      email: String(row.email),
+      name: row.name ? String(row.name) : null,
+      isAdmin: row.is_admin === true,
+      isActive: row.is_active !== false,
+      createdAt: toIsoOrNull(row.created_at) ?? new Date().toISOString(),
+      lastSeenAt: toIsoOrNull(row.last_seen_at),
+    })),
+    openInvites: invitesRes.rows.map((row: Record<string, unknown>) => ({
+      id: String(row.id),
+      email: String(row.email),
+      kind: row.kind === 'password_reset' ? 'password_reset' : 'invite',
+      userId: row.user_id ? String(row.user_id) : null,
+      expiresAt: toIsoOrNull(row.expires_at) ?? new Date().toISOString(),
+      createdAt: toIsoOrNull(row.created_at) ?? new Date().toISOString(),
+    })),
+    audit: auditRes.rows.map((row: Record<string, unknown>) => ({
+      id: String(row.id),
+      action: String(row.action),
+      actorId: row.actor_id ? String(row.actor_id) : null,
+      actorName: row.actor_name ? String(row.actor_name) : null,
+      targetId: row.target_id ? String(row.target_id) : null,
+      targetName: row.target_name ? String(row.target_name) : null,
+      detail: (row.detail && typeof row.detail === 'object' ? row.detail : {}) as Record<string, unknown>,
+      at: toIsoOrNull(row.at) ?? new Date().toISOString(),
+    })),
+  };
 }

@@ -52,6 +52,12 @@ export interface KnowledgeSearchOptions {
   includeShared?: boolean;
   /** With a domainSlug other than `notes`: also search the notes vault (bots with the notes capability). */
   includeNotes?: boolean;
+  /**
+   * Private Units V2: search all uploaded/crawled documents in the Unit's domain
+   * (by domain + active revision) regardless of uploaded_by, excluding notes,
+   * memories, tickets, and tombstones.
+   */
+  sharedUnitScope?: boolean;
   limit?: number;
   includeArchived?: boolean;
   minSimilarity?: number;
@@ -128,12 +134,20 @@ export class KnowledgeSearchService {
     if (!isDomainEnabled('notes')) types = types.filter(t => t !== 'note');
     if (!text || types.length === 0) return { semanticAvailable: false, hits: [] };
 
-    const ctx = {
+    const normalizedDomain = options.domainSlug?.trim() || null;
+    const sharedUnitScope = options.sharedUnitScope === true && normalizedDomain !== null;
+    if (sharedUnitScope) {
+      types = types.filter(t => t === 'document');
+      if (types.length === 0) return { semanticAvailable: false, hits: [] };
+    }
+
+    const ctx: SearchContext = {
       userId: user.id,
       isAdmin: user.is_admin === true,
-      domainSlug: options.domainSlug?.trim() || null,
-      includeShared: options.includeShared === true,
-      includeNotes: options.includeNotes === true,
+      domainSlug: normalizedDomain,
+      includeShared: sharedUnitScope ? false : options.includeShared === true,
+      includeNotes: sharedUnitScope ? false : options.includeNotes === true,
+      sharedUnitScope,
       includeArchived: options.includeArchived === true,
       minSimilarity: options.minSimilarity ?? DEFAULT_MIN_SIMILARITY,
       limit,
@@ -181,34 +195,45 @@ export class KnowledgeSearchService {
     types: KnowledgeSourceType[],
     ctx: SearchContext,
   ): Promise<KnowledgeHit[]> {
-    const docSourceTypes = [
-      ...(types.includes('document') ? ['upload', 'crawler'] : []),
-      ...(types.includes('note') ? ['note'] : []),
-    ];
+    const docSourceTypes = ctx.sharedUnitScope
+      ? ['upload', 'crawler']
+      : [
+          ...(types.includes('document') ? ['upload', 'crawler'] : []),
+          ...(types.includes('note') ? ['note'] : []),
+        ];
     // V1 knowledge: a managed domain searches the knowledge revision of the
     // answer's release (the draft for a preview), minus deleted sources.
     const revision = await searchableRevision(ctx.domainSlug);
-    const chunkSource = revision
+    const revisionSubquery = revision
       ? `(SELECT vc.version_id AS id, ri.document_id, vc.content, vc.embedding
           FROM knowledge_revision_items ri
           JOIN knowledge_document_version_chunks vc ON vc.version_id = ri.version_id
           WHERE ri.revision_id = '${revision.replace(/[^0-9a-f-]/gi, '')}'
             AND NOT ri.disabled
-            AND NOT EXISTS (SELECT 1 FROM knowledge_source_tombstones t WHERE t.document_id = ri.document_id))
+            AND NOT EXISTS (SELECT 1 FROM knowledge_source_tombstones t WHERE t.document_id = ri.document_id))`
+      : null;
+    const chunkSource = revisionSubquery
+      ? (ctx.sharedUnitScope
+          ? revisionSubquery
+          : `${revisionSubquery}
          UNION ALL
          (SELECT lc.id, lc.document_id, lc.content, lc.embedding
           FROM document_chunks lc JOIN documents ld ON ld.id = lc.document_id
-          WHERE ld.source_type = 'note')`
+          WHERE ld.source_type = 'note')`)
       : 'document_chunks';
     // Nearest chunks first (can use the HNSW index), then one row per source.
     const candidateLimit = Math.max(50, ctx.limit * 10);
+    const ownerFilter = ctx.sharedUnitScope
+      ? `d.domain_slug = $5
+           AND NOT EXISTS (SELECT 1 FROM knowledge_source_tombstones t WHERE t.document_id = d.id)`
+      : `d.uploaded_by = $2`;
     const result = await pool.query(
       `WITH nearest AS (
          SELECT dc.document_id, dc.content, dc.embedding <=> $1::vector AS distance
          FROM ${chunkSource} dc
          JOIN documents d ON d.id = dc.document_id
          LEFT JOIN user_notes n ON d.source_type = 'note' AND n.id = d.source_id AND n.user_id = d.uploaded_by
-         WHERE d.uploaded_by = $2
+         WHERE ${ownerFilter}
            AND d.status = 'completed'
            AND dc.embedding IS NOT NULL
            AND d.source_type = ANY($3::text[])
@@ -336,6 +361,7 @@ interface SearchContext {
   domainSlug: string | null;
   includeShared: boolean;
   includeNotes: boolean;
+  sharedUnitScope: boolean;
   includeArchived: boolean;
   minSimilarity: number;
   limit: number;

@@ -290,10 +290,11 @@ export async function executePrivateChatTurn(
       isAdmin: input.user.is_admin === true,
       query: ragQuery,
       domainSlug: domain,
-      includeShared: true,
+      includeShared: false,
       includeNotes: false,
       memories: false,
       documentsOnly: true,
+      sharedUnitScope: true,
     });
   } catch (error) {
     console.warn('[PrivateChatExecution] Document RAG search failed:', error);

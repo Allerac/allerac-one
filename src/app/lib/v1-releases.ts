@@ -143,6 +143,72 @@ export async function getActiveRelease(domain: string): Promise<Release | null> 
   return result.rows[0] ? mapRelease(result.rows[0]) : null;
 }
 
+const DEFAULT_PRIVATE_UNIT_INSTRUCTIONS =
+  'You are a helpful team assistant for this private workspace.';
+
+/**
+ * Private Units V2: ensures the Unit's domain has an active configuration
+ * release so collaborative knowledge uploads never fail with 409 when no
+ * release was published yet. No-op when V1 releases are disabled or an active
+ * release already exists.
+ */
+export async function ensureInitialPrivateRelease(
+  domain: string,
+  actorId: string | null = null,
+): Promise<boolean> {
+  if (!isReleasesEnabled() || !domain) return false;
+  const existing = await getActiveRelease(domain);
+  if (existing) return false;
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`agent_config:${domain}`]);
+    const activeRow = (await client.query(
+      'SELECT active_release_id FROM agent_config_state WHERE domain_slug = $1',
+      [domain],
+    )).rows[0];
+    if (activeRow?.active_release_id) {
+      await client.query('COMMIT');
+      return false;
+    }
+
+    const skillInstructions = (await currentSkillInstructions(domain)).trim();
+    const instructions = skillInstructions || DEFAULT_PRIVATE_UNIT_INSTRUCTIONS;
+    const next = Number((await client.query(
+      'SELECT COALESCE(MAX(version), 0) + 1 AS v FROM agent_config_releases WHERE domain_slug = $1',
+      [domain],
+    )).rows[0].v);
+
+    const inserted = (await client.query(
+      `INSERT INTO agent_config_releases
+         (domain_slug, version, instructions, tools_json, rules_json, model_json, draft_revision, idempotency_key, published_by, note)
+       VALUES ($1, $2, $3, '{}'::jsonb, $4::jsonb, $5::jsonb, NULL, NULL, $6, 'Initial private workspace release')
+       RETURNING id`,
+      [domain, next, instructions, JSON.stringify(EMPTY_RELEASE_RULES), JSON.stringify(EMPTY_RELEASE_MODEL), actorId],
+    )).rows[0];
+
+    await client.query(
+      `INSERT INTO agent_config_state (domain_slug, active_release_id, updated_at) VALUES ($1, $2, NOW())
+       ON CONFLICT (domain_slug) DO UPDATE SET active_release_id = EXCLUDED.active_release_id, updated_at = NOW()`,
+      [domain, inserted.id],
+    );
+    await client.query(
+      `INSERT INTO agent_config_release_events (domain_slug, release_id, action, actor_id) VALUES ($1, $2, 'publish', $3)`,
+      [domain, inserted.id, actorId],
+    );
+    await (await import('@/app/lib/v1-knowledge')).attachKnowledgeOnPublish(client, domain, String(inserted.id));
+    await client.query('COMMIT');
+    invalidateActiveReleaseCache(domain);
+    return true;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 export async function listReleases(domain: string): Promise<Release[]> {
   const result = await pool.query(
     `SELECT ${RELEASE_COLUMNS} FROM agent_config_releases r

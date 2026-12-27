@@ -32,6 +32,8 @@ export interface ChatKnowledgeContextInput {
   publicDomain?: boolean;
   /** Private Units V2.0: restrict unified RAG strictly to uploaded documents (no notes, no memories). */
   documentsOnly?: boolean;
+  /** Private Units V2.0: search all Unit documents by domain + active revision regardless of uploader. */
+  sharedUnitScope?: boolean;
 }
 
 export async function loadChatKnowledgeContext(input: ChatKnowledgeContextInput): Promise<string> {
@@ -44,6 +46,7 @@ export async function loadChatKnowledgeContext(input: ChatKnowledgeContextInput)
           domainSlug: input.domainSlug,
           includeShared: input.includeShared,
           includeNotes: input.includeNotes,
+          ...(input.sharedUnitScope === true ? { sharedUnitScope: true } : {}),
           ...(input.documentsOnly === true
             ? { sourceTypes: ['document'] }
             : input.memories === false
@@ -80,6 +83,7 @@ async function loadDocumentsOnlyFallbackContext(
 ): Promise<string> {
   const results = await vectorService.searchSimilarChunks(input.query, input.userId, {
     domainSlug: input.domainSlug,
+    ...(input.sharedUnitScope === true ? { sharedUnitScope: true } : {}),
   });
   if (results.length === 0) return NO_CONTEXT;
 

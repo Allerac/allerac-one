@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { logout } from '@/app/actions/auth';
-import { V1Badge, V1Button, V1EmptyState, V1Notice } from '@/app/components/v1/v1-ui';
+import { V1Badge, V1Button, V1Notice } from '@/app/components/v1/v1-ui';
+import TeamKnowledgePanel from './TeamKnowledgePanel';
 
 interface CurrentUser {
   id: string;
@@ -942,12 +943,7 @@ export default function TeamWorkspaceClient({
           }}
         >
           {section === 'knowledge' ? (
-            <div style={{ padding: 32, maxWidth: 680 }}>
-              <V1EmptyState
-                title="Shared team knowledge"
-                description="Uploaded team documents and shared knowledge management will appear here in the next update."
-              />
-            </div>
+            <TeamKnowledgePanel isAdmin={currentUser.isAdmin} />
           ) : !activeConversation ? (
             <div
               style={{
