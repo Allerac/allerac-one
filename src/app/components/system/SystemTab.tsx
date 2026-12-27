@@ -599,6 +599,12 @@ export default function SystemTab({ isDarkMode, userId }: SystemTabProps) {
           </div>
         )}
 
+        {!backupDownloadAllowed && (
+          <p className={`text-xs mb-3 ${isDarkMode ? 'text-amber-300' : 'text-amber-800'}`}>
+            Backup downloads are disabled in private mode. Automated server-side backups continue running; host and backup storage can still access database dumps, so encrypted backup storage is recommended.
+          </p>
+        )}
+
         {backups.length === 0 ? (
           <p className={`text-sm ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>
             {tBackup('noBackups')}
