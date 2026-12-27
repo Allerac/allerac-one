@@ -82,6 +82,7 @@ import {
   detectAtAiMention,
   executePrivateChatTurn,
   filterPrivateUnitTools,
+  PRIVATE_UNIT_ALLOWED_TOOL_NAMES,
   PrivatePiinoUnavailableError,
 } from '@/app/services/private/private-chat-execution.service';
 import { PiinoUnavailableError } from '@/app/services/privacy/piino-client';
@@ -176,7 +177,7 @@ describe('V2 Private Units — @ai detection, tool filtering, PIIno masking, and
     expect(map.labelForUser(ALICE.id)).toBe('Member 2');
   });
 
-  it('filters out web, memory, note, and shell tools leaving only RAG/safe tools', () => {
+  it('filters out web, memory, note, knowledge-search, and shell tools leaving only safe tools', () => {
     const filtered = filterPrivateUnitTools([
       { function: { name: 'search_knowledge' } },
       { function: { name: 'get_today_info' } },
@@ -187,7 +188,10 @@ describe('V2 Private Units — @ai detection, tool filtering, PIIno masking, and
       { function: { name: 'list_notes' } },
       { function: { name: 'run_shell' } },
     ]);
-    expect(filtered.map((t) => t.function?.name)).toEqual(['search_knowledge', 'get_today_info']);
+    expect(filtered.map((t) => t.function?.name)).toEqual(['get_today_info']);
+    // B-1: search_knowledge bypasses documentsOnly, memory/notes disabling and PIIno.
+    expect(PRIVATE_UNIT_ALLOWED_TOOL_NAMES).not.toContain('search_knowledge');
+    expect(PRIVATE_UNIT_ALLOWED_TOOL_NAMES).toEqual(['get_today_info']);
   });
 
   it('masks current message, prior user+assistant history, and RAG excerpts with PIIno, anonymizes authors, disables memory/web tools, and records user_id on trace', async () => {
@@ -278,7 +282,12 @@ describe('V2 Private Units — @ai detection, tool filtering, PIIno masking, and
         memories: false,
         includeNotes: false,
         documentsOnly: true,
+        // PIIno active + external LLM: retrieval query is the masked message, never raw text.
+        query: '[MASKED:@ai check Alice phone +55 11 99999-0000]',
       }),
+    );
+    expect(mockLoadChatKnowledgeContext).not.toHaveBeenCalledWith(
+      expect.objectContaining({ query: '@ai check Alice phone +55 11 99999-0000' }),
     );
 
     // 2. PIIno masked current message, user history, assistant history, and RAG context (4 calls)
@@ -296,7 +305,6 @@ describe('V2 Private Units — @ai detection, tool filtering, PIIno masking, and
     const pipelineArg = mockRunChatPipeline.mock.calls[0][0];
     expect(pipelineArg.tavilyApiKey).toBeUndefined();
     expect(pipelineArg.activeTools.map((t: any) => t.function.name)).toEqual([
-      'search_knowledge',
       'get_today_info',
     ]);
     const serialized = JSON.stringify(pipelineArg.messages);

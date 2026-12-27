@@ -9,6 +9,7 @@
  * visitors on a shared service account.
  */
 
+import pool from '@/app/clients/db';
 import { EmbeddingService } from '@/app/services/rag/embedding.service';
 import { VectorSearchService } from '@/app/services/rag/vector-search.service';
 import { isUnifiedRagEnabled } from './knowledge-flags';
@@ -60,5 +61,55 @@ export async function loadChatKnowledgeContext(input: ChatKnowledgeContextInput)
     }
   }
   const vectorService = new VectorSearchService(new EmbeddingService());
+  if (input.documentsOnly === true) {
+    return loadDocumentsOnlyFallbackContext(vectorService, input);
+  }
   return vectorService.getRelevantContext(input.query, input.userId, { domainSlug: input.domainSlug });
+}
+
+/**
+ * Legacy document-chunk fallback restricted to real documents. Notes are stored
+ * in the documents table with source_type = 'note', and search_document_chunks
+ * does not exclude them, so with documentsOnly the hits are re-checked against
+ * documents.source_type and anything that is not 'upload' or 'crawler' (notes,
+ * unknown or missing rows) is dropped. Fails closed to no context on lookup errors.
+ */
+async function loadDocumentsOnlyFallbackContext(
+  vectorService: VectorSearchService,
+  input: ChatKnowledgeContextInput,
+): Promise<string> {
+  const results = await vectorService.searchSimilarChunks(input.query, input.userId, {
+    domainSlug: input.domainSlug,
+  });
+  if (results.length === 0) return NO_CONTEXT;
+
+  let allowedIds: Set<string>;
+  try {
+    const documentIds = [...new Set(results.map((result) => result.documentId))];
+    const rows = await pool.query(
+      'SELECT id, source_type FROM documents WHERE id = ANY($1::uuid[])',
+      [documentIds],
+    );
+    allowedIds = new Set(
+      rows.rows
+        .filter((row: { source_type?: string | null }) => row.source_type === 'upload' || row.source_type === 'crawler')
+        .map((row: { id: string }) => String(row.id)),
+    );
+  } catch (error) {
+    console.warn('[KnowledgeRAG] Document source check failed, dropping fallback context:', error instanceof Error ? error.message : error);
+    return NO_CONTEXT;
+  }
+  const documents = results.filter((result) => allowedIds.has(String(result.documentId)));
+  if (documents.length === 0) return NO_CONTEXT;
+
+  const contextParts = documents.map((result, index) => {
+    return `[Document ${index + 1}: ${result.documentFilename || 'Unknown'} (Relevance: ${(result.similarity * 100).toFixed(1)}%)]
+${result.content}`;
+  });
+
+  return `RELEVANT KNOWLEDGE BASE CONTEXT:
+
+${contextParts.join('\n\n---\n\n')}
+
+Please use the above context to answer the user's question. If the context doesn't contain relevant information, acknowledge that and use your general knowledge.`;
 }

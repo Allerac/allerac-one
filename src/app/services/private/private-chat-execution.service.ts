@@ -44,9 +44,12 @@ import {
  * Explicit fail-closed tool allowlist for Private Units V2.0:
  * text + RAG only. Web tools (search_web, read_url), memory tools, notes,
  * shell, GitHub, federation, and channel tools are strictly excluded.
+ * search_knowledge is excluded too: it ignores documentsOnly, accepts
+ * caller-chosen source_types (notes, memories) and returns raw text to the
+ * LLM without PIIno masking. Document context comes only from the
+ * document-only auto-RAG injection.
  */
 export const PRIVATE_UNIT_ALLOWED_TOOL_NAMES: readonly string[] = [
-  'search_knowledge',
   'get_today_info',
 ];
 
@@ -204,23 +207,6 @@ export async function executePrivateChatTurn(
 
   await tryBudgetFallback();
 
-  // Load document-only RAG context (NO memories, NO notes in Private Units V2.0).
-  let relevantContext = '';
-  try {
-    relevantContext = await loadChatKnowledgeContext({
-      userId: input.user.id,
-      isAdmin: input.user.is_admin === true,
-      query: input.message,
-      domainSlug: domain,
-      includeShared: true,
-      includeNotes: false,
-      memories: false,
-      documentsOnly: true,
-    });
-  } catch (error) {
-    console.warn('[PrivateChatExecution] Document RAG search failed:', error);
-  }
-
   const authorMap =
     conversation.visibility === 'team'
       ? buildAnonymousTeamAuthorMap(history, input.user.id)
@@ -233,7 +219,8 @@ export async function executePrivateChatTurn(
     content: msg.content,
     authorUserId: msg.authorUserId,
   }));
-  let llmRagContext = relevantContext;
+  // True once the current message has been masked by PIIno.
+  let currentMessageMasked = false;
 
   // Full PIIno coverage for external LLMs: current message + all prior history
   // (including assistant replies) + RAG excerpts.
@@ -255,6 +242,7 @@ export async function executePrivateChatTurn(
       const maskedCurrent = await maskText(input.message);
       llmCurrentMessage = maskedCurrent;
       persistedUserMessage = maskedCurrent;
+      currentMessageMasked = true;
 
       if (isExternalLlmProvider(provider)) {
         const maskedHistory: typeof llmHistory = [];
@@ -265,10 +253,6 @@ export async function executePrivateChatTurn(
           });
         }
         llmHistory = maskedHistory;
-
-        if (llmRagContext.trim()) {
-          llmRagContext = await maskText(llmRagContext);
-        }
       }
     } catch (piinoError) {
       // Re-check budget fallback in case the Unit hit its cap concurrently.
@@ -287,6 +271,56 @@ export async function executePrivateChatTurn(
 
       // Local Ollama fallback continues without leaking raw PII to external providers.
       persistedUserMessage = REDACTION_UNAVAILABLE_PLACEHOLDER;
+    }
+  }
+
+  // Load document-only RAG context (NO memories, NO notes in Private Units V2.0).
+  // Runs after the PIIno check so that, when PIIno is active and the LLM is
+  // external, the retrieval query (which may reach an external embedding
+  // provider) is the masked message, never the raw text. A PIIno failure for an
+  // external LLM has already thrown above, so no raw query is sent in that case.
+  const ragQuery =
+    isPiinoEnabled(env) && isExternalLlmProvider(provider) && currentMessageMasked
+      ? llmCurrentMessage
+      : input.message;
+  let relevantContext = '';
+  try {
+    relevantContext = await loadChatKnowledgeContext({
+      userId: input.user.id,
+      isAdmin: input.user.is_admin === true,
+      query: ragQuery,
+      domainSlug: domain,
+      includeShared: true,
+      includeNotes: false,
+      memories: false,
+      documentsOnly: true,
+    });
+  } catch (error) {
+    console.warn('[PrivateChatExecution] Document RAG search failed:', error);
+  }
+
+  let llmRagContext = relevantContext;
+  if (
+    isPiinoEnabled(env) &&
+    isExternalLlmProvider(provider) &&
+    currentMessageMasked &&
+    llmRagContext.trim()
+  ) {
+    try {
+      const maskedRag = await pseudonymizeText(
+        { text: llmRagContext, mappingId: conversation.id, maskOrganizations: false },
+        env,
+      );
+      llmRagContext = maskedRag.text;
+    } catch (piinoError) {
+      const retryAfter =
+        piinoError instanceof PiinoUnavailableError
+          ? piinoRetryAfterHeader(piinoError.retryAfter)
+          : piinoRetryAfterHeader();
+      throw new PrivatePiinoUnavailableError(
+        'Privacy protection service is temporarily unavailable. Please try again shortly.',
+        retryAfter,
+      );
     }
   }
 
