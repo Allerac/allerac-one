@@ -1,6 +1,7 @@
 'use server';
 
 import { requireCurrentAdmin } from '@/app/lib/auth-session';
+import { isPrivateOrMisconfigured } from '@/app/lib/v2-private-units';
 import pool from '@/app/clients/db';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -24,6 +25,9 @@ export async function createInvite(
   domainSlug: string,
   issueApiKey: boolean = false,
 ): Promise<{ success: true; token: string } | { success: false; error: string }> {
+  if (isPrivateOrMisconfigured()) {
+    return { success: false, error: 'Legacy invites are disabled in private mode' };
+  }
   const admin = await requireCurrentAdmin();
 
   if (!email || !email.includes('@')) {
@@ -142,6 +146,9 @@ export async function validateInviteToken(token: string): Promise<
   | { valid: true; email: string; domainSlug: string }
   | { valid: false; error: string }
 > {
+  if (isPrivateOrMisconfigured()) {
+    return { valid: false, error: 'Legacy invites are disabled in private mode' };
+  }
   try {
     const res = await pool.query(
       `SELECT email, domain_slug, used_at, expires_at

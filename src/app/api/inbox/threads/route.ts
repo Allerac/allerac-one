@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { z } from 'zod';
 import { inboxService } from '@/federation/inbox.instance';
 import { inboxData, inboxErrorResponse, readBody, requireInboxUser } from '../_lib/guard';
@@ -14,6 +15,8 @@ const bodySchema = z.object({
 
 /** Opens (or returns) the default thread with a remote agent, or creates a new one. */
 export async function POST(request: Request): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const user = await requireInboxUser(request);
     const parsed = bodySchema.safeParse(await readBody(request));

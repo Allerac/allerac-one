@@ -12,6 +12,13 @@ const nextConfig: NextConfig = {
         source: '/:path*',
         headers: getSecurityHeaders(),
       },
+      {
+        source: '/join/private',
+        headers: [
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'Cache-Control', value: 'no-store' },
+        ],
+      },
     ];
   },
   reactCompiler: true,

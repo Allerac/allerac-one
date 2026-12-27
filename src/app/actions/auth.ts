@@ -13,6 +13,7 @@ import { requireCurrentUser } from '@/app/lib/auth-session';
 import { validateInviteToken } from '@/app/actions/invites';
 import { isOpenRegistrationEnabled } from '@/app/lib/registration-policy';
 import { isPrehashedPassword } from '@/app/lib/password-prehash';
+import { isPrivateOrMisconfigured } from '@/app/lib/v2-private-units';
 
 const authService = new AuthService();
 const sysSettings = new SystemSettingsService();
@@ -111,6 +112,9 @@ export async function registerWithInvite(
   | { success: true; redirectTo: string; apiKeySecret?: string }
   | { success: false; error: string }
 > {
+  if (isPrivateOrMisconfigured()) {
+    return { success: false, error: 'Legacy invites are disabled in private mode' };
+  }
   if (!email || !email.includes('@')) {
     return { success: false, error: 'Invalid email address' };
   }

@@ -6,6 +6,13 @@ import crypto from 'crypto';
 import pool from '@/app/clients/db';
 import { apiKeyService } from '@/app/services/api-keys/api-key.service';
 import { isOpenRegistrationEnabled, REGISTRATION_CLOSED_MESSAGE } from '@/app/lib/registration-policy';
+import {
+  isPrivateOrMisconfigured,
+  isPrivateUnit,
+  PRIVATE_SESSION_IDLE_MS,
+  PRIVATE_SESSION_MAX_AGE_MS,
+  PRIVATE_SESSION_TOUCH_INTERVAL_MS,
+} from '@/app/lib/v2-private-units';
 
 const BCRYPT_COST_FACTOR = 12;
 const SESSION_EXPIRY_DAYS = 7;
@@ -118,6 +125,11 @@ export class AuthService {
       // created by init.sql so first-run setup works on fresh Docker installs.
       const isFirstUser = await this.isFirstRealUser();
 
+      // Private mode: open registration and legacy invite registration are disabled.
+      if (!isFirstUser && isPrivateOrMisconfigured()) {
+        return { success: false, error: 'Registration is closed in private mode' };
+      }
+
       // Public sign-up is closed by default (ALLOW_REGISTRATION). The first
       // user (setup) and holders of a validated invite can still register.
       if (!isFirstUser && !options.invited && !isOpenRegistrationEnabled()) {
@@ -148,6 +160,7 @@ export class AuthService {
       }
 
       // Create session
+      await this.revokeAllUserSessions(user.id);
       const session = await this.createSession(user.id);
 
       return { success: true, user, session };
@@ -289,24 +302,70 @@ export class AuthService {
    */
   async validateSession(token: string): Promise<User | null> {
     try {
-      const result = await pool.query(
-        `SELECT u.id, u.email, u.name, u.is_admin, u.created_at
-         FROM user_sessions s
-         JOIN users u ON s.user_id = u.id
-         WHERE s.token = $1 AND s.expires_at > NOW() AND u.is_active = true
-           AND u.is_service_account = false`,
-        [hashSessionToken(token)]
-      );
+      const privateMode = isPrivateUnit();
+      const query = privateMode
+        ? `SELECT u.id, u.email, u.name, u.is_admin, u.created_at,
+                  s.id AS session_id, s.created_at AS session_created_at, s.last_seen_at AS session_last_seen_at
+           FROM user_sessions s
+           JOIN users u ON s.user_id = u.id
+           WHERE s.token = $1 AND s.expires_at > NOW() AND u.is_active = true
+             AND u.is_service_account = false`
+        : `SELECT u.id, u.email, u.name, u.is_admin, u.created_at
+           FROM user_sessions s
+           JOIN users u ON s.user_id = u.id
+           WHERE s.token = $1 AND s.expires_at > NOW() AND u.is_active = true
+             AND u.is_service_account = false`;
+
+      const result = await pool.query(query, [hashSessionToken(token)]);
 
       if (result.rows.length === 0) {
         return null;
       }
 
-      return result.rows[0] as User;
+      const row = result.rows[0];
+      if (privateMode) {
+        const now = Date.now();
+        const createdAtMs = row.session_created_at ? new Date(row.session_created_at).getTime() : now;
+        const lastSeenMs = row.session_last_seen_at ? new Date(row.session_last_seen_at).getTime() : createdAtMs;
+
+        if (now - createdAtMs > PRIVATE_SESSION_MAX_AGE_MS || now - lastSeenMs > PRIVATE_SESSION_IDLE_MS) {
+          if (row.session_id) {
+            await pool.query('DELETE FROM user_sessions WHERE id = $1', [row.session_id]).catch(() => undefined);
+          }
+          return null;
+        }
+
+        if (row.session_id && now - lastSeenMs >= PRIVATE_SESSION_TOUCH_INTERVAL_MS) {
+          await pool.query(
+            'UPDATE user_sessions SET last_seen_at = NOW() WHERE id = $1',
+            [row.session_id],
+          ).catch(() => undefined);
+        }
+      }
+
+      return {
+        id: row.id,
+        email: row.email,
+        name: row.name,
+        is_admin: row.is_admin,
+        created_at: row.created_at,
+      };
     } catch (error) {
       console.error('Session validation error:', error);
       return null;
     }
+  }
+
+  /**
+   * Delete all active sessions for a user (used on deactivation, password change/reset,
+   * admin revoke-all-sessions, and sign-out-everywhere).
+   */
+  async revokeAllUserSessions(userId: string): Promise<number> {
+    const result = await pool.query(
+      'DELETE FROM user_sessions WHERE user_id = $1',
+      [userId],
+    );
+    return result.rowCount ?? 0;
   }
 
   /**
@@ -417,6 +476,9 @@ export class AuthService {
     { success: true; user: User; session: { token: string; expiresAt: Date } } |
     { success: false; error: string }
   > {
+    if (isPrivateOrMisconfigured()) {
+      return { success: false, error: 'Google sign-in is disabled in private mode' };
+    }
     try {
       // Try by google_id first
       let row = (await pool.query(
@@ -500,6 +562,9 @@ export class AuthService {
   ): Promise<
     { success: true; domainSlug: string; apiKeySecret?: string } | { success: false; error: string }
   > {
+    if (isPrivateOrMisconfigured()) {
+      return { success: false, error: 'Legacy invites are disabled in private mode' };
+    }
     try {
       const res = await pool.query(
         `SELECT email, domain_slug, used_at, expires_at, issue_api_key

@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { z } from 'zod';
 import { apiKeyService } from '@/app/services/api-keys/api-key.service';
 import { unknownScopes } from '@/app/services/api-keys/api-key-scopes';
@@ -13,6 +14,8 @@ const createApiKeySchema = z.object({
 });
 
 export async function GET(_request: Request): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const user = await requireSessionApiUser('api_keys:read');
     const apiKeys = await apiKeyService.list(user.id);
@@ -25,6 +28,8 @@ export async function GET(_request: Request): Promise<Response> {
 }
 
 export async function POST(request: Request): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const user = await requireSessionApiUser('api_keys:write');
     const parsed = createApiKeySchema.safeParse(await request.json());

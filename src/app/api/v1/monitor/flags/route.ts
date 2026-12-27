@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { z } from 'zod';
 import { apiAuthError, apiData, apiError, apiInternalError } from '../../_lib/responses';
 import { flagMessage } from '@/app/lib/v1-traces';
@@ -9,6 +10,8 @@ const flagSchema = z.object({ messageId: z.string().uuid(), note: z.string().max
 
 export async function POST(request: Request): Promise<Response> {
   try {
+    const blocked = privateUnitBlockedResponse(403, 'Flags are disabled in private mode');
+    if (blocked) return blocked;
     const admin = await requireMonitorAdmin();
     if (admin instanceof Response) return admin;
     const parsed = flagSchema.safeParse(await request.json());

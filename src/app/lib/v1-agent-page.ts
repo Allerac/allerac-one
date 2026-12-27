@@ -7,6 +7,7 @@
  */
 
 import pool from '@/app/clients/db';
+import { isPrivateOrMisconfigured } from '@/app/lib/v2-private-units';
 import { loadV1DesktopData } from '@/app/lib/v1-desktop';
 import { fallbackModelId, isBudgetFallbackEnabled, monthKey, serverTimeZone } from '@/app/lib/v1-budget';
 import { getActiveRelease, getDraft, isReleasesEnabled } from '@/app/lib/v1-releases';
@@ -246,17 +247,19 @@ export async function loadAgentOverviewData(unit: string): Promise<AgentOverview
   const avgResponseMs = traceStats.avg_ms == null ? null : Math.round(Number(traceStats.avg_ms));
   const errorRatePct = traceTotal > 0 ? Number(((traceErrs / traceTotal) * 100).toFixed(1)) : null;
 
-  const recentRows = (await pool.query(
-    `SELECT c.id, c.title,
-            (SELECT COUNT(*) FROM chat_messages m WHERE m.conversation_id = c.id) AS msg_count,
-            (SELECT MAX(m.created_at) FROM chat_messages m WHERE m.conversation_id = c.id) AS last_at,
-            EXISTS (SELECT 1 FROM message_flags f WHERE f.conversation_id = c.id) AS flagged
-     FROM chat_conversations c
-     WHERE c.domain_slug = $1
-     ORDER BY last_at DESC NULLS LAST, c.created_at DESC
-     LIMIT 5`,
-    [unit],
-  )).rows;
+  const recentRows = isPrivateOrMisconfigured()
+    ? []
+    : (await pool.query(
+      `SELECT c.id, c.title,
+              (SELECT COUNT(*) FROM chat_messages m WHERE m.conversation_id = c.id) AS msg_count,
+              (SELECT MAX(m.created_at) FROM chat_messages m WHERE m.conversation_id = c.id) AS last_at,
+              EXISTS (SELECT 1 FROM message_flags f WHERE f.conversation_id = c.id) AS flagged
+       FROM chat_conversations c
+       WHERE c.domain_slug = $1
+       ORDER BY last_at DESC NULLS LAST, c.created_at DESC
+       LIMIT 5`,
+      [unit],
+    )).rows;
 
   const alerts: string[] = [];
   if (pause.paused) alerts.push('Agent is currently paused.');

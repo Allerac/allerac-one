@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation';
 import { requireAuthenticatedUser } from '@/app/lib/domain-access';
 import { homePathFor } from '@/app/lib/home-path';
 import { AuthService } from '@/app/services/auth/auth.service';
+import { isPrivateUnit } from '@/app/lib/v2-private-units';
 
 const authService = new AuthService();
 
@@ -13,6 +14,9 @@ const authService = new AuthService();
  */
 export default async function RootPage() {
   const user = await requireAuthenticatedUser();
+  if (isPrivateUnit()) {
+    redirect(user.is_admin ? '/hub' : '/team');
+  }
   if (!user.is_admin && !(await authService.canAccessDomain(user.id, false, 'chat'))) {
     redirect(homePathFor(false, await authService.getFirstDomainSlug(user.id)));
   }

@@ -1,6 +1,7 @@
 import { apiAuthError, apiData, apiInternalError } from '../../_lib/responses';
 import { listMonitorConversations } from '@/app/lib/v1-traces';
 import { requireMonitorAdmin, UUID } from '../_lib';
+import { isPrivateOrMisconfigured } from '@/app/lib/v2-private-units';
 
 export const dynamic = 'force-dynamic';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -9,6 +10,9 @@ export async function GET(request: Request): Promise<Response> {
   try {
     const admin = await requireMonitorAdmin();
     if (admin instanceof Response) return admin;
+    if (isPrivateOrMisconfigured()) {
+      return apiData({ conversations: [], privateMode: true });
+    }
     const q = new URL(request.url).searchParams;
     const apiKeyId = q.get('apiKeyId');
     const from = q.get('from');

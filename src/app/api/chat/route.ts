@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 /**
  * /api/chat — SSE streaming chat Route Handler
  *
@@ -61,6 +62,8 @@ import { listUnitAgents } from '@/app/services/agent/unit-agents.repository';
 
 const chatService = new ChatService();
 export async function POST(request: Request): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   let user;
   try {
     user = await requireCurrentUser();

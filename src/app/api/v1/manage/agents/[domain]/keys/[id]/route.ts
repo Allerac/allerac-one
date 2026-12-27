@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { apiAuthError, apiData, apiError, apiInternalError } from '@/app/api/v1/_lib/responses';
 import { requireSessionAdmin } from '@/app/api/v1/_lib/auth';
 import { isV1UiEnabled } from '@/app/lib/v1-ui';
@@ -11,6 +12,8 @@ export async function DELETE(
   _request: Request,
   ctx: { params: Promise<{ domain: string; id: string }> },
 ): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   if (!isV1UiEnabled()) return apiError('not_found', 'Not found', 404);
   try {
     await requireSessionAdmin();

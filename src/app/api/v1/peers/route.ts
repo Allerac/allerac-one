@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { z } from 'zod';
 import { pairingService } from '@/federation/pairing.instance';
 import { requireSessionAdmin } from '../_lib/auth';
@@ -13,6 +14,8 @@ const initiateSchema = z.object({
 }).strict();
 
 export async function GET(): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   try {
     await requireSessionAdmin();
     return apiData({ peers: await pairingService.list() });
@@ -23,6 +26,8 @@ export async function GET(): Promise<Response> {
 
 /** Starts pairing with another Unit (this Unit is the initiator). */
 export async function POST(request: Request): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const admin = await requireSessionAdmin();
     const parsed = initiateSchema.safeParse(await readJson(request));

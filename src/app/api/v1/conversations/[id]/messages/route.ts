@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { runWithTrace } from '@/app/lib/v1-traces';
 import { isReleasesEnabled, resolveReleaseRuntime, runWithReleaseContext } from '@/app/lib/v1-releases';
 import { getAgentPause, isAgentPauseEnabled } from '@/app/lib/v1-agent-page';
@@ -89,6 +90,8 @@ interface RouteContext {
 }
 
 export async function GET(request: Request, context: RouteContext): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const user = await requireApiUser('chat:read', request);
     const { id } = await context.params;
@@ -113,6 +116,8 @@ function budgetMeta(budget: BudgetContext): { meta?: { mode: string } } {
 }
 
 export async function POST(request: Request, context: RouteContext): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   // V1 per-key attribution: usage rows written while handling this request carry
   // the API key that sent the message. No-op unless the attribution flag is on.
   // V1 budget fallback: the monthly cap answers from the local model instead

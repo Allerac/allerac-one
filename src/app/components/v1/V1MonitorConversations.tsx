@@ -92,6 +92,7 @@ export default function V1MonitorConversations({
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [list, setList] = useState<Conversation[]>([]);
+  const [privateMode, setPrivateMode] = useState(false);
   const [keys, setKeys] = useState<ApiKeyOption[]>([]);
   const [apiKeyId, setApiKeyId] = useState('');
   const [flagged, setFlagged] = useState(false);
@@ -260,6 +261,11 @@ export default function V1MonitorConversations({
 
       {view === 'conversations' && (
         <>
+          {privateMode && (
+            <V1Notice tone="info">
+              Private mode is active. Member chats are never shown here; only aggregate operational metrics are available.
+            </V1Notice>
+          )}
           <div className="v1-sticky-bar" data-testid="v1-monitor-filter-bar">
             <span className="v1-label" style={{ margin: 0 }}>Period</span>
             <V1Segmented

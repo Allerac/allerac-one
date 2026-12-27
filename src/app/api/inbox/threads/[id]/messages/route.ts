@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { inboxService } from '@/federation/inbox.instance';
 import { inboxData, inboxErrorResponse, readBody, requireInboxUser } from '../../../_lib/guard';
 
@@ -7,6 +8,8 @@ export const maxDuration = 75;
 
 /** Older messages: `?before=<message id>&limit=50`, oldest first, with `nextCursor`. */
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const user = await requireInboxUser(request);
     const { id } = await params;
@@ -20,6 +23,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
 
 /** Sends a message to the remote agent and waits for its reply. */
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const user = await requireInboxUser(request);
     const { id } = await params;

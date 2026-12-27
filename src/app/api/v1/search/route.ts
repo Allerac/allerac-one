@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { z } from 'zod';
 import { requireApiDomainUser } from '../_lib/auth';
 import { apiAuthError, apiData, apiError, apiInternalError } from '../_lib/responses';
@@ -10,6 +11,8 @@ const querySchema = z.object({
 });
 
 export async function GET(request: Request): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const user = await requireApiDomainUser('search:read', 'search', request);
     const parsed = querySchema.safeParse(Object.fromEntries(new URL(request.url).searchParams));

@@ -238,6 +238,7 @@ export async function deleteUser(
 
   const result = await pool.query('DELETE FROM users WHERE id = $1 AND is_admin = false', [userId]);
   if (result.rowCount === 0) return { success: false, error: 'User not found or is an admin' };
+  await authService.revokeAllUserSessions(userId);
   return { success: true };
 }
 
@@ -301,6 +302,9 @@ export async function toggleUserActive(
   if (currentUser.id === userId) return { success: false, error: 'Cannot disable your own account' };
 
   await pool.query('UPDATE users SET is_active = $1 WHERE id = $2', [isActive, userId]);
+  if (!isActive) {
+    await authService.revokeAllUserSessions(userId);
+  }
   return { success: true };
 }
 

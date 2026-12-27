@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { NextRequest, NextResponse } from 'next/server';
 import { authenticationErrorResponse, requireCurrentUser, UnauthorizedError } from '@/app/lib/auth-session';
 
@@ -6,6 +7,8 @@ const MODEL_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}$/;
 const MAX_REQUEST_BYTES = 10 * 1024 * 1024;
 
 export async function POST(request: NextRequest) {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   try {
     await requireCurrentUser();
 

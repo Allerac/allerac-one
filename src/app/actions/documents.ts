@@ -1,5 +1,7 @@
 'use server';
 
+import { assertNotPrivateUnit } from '@/app/lib/v2-private-units';
+
 import { DocumentService } from '@/app/services/rag/document.service';
 import { EmbeddingService } from '@/app/services/rag/embedding.service';
 import { assertDomainAccess, requireCurrentUser } from '@/app/lib/auth-session';
@@ -20,6 +22,7 @@ function requireValidDocument(file: File | null): File {
  * The document will be in 'processing' status until embeddings are generated.
  */
 export async function uploadDocument(formData: FormData, domainSlug?: string | null) {
+  assertNotPrivateUnit();
     const user = await requireCurrentUser();
     if (domainSlug) await assertDomainAccess(user, domainSlug);
 
@@ -49,6 +52,7 @@ export async function uploadDocument(formData: FormData, domainSlug?: string | n
  * Processes a document synchronously (waits for completion).
  */
 export async function processDocument(formData: FormData) {
+  assertNotPrivateUnit();
     const user = await requireCurrentUser();
 
     const file = requireValidDocument(formData.get('file') as File | null);
@@ -59,6 +63,7 @@ export async function processDocument(formData: FormData) {
 }
 
 export async function getAllDocuments(domainSlug?: string | null) {
+  assertNotPrivateUnit();
     const user = await requireCurrentUser();
     if (domainSlug) await assertDomainAccess(user, domainSlug);
 
@@ -68,6 +73,7 @@ export async function getAllDocuments(domainSlug?: string | null) {
 }
 
 export async function getDocumentDetails(documentId: string) {
+  assertNotPrivateUnit();
     const user = await requireCurrentUser();
     const embeddingService = new EmbeddingService();
     const docService = new DocumentService(embeddingService);
@@ -75,6 +81,7 @@ export async function getDocumentDetails(documentId: string) {
 }
 
 export async function deleteDocument(documentId: string) {
+  assertNotPrivateUnit();
     const user = await requireCurrentUser();
 
     const embeddingService = new EmbeddingService();

@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { requireApiUser } from '../../_lib/auth';
 import { apiAuthError, apiData, apiInternalError } from '../../_lib/responses';
 import { createMemoryReadService } from '../../_lib/memories';
@@ -7,6 +8,8 @@ interface RouteContext {
 }
 
 export async function DELETE(request: Request, context: RouteContext): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const user = await requireApiUser('memory:write', request);
     const { id } = await context.params;
