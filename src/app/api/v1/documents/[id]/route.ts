@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { DocumentService } from '@/app/services/rag/document.service';
 import { EmbeddingService } from '@/app/services/rag/embedding.service';
 import { requireApiUser } from '../../_lib/auth';
@@ -11,6 +12,8 @@ export async function DELETE(
   request: Request,
   { params }: RouteContext,
 ): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const user = await requireApiUser('documents:write', request);
     const { id } = await params;

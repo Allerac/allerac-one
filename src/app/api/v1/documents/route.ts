@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { z } from 'zod';
 import { DocumentService } from '@/app/services/rag/document.service';
 import { EmbeddingService } from '@/app/services/rag/embedding.service';
@@ -11,6 +12,8 @@ const listQuerySchema = z.object({
 });
 
 export async function GET(request: Request): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const user = await requireApiUser('documents:read', request);
     const parsed = listQuerySchema.safeParse(Object.fromEntries(new URL(request.url).searchParams));
@@ -31,6 +34,8 @@ export async function GET(request: Request): Promise<Response> {
 }
 
 export async function POST(request: Request): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const user = await requireApiUser('documents:write', request);
     const formData = await request.formData();

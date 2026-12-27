@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { acquireOperationLimitAsync, operationLimitResponse } from '@/app/lib/operation-limiter';
 import { pairingService } from '@/federation/pairing.instance';
 import { pairingCompleteSchema } from '@/federation/peer-client';
@@ -8,6 +9,8 @@ type Context = { params: Promise<{ id: string }> };
 
 /** The responder finishes a pairing we initiated. Authenticated by the one-time pairing secret. */
 export async function POST(request: Request, context: Context): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   const limit = await acquireOperationLimitAsync('federation-pairing', 'global');
   if (!limit.allowed) return operationLimitResponse(limit);
   try {

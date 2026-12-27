@@ -1,10 +1,11 @@
-import { requireAuthenticatedUser } from '@/app/lib/domain-access';
+import { redirectPrivateMemberToTeam, requireAuthenticatedUser } from '@/app/lib/domain-access';
 import { AuthService } from '@/app/services/auth/auth.service';
 import { availableTerminalProviders } from '@/app/lib/unit-terminal';
 import ConnectionsClient from './ConnectionsClient';
 
 export default async function ConnectionsPage() {
   const user = await requireAuthenticatedUser();
+  redirectPrivateMemberToTeam(user);
   const auth = new AuthService();
   const [health, notes, terminals] = await Promise.all([
     auth.canAccessDomain(user.id, user.is_admin, 'health'),

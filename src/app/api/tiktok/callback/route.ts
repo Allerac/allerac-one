@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { timingSafeEqual } from 'crypto';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
@@ -21,6 +22,8 @@ function equalState(expected: string, received: string): boolean {
 }
 
 export async function GET(request: Request) {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   let user;
   try {
     user = await requireCurrentUser();

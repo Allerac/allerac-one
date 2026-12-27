@@ -7,6 +7,7 @@
 import { AlleracTelegramBot } from './app/services/telegram/telegram-bot.service';
 import { TelegramBotConfigService } from './app/services/telegram/telegram-bot-config.service';
 import { installLogInterceptor } from './lib/log-interceptor';
+import { isPrivateOrMisconfigured } from './app/lib/v2-private-units';
 
 // Install log interceptor to send all console logs to the API
 const logApiUrl = process.env.LOG_API_URL || 'http://app:8080/api/log-submit';
@@ -26,6 +27,10 @@ let lastUpdateTimestamp: Date | null = null;
  * Start a bot instance
  */
 async function startBot(config: any): Promise<void> {
+  if (isPrivateOrMisconfigured()) {
+    console.warn('[Telegram] Refusing to start Telegram bot in private mode');
+    return;
+  }
   try {
     console.log(`[Telegram] Starting bot: ${config.botName}`);
     console.log(`[Telegram]   - User: ${config.userId}`);

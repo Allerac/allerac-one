@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { z } from 'zod';
 import { apiAuthError, apiData, apiError, apiInternalError } from '@/app/api/v1/_lib/responses';
 import { requireSessionAdmin } from '@/app/api/v1/_lib/auth';
@@ -9,6 +10,8 @@ const DOMAIN_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const createSchema = z.object({ name: z.string().trim().min(1).max(100) });
 
 export async function GET(_request: Request, ctx: { params: Promise<{ domain: string }> }): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   if (!isV1UiEnabled()) return apiError('not_found', 'Not found', 404);
   try {
     await requireSessionAdmin();
@@ -21,6 +24,8 @@ export async function GET(_request: Request, ctx: { params: Promise<{ domain: st
 }
 
 export async function POST(request: Request, ctx: { params: Promise<{ domain: string }> }): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   if (!isV1UiEnabled()) return apiError('not_found', 'Not found', 404);
   try {
     await requireSessionAdmin();

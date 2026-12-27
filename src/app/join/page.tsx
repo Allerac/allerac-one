@@ -1,4 +1,6 @@
+import { notFound } from 'next/navigation';
 import { validateInviteToken } from '@/app/actions/invites';
+import { isPrivateOrMisconfigured } from '@/app/lib/v2-private-units';
 import JoinClient from './JoinClient';
 
 interface Props {
@@ -6,6 +8,9 @@ interface Props {
 }
 
 export default async function JoinPage({ searchParams }: Props) {
+  if (isPrivateOrMisconfigured()) {
+    notFound();
+  }
   const { token } = await searchParams;
 
   if (!token) {

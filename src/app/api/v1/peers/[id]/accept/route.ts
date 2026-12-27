@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { z } from 'zod';
 import { pairingService } from '@/federation/pairing.instance';
 import { requireSessionAdmin } from '../../../_lib/auth';
@@ -12,6 +13,8 @@ const schema = z.object({
 type Context = { params: Promise<{ id: string }> };
 
 export async function POST(request: Request, context: Context): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const admin = await requireSessionAdmin();
     const { id } = await context.params;

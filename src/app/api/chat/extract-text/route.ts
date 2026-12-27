@@ -1,8 +1,11 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { authenticationErrorResponse, requireCurrentUser, UnauthorizedError } from '@/app/lib/auth-session';
 
 const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 
 export async function POST(request: Request): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   try {
     await requireCurrentUser();
   } catch (error) {

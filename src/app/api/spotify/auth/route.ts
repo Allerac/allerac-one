@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { randomBytes } from 'crypto';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
@@ -12,6 +13,8 @@ import { SpotifyApiService } from '@/app/services/spotify/spotify-api.service';
 const api = new SpotifyApiService();
 
 export async function GET() {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   let user;
   try {
     user = await requireCurrentUser();

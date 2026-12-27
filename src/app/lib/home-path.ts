@@ -6,9 +6,14 @@
  * signed-in user instead of sending them back to /, which would bounce to
  * /login forever (see src/app/login/page.tsx).
  */
+import { isPrivateUnit } from '@/app/lib/v2-private-units';
+
 export const NO_ACCESS_PATH = '/login?error=no-access';
 
 export function homePathFor(isAdmin: boolean, firstDomainSlug: string | null): string {
+  if (isPrivateUnit()) {
+    return isAdmin ? '/hub' : '/team';
+  }
   if (isAdmin) return '/';
   return firstDomainSlug ? `/${firstDomainSlug}` : NO_ACCESS_PATH;
 }

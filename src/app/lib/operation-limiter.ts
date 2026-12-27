@@ -11,6 +11,10 @@ export type ExpensiveOperation =
   | 'conversation-create-ip'
   | 'auth-login'
   | 'auth-migrate'
+  | 'private-invite'
+  | 'private-invite-ip'
+  | 'private-knowledge-upload'
+  | 'private-member-admin'
   | 'benchmark'
   | 'image-edit'
   | 'model-download'
@@ -83,9 +87,11 @@ function categoryForOperation(operation: ExpensiveOperation): LimiterCategory {
   switch (operation) {
     case 'auth-login':
     case 'auth-migrate':
+    case 'private-invite':
       return 'auth';
     case 'public-chat-ip':
     case 'conversation-create-ip':
+    case 'private-invite-ip':
       return 'ip';
     default:
       return 'general';
@@ -216,6 +222,34 @@ function getLimit(operation: ExpensiveOperation): OperationLimit {
         requests: positiveInteger('RATE_LIMIT_AUTH_MIGRATE_REQUESTS', 5),
         windowMs: positiveInteger('RATE_LIMIT_AUTH_MIGRATE_WINDOW_SECONDS', 900) * 1_000,
         concurrency: positiveInteger('CONCURRENCY_LIMIT_AUTH_MIGRATE', 2),
+        scope: 'user',
+      };
+    case 'private-invite':
+      return {
+        requests: positiveInteger('RATE_LIMIT_PRIVATE_INVITE_REQUESTS', 10),
+        windowMs: positiveInteger('RATE_LIMIT_PRIVATE_INVITE_WINDOW_SECONDS', 900) * 1_000,
+        concurrency: positiveInteger('CONCURRENCY_LIMIT_PRIVATE_INVITE', 3),
+        scope: 'user',
+      };
+    case 'private-invite-ip':
+      return {
+        requests: positiveInteger('RATE_LIMIT_PRIVATE_INVITE_IP_REQUESTS', 20),
+        windowMs: positiveInteger('RATE_LIMIT_PRIVATE_INVITE_IP_WINDOW_SECONDS', 900) * 1_000,
+        concurrency: positiveInteger('CONCURRENCY_LIMIT_PRIVATE_INVITE_IP', 5),
+        scope: 'user',
+      };
+    case 'private-knowledge-upload':
+      return {
+        requests: positiveInteger('RATE_LIMIT_PRIVATE_KNOWLEDGE_UPLOAD_REQUESTS', 10),
+        windowMs: positiveInteger('RATE_LIMIT_PRIVATE_KNOWLEDGE_UPLOAD_WINDOW_SECONDS', 600) * 1_000,
+        concurrency: positiveInteger('CONCURRENCY_LIMIT_PRIVATE_KNOWLEDGE_UPLOAD', 2),
+        scope: 'user',
+      };
+    case 'private-member-admin':
+      return {
+        requests: positiveInteger('RATE_LIMIT_PRIVATE_MEMBER_ADMIN_REQUESTS', 30),
+        windowMs: positiveInteger('RATE_LIMIT_PRIVATE_MEMBER_ADMIN_WINDOW_SECONDS', 60) * 1_000,
+        concurrency: positiveInteger('CONCURRENCY_LIMIT_PRIVATE_MEMBER_ADMIN', 4),
         scope: 'user',
       };
     case 'benchmark':

@@ -6,6 +6,8 @@ import path from 'path';
 import pool from '@/app/clients/db';
 import { requireCurrentAdmin } from '@/app/lib/auth-session';
 import { isBackupRotationEnabled, runBackupRotation } from '@/app/lib/v1-backup-rotation';
+import { isPrivateOrMisconfigured, isPrivateUnit } from '@/app/lib/v2-private-units';
+import { recordMemberAudit } from '@/app/services/private/private-invites.service';
 
 const BACKUP_DIR = process.env.BACKUP_DIR || '/app/backups';
 const BACKUP_FILENAME_PATTERN = /^allerac-backup-[a-zA-Z0-9.-]{1,180}\.sql$/;
@@ -134,7 +136,7 @@ async function ensureBackupDir(): Promise<void> {
  * Create a database backup
  */
 export async function createBackup(): Promise<BackupResult> {
-  await requireCurrentAdmin();
+  const admin = await requireCurrentAdmin();
   try {
     await ensureBackupDir();
 
@@ -170,6 +172,15 @@ export async function createBackup(): Promise<BackupResult> {
       createdAt: stats.birthtime,
       createdAtFormatted: formatDate(stats.birthtime),
     };
+
+    if (isPrivateUnit()) {
+      await recordMemberAudit(pool, {
+        actorId: admin.id,
+        targetId: null,
+        action: 'backup_created',
+        detail: { filename, size: stats.size },
+      }).catch(() => undefined);
+    }
 
     return {
       success: true,
@@ -307,8 +318,25 @@ export async function restoreBackup(filename: string): Promise<RestoreResult> {
 /**
  * Download a backup file (returns the file content as base64)
  */
-export async function downloadBackup(filename: string): Promise<{ success: boolean; data?: string; message?: string }> {
+export async function isBackupDownloadAllowed(): Promise<boolean> {
   await requireCurrentAdmin();
+  return !isPrivateOrMisconfigured();
+}
+
+export async function downloadBackup(filename: string): Promise<{ success: boolean; data?: string; message?: string }> {
+  const admin = await requireCurrentAdmin();
+  if (isPrivateOrMisconfigured()) {
+    await recordMemberAudit(pool, {
+      actorId: admin.id,
+      targetId: null,
+      action: 'backup_download_blocked',
+      detail: { filename: typeof filename === 'string' ? filename.slice(0, 180) : '' },
+    }).catch(() => undefined);
+    return {
+      success: false,
+      message: 'Backup downloads are disabled in private mode',
+    };
+  }
   try {
     // Validate filename to prevent path traversal
     if (!isValidBackupFilename(filename)) {
@@ -318,7 +346,18 @@ export async function downloadBackup(filename: string): Promise<{ success: boole
       };
     }
 
-    const backupPath = path.join(BACKUP_DIR, filename);
+    // Resolve the path and confirm it stays directly inside the backup directory.
+    const backupRoot = path.resolve(BACKUP_DIR);
+    const backupPath = path.resolve(backupRoot, path.basename(filename));
+    if (
+      path.dirname(backupPath) !== backupRoot
+      || !backupPath.startsWith(backupRoot + path.sep)
+    ) {
+      return {
+        success: false,
+        message: 'Invalid backup filename',
+      };
+    }
     const content = await fs.readFile(backupPath);
     const base64 = content.toString('base64');
 

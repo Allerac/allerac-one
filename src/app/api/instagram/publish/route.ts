@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 /**
  * /api/instagram/publish — Publish post with public image URL
  */
@@ -14,6 +15,8 @@ import { InstagramTool } from '@/app/tools/instagram.tool';
 const igTool = new InstagramTool();
 
 export async function POST(request: Request) {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   let user;
   try {
     user = await requireCurrentUser();

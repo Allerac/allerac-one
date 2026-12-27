@@ -407,7 +407,7 @@ export class DocumentService {
    * Only allows deletion if the user owns the document. Note-backed documents are
    * derived from user_notes and can only be removed by deleting the note.
    */
-  async deleteDocument(documentId: string, userId: string): Promise<void> {
+  async deleteDocument(documentId: string, userId: string, options?: { actorId?: string }): Promise<void> {
     try {
       // V1 knowledge: deletion always wins, recorded before the row goes away.
       const { tombstoneSource, isKnowledgeEnabled } = await import('@/app/lib/v1-knowledge');
@@ -416,7 +416,7 @@ export class DocumentService {
           `SELECT 1 FROM documents WHERE id = $1 AND uploaded_by = $2 AND source_type <> 'note'`,
           [documentId, userId],
         );
-        if (owned.rowCount) await tombstoneSource(documentId, userId);
+        if (owned.rowCount) await tombstoneSource(documentId, options?.actorId ?? userId);
       }
       const result = await pool.query(
         `DELETE FROM documents WHERE id = $1 AND uploaded_by = $2 AND source_type <> 'note'`,
@@ -443,7 +443,12 @@ async function stageUploadedDocument(documentId: string): Promise<void> {
     const doc = (await pool.query('SELECT domain_slug, source_type FROM documents WHERE id = $1', [documentId])).rows[0];
     if (!doc?.domain_slug || doc.source_type === 'note') return;
     if (!(await knowledge.isKnowledgeManaged(doc.domain_slug))) return;
-    if (await knowledge.stageLiveDocumentInDraft(documentId, doc.source_type === 'crawler' ? 'crawler' : 'upload')) {
+    const { isPrivateUnit } = await import('@/app/lib/v2-private-units');
+    const sourceKind = doc.source_type === 'crawler' ? 'crawler' : 'upload';
+    const staged = isPrivateUnit()
+      ? await knowledge.stageLiveDocumentImmediately(documentId, sourceKind)
+      : await knowledge.stageLiveDocumentInDraft(documentId, sourceKind);
+    if (staged) {
       await pool.query('DELETE FROM document_chunks WHERE document_id = $1', [documentId]);
     }
   } catch (error) {

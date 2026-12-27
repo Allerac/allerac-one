@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 /**
  * /api/instagram/conversations — List DM threads + messages
  */
@@ -16,6 +17,8 @@ const credService      = new InstagramCredentialsService();
 const instagramService = new InstagramGraphService();
 
 export async function GET(request: Request) {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   let user;
   try {
     user = await requireCurrentUser();

@@ -88,6 +88,8 @@ export default function V1Taskbar({ data, onLogout }: Props) {
             {data.agents.map((agent) => menuItem(`agent-${agent.name}`, '🤖', agent.name, () => openPage(agentHref(agent.name))))}
             <div style={{ height: 1, background: '#808080', margin: '4px 8px', borderBottom: '1px solid #fff' }} />
             {V1_SYSTEM_APPS.map((app) => menuItem(`app-${app.id}`, app.icon, app.label, () => openPage(systemAppHref(app, data.systemAppsEnabled))))}
+            {data.privateMode && menuItem('app-team', '💬', 'Team', () => openPage('/team'))}
+            {data.privateMode && menuItem('app-members', '👥', 'Members', () => openPage('/members'))}
             {data.newUnitEnabled && menuItem('app-new-unit', '➕', 'New unit', () => openPage('/new-unit'))}
             <div style={{ height: 1, background: '#808080', margin: '4px 8px', borderBottom: '1px solid #fff' }} />
             {menuItem('logout', '🔌', 'Shut Down...', onLogout)}

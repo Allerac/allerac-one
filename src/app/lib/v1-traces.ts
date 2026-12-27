@@ -14,6 +14,7 @@
 import { AsyncLocalStorage } from 'async_hooks';
 import { randomUUID } from 'crypto';
 import pool from '@/app/clients/db';
+import { isPrivateOrMisconfigured, isPrivateUnit } from '@/app/lib/v2-private-units';
 import { currentReleaseContext } from '@/app/lib/v1-releases';
 import { currentBudgetMode } from '@/app/lib/v1-budget';
 import { PUBLIC_DOMAINS } from '@/app/services/chat/public-domains';
@@ -97,7 +98,7 @@ export function traceEmit<E extends object>(emit: ((event: E) => void) | undefin
 }
 
 /** Stores the trace of the latest assistant message of a conversation. Best effort. */
-export async function saveTrace(conversationId: string, domain: string, model: string | null, provider: string | null): Promise<void> {
+export async function saveTrace(conversationId: string, domain: string, model: string | null, provider: string | null, userId: string | null = null): Promise<void> {
   const trace = storage.getStore();
   if (!isTracesEnabled() || !trace) return;
   try {
@@ -116,30 +117,41 @@ export async function saveTrace(conversationId: string, domain: string, model: s
     );
     const u = usage.rows[0] ?? {};
     const release = currentReleaseContext();
-    await pool.query(
-      `INSERT INTO message_traces
-         (message_id, conversation_id, domain_slug, request_id, release_id, preview, mode, model, provider,
-          model_attempts, tool_steps, sources, duration_ms, prompt_tokens, completion_tokens, cost_usd, error)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, '[]'::jsonb, $12, $13, $14, $15, $16)`,
-      [
-        row?.id ?? null,
-        conversationId,
-        domain,
-        trace.requestId,
-        row?.release_id ?? release?.releaseId ?? null,
-        typeof release?.previewInstructions === 'string',
-        currentBudgetMode() ?? 'normal',
-        model,
-        provider,
-        JSON.stringify(trace.modelAttempts),
-        JSON.stringify(trace.toolSteps),
-        Date.now() - trace.startedAt,
-        Number(u.p) || 0,
-        Number(u.c) || 0,
-        u.cost == null || Number(u.unpriced) > 0 ? null : Number(u.cost),
-        trace.error,
-      ],
-    );
+    const baseParams = [
+      row?.id ?? null,
+      conversationId,
+      domain,
+      trace.requestId,
+      row?.release_id ?? release?.releaseId ?? null,
+      typeof release?.previewInstructions === 'string',
+      currentBudgetMode() ?? 'normal',
+      model,
+      provider,
+      JSON.stringify(trace.modelAttempts),
+      JSON.stringify(trace.toolSteps),
+      Date.now() - trace.startedAt,
+      Number(u.p) || 0,
+      Number(u.c) || 0,
+      u.cost == null || Number(u.unpriced) > 0 ? null : Number(u.cost),
+      trace.error,
+    ];
+    if (userId) {
+      await pool.query(
+        `INSERT INTO message_traces
+           (message_id, conversation_id, domain_slug, request_id, release_id, preview, mode, model, provider,
+            model_attempts, tool_steps, sources, duration_ms, prompt_tokens, completion_tokens, cost_usd, error, user_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, '[]'::jsonb, $12, $13, $14, $15, $16, $17)`,
+        [...baseParams, userId],
+      );
+    } else {
+      await pool.query(
+        `INSERT INTO message_traces
+           (message_id, conversation_id, domain_slug, request_id, release_id, preview, mode, model, provider,
+            model_attempts, tool_steps, sources, duration_ms, prompt_tokens, completion_tokens, cost_usd, error)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, '[]'::jsonb, $12, $13, $14, $15, $16)`,
+        baseParams,
+      );
+    }
   } catch (error) {
     console.error('[v1-traces] Could not store the trace:', error);
   }
@@ -188,12 +200,19 @@ export async function runConversationPurge(options: { force?: boolean; now?: Dat
     }
     await client.query(`UPDATE v1_maintenance_jobs SET last_started_at = NOW(), runs = runs + 1 WHERE name = $1`, [PURGE_JOB]);
     const cutoff = new Date(now - RETENTION_DAYS * 86_400_000);
-    const stale = await client.query(
-      `SELECT c.id FROM chat_conversations c
-       WHERE c.domain_slug = ANY($2::text[])
-         AND COALESCE((SELECT MAX(m.created_at) FROM chat_messages m WHERE m.conversation_id = c.id), c.created_at) < $1`,
-      [cutoff, [...PURGE_DOMAINS]],
-    );
+    const privateMode = isPrivateUnit();
+    const stale = privateMode
+      ? await client.query(
+          `SELECT c.id FROM chat_conversations c
+           WHERE COALESCE((SELECT MAX(m.created_at) FROM chat_messages m WHERE m.conversation_id = c.id), c.created_at) < $1`,
+          [cutoff],
+        )
+      : await client.query(
+          `SELECT c.id FROM chat_conversations c
+           WHERE c.domain_slug = ANY($2::text[])
+             AND COALESCE((SELECT MAX(m.created_at) FROM chat_messages m WHERE m.conversation_id = c.id), c.created_at) < $1`,
+          [cutoff, [...PURGE_DOMAINS]],
+        );
     const ids: string[] = stale.rows.map((r: { id: string }) => r.id);
     if (ids.length > 0) {
       // Improvement-chat messages that quote a flagged answer of these conversations.
@@ -259,6 +278,7 @@ export async function listMonitorConversations(filter: {
   to?: string | null;
   limit?: number;
 }): Promise<MonitorConversation[]> {
+  if (isPrivateOrMisconfigured()) return [];
   const limit = Math.min(Math.max(filter.limit ?? 50, 1), 200);
   const result = await pool.query(
     `SELECT c.id, c.title, c.domain_slug, c.api_key_id,
@@ -300,6 +320,7 @@ export async function listMonitorConversations(filter: {
 }
 
 export async function getMonitorConversation(conversationId: string) {
+  if (isPrivateOrMisconfigured()) return null;
   const conv = await pool.query(
     'SELECT id, title, domain_slug, api_key_id, created_at FROM chat_conversations WHERE id = $1',
     [conversationId],
@@ -342,6 +363,7 @@ export async function getMonitorConversation(conversationId: string) {
 
 /** Flags an assistant message as bad. Flagging twice updates the note. */
 export async function flagMessage(messageId: string, note: string | null, userId: string | null): Promise<{ id: string } | null> {
+  if (isPrivateOrMisconfigured()) return null;
   const msg = await pool.query(
     `SELECT m.id, m.conversation_id, m.content, c.domain_slug FROM chat_messages m
      JOIN chat_conversations c ON c.id = m.conversation_id
@@ -367,6 +389,7 @@ export async function flagMessage(messageId: string, note: string | null, userId
  * domain skill is missing.
  */
 export async function sendFlagToImprovementChat(flagId: string, userId: string): Promise<{ skillId: string } | null> {
+  if (isPrivateOrMisconfigured()) return null;
   const flag = (await pool.query('SELECT * FROM message_flags WHERE id = $1', [flagId])).rows[0];
   if (!flag || !flag.domain_slug) return null;
   const skill = (await pool.query(

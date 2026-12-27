@@ -23,6 +23,12 @@ export interface SearchOptions {
   limit?: number;
   similarityThreshold?: number;
   domainSlug?: string | null;
+  /**
+   * Private Units V2: search all uploaded/crawled documents in the Unit's domain
+   * (by domain + active revision) regardless of uploaded_by, excluding notes and
+   * tombstones.
+   */
+  sharedUnitScope?: boolean;
 }
 
 export class VectorSearchService {
@@ -73,34 +79,69 @@ export class VectorSearchService {
       console.log('[RAG] Querying DB with:', { userId, threshold: 1 - similarityThreshold, limit });
 
       // V1 knowledge: a managed domain searches its release's knowledge revision.
+      const sharedUnitScope = options.sharedUnitScope === true && domainSlug !== null;
       const revision = await searchableRevision(domainSlug);
       const res = revision
-        ? await pool.query(
-          `SELECT vc.version_id AS chunk_id, ri.document_id, vc.content,
-                  (vc.embedding <=> $1::vector) AS distance, vc.metadata, d.filename AS document_filename
-           FROM knowledge_revision_items ri
-           JOIN knowledge_document_version_chunks vc ON vc.version_id = ri.version_id
-           JOIN documents d ON d.id = ri.document_id
-           WHERE ri.revision_id = $5 AND NOT ri.disabled
-             AND d.status = 'completed'
-             AND d.uploaded_by = $2
-             AND vc.embedding IS NOT NULL
-             AND NOT EXISTS (SELECT 1 FROM knowledge_source_tombstones t WHERE t.document_id = ri.document_id)
-             AND (vc.embedding <=> $1::vector) < $3
-           ORDER BY vc.embedding <=> $1::vector
-           LIMIT $4`,
-          [embeddingString, userId, 1 - similarityThreshold, limit, revision],
-        )
-        : await pool.query(
-          'SELECT * FROM search_document_chunks($1, $2, $3, $4, $5)',
-          [
-            embeddingString,
-            userId,
-            1 - similarityThreshold,
-            limit,
-            domainSlug,
-          ]
-        );
+        ? sharedUnitScope
+          ? await pool.query(
+            `SELECT vc.version_id AS chunk_id, ri.document_id, vc.content,
+                    (vc.embedding <=> $1::vector) AS distance, vc.metadata, d.filename AS document_filename
+             FROM knowledge_revision_items ri
+             JOIN knowledge_document_version_chunks vc ON vc.version_id = ri.version_id
+             JOIN documents d ON d.id = ri.document_id
+             WHERE ri.revision_id = $5 AND NOT ri.disabled
+               AND d.status = 'completed'
+               AND d.domain_slug = $2
+               AND d.source_type IN ('upload', 'crawler')
+               AND vc.embedding IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM knowledge_source_tombstones t WHERE t.document_id = ri.document_id)
+               AND (vc.embedding <=> $1::vector) < $3
+             ORDER BY vc.embedding <=> $1::vector
+             LIMIT $4`,
+            [embeddingString, domainSlug, 1 - similarityThreshold, limit, revision],
+          )
+          : await pool.query(
+            `SELECT vc.version_id AS chunk_id, ri.document_id, vc.content,
+                    (vc.embedding <=> $1::vector) AS distance, vc.metadata, d.filename AS document_filename
+             FROM knowledge_revision_items ri
+             JOIN knowledge_document_version_chunks vc ON vc.version_id = ri.version_id
+             JOIN documents d ON d.id = ri.document_id
+             WHERE ri.revision_id = $5 AND NOT ri.disabled
+               AND d.status = 'completed'
+               AND d.uploaded_by = $2
+               AND vc.embedding IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM knowledge_source_tombstones t WHERE t.document_id = ri.document_id)
+               AND (vc.embedding <=> $1::vector) < $3
+             ORDER BY vc.embedding <=> $1::vector
+             LIMIT $4`,
+            [embeddingString, userId, 1 - similarityThreshold, limit, revision],
+          )
+        : sharedUnitScope
+          ? await pool.query(
+            `SELECT dc.id AS chunk_id, dc.document_id, dc.content,
+                    (dc.embedding <=> $1::vector) AS distance, dc.metadata, d.filename AS document_filename
+             FROM document_chunks dc
+             JOIN documents d ON d.id = dc.document_id
+             WHERE d.domain_slug = $2
+               AND d.status = 'completed'
+               AND d.source_type IN ('upload', 'crawler')
+               AND dc.embedding IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM knowledge_source_tombstones t WHERE t.document_id = d.id)
+               AND (dc.embedding <=> $1::vector) < $3
+             ORDER BY dc.embedding <=> $1::vector
+             LIMIT $4`,
+            [embeddingString, domainSlug, 1 - similarityThreshold, limit],
+          )
+          : await pool.query(
+            'SELECT * FROM search_document_chunks($1, $2, $3, $4, $5)',
+            [
+              embeddingString,
+              userId,
+              1 - similarityThreshold,
+              limit,
+              domainSlug,
+            ]
+          );
 
       console.log('[RAG] Results found:', res.rows.length, res.rows.map((r: any) => ({ filename: r.document_filename, distance: r.distance })));
 

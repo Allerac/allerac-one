@@ -200,6 +200,84 @@ export async function stageDraftVersion(
   }
 }
 
+/**
+ * Private Units V2: stages a document into both the draft revision AND the
+ * active release's knowledge revision so newly uploaded files are searchable
+ * immediately without waiting for an admin Publish.
+ */
+export async function stageLiveDocumentImmediately(
+  documentId: string,
+  source: 'upload' | 'crawler',
+): Promise<boolean> {
+  if (!isKnowledgeEnabled()) return false;
+  const doc = (await pool.query('SELECT domain_slug, status, filename FROM documents WHERE id = $1', [documentId])).rows[0];
+  if (!doc?.domain_slug || doc.status !== 'completed') return false;
+  const domain = String(doc.domain_slug);
+  const draft = await ensureKnowledgeState(domain);
+  if (!draft) return false;
+  const rows = (await pool.query(
+    'SELECT chunk_index, content, embedding::text AS embedding, token_count, metadata FROM document_chunks WHERE document_id = $1 ORDER BY chunk_index',
+    [documentId],
+  )).rows;
+  if (rows.length === 0) return false;
+
+  const chunks: DraftChunk[] = rows.map((r) => ({
+    chunkIndex: Number(r.chunk_index),
+    content: String(r.content),
+    embedding: String(r.embedding),
+    tokenCount: r.token_count == null ? null : Number(r.token_count),
+    metadata: r.metadata,
+  }));
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await lockDomain(client, domain);
+    const hash = sha256(chunks.map((c) => c.content).join('\n'));
+    const version = String((await client.query(
+      `INSERT INTO knowledge_document_versions (document_id, domain_slug, content_hash, filename, source)
+       VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+      [documentId, domain, hash, doc.filename ?? null, source],
+    )).rows[0].id);
+
+    for (const chunk of chunks) {
+      await client.query(
+        `INSERT INTO knowledge_document_version_chunks (version_id, chunk_index, content, embedding, token_count, metadata)
+         VALUES ($1, $2, $3, $4::vector, $5, $6)`,
+        [version, chunk.chunkIndex, chunk.content, chunk.embedding, chunk.tokenCount, chunk.metadata ? JSON.stringify(chunk.metadata) : null],
+      );
+    }
+
+    await client.query(
+      `INSERT INTO knowledge_revision_items (revision_id, document_id, version_id) VALUES ($1, $2, $3)
+       ON CONFLICT (revision_id, document_id) DO UPDATE SET version_id = EXCLUDED.version_id, disabled = FALSE`,
+      [draft, documentId, version],
+    );
+
+    const activeRev = (await client.query(
+      `SELECT r.knowledge_revision_id AS id FROM agent_config_state s
+       JOIN agent_config_releases r ON r.id = s.active_release_id WHERE s.domain_slug = $1`,
+      [domain],
+    )).rows[0]?.id;
+    if (activeRev && String(activeRev) !== draft) {
+      await client.query(
+        `INSERT INTO knowledge_revision_items (revision_id, document_id, version_id) VALUES ($1, $2, $3)
+         ON CONFLICT (revision_id, document_id) DO UPDATE SET version_id = EXCLUDED.version_id, disabled = FALSE`,
+        [String(activeRev), documentId, version],
+      );
+    }
+
+    await client.query('UPDATE agent_knowledge_state SET updated_at = NOW() WHERE domain_slug = $1', [domain]);
+    await client.query('COMMIT');
+    return true;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 /** Copies the live chunks of a document into the draft revision. */
 export async function stageLiveDocumentInDraft(documentId: string, source: 'upload' | 'crawler'): Promise<boolean> {
   if (!isKnowledgeEnabled()) return false;

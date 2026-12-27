@@ -7,6 +7,7 @@ import {
   snapshotAgeMs,
 } from '@/app/lib/units-inventory';
 import { parseAllowedDetectDomains } from '@/app/lib/v1-new-unit';
+import { isPrivateUnitsEnabled } from '@/app/lib/v2-private-units';
 import { formatAge } from '@/app/components/v1/v1-format';
 import V1NewUnit from '@/app/components/v1/V1NewUnit';
 
@@ -30,6 +31,7 @@ export default async function NewUnitPage() {
         existingHostnames={[]}
         usedPorts={[]}
         defaultDomain={defaultDomain}
+        privateUnitsEnabled={isPrivateUnitsEnabled()}
       />
     );
   }
@@ -52,6 +54,7 @@ export default async function NewUnitPage() {
       existingHostnames={existingHostnames}
       usedPorts={usedPorts}
       defaultDomain={defaultDomain}
+        privateUnitsEnabled={isPrivateUnitsEnabled()}
     />
   );
 }

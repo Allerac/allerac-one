@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { z } from 'zod';
 import { assertDomainAccess } from '@/app/lib/domain-access-check';
 import {
@@ -34,6 +35,8 @@ function parseTypes(raw: string | undefined): KnowledgeSourceType[] | null {
 }
 
 export async function GET(request: Request): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const parsed = querySchema.safeParse(Object.fromEntries(new URL(request.url).searchParams));
     if (!parsed.success) return apiError('validation_error', 'Invalid query', 400, parsed.error.flatten());

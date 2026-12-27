@@ -1,4 +1,5 @@
 import { authenticationErrorResponse, ForbiddenError, requireCurrentUser } from '@/app/lib/auth-session';
+import { isPrivateOrMisconfigured } from '@/app/lib/v2-private-units';
 import { assertTerminalAccess, terminalConfiguration } from '@/app/lib/unit-terminal';
 import { requireTerminalUnlock, terminalReauthResponse } from '@/app/lib/terminal-unlock';
 import { isTerminalProvider, type TerminalProvider } from '@/app/terminal/providers';
@@ -32,6 +33,7 @@ async function recordLifecycle(operation: string, provider: TerminalProvider, us
 async function proxy(request: Request, context: { params: Promise<{ operation: string }> }) {
   try {
     const user = await requireCurrentUser();
+    if (isPrivateOrMisconfigured() && !user.is_admin) throw new ForbiddenError('Terminal is not available for members in private mode');
     const provider = new URL(request.url).searchParams.get('provider') || 'claude';
     if (!isTerminalProvider(provider)) return failure('unknown_provider', 'Unknown terminal provider', 400);
     // Checked on every request: revoking access takes effect on the next poll or keystroke.

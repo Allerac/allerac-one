@@ -12,6 +12,29 @@ const nextConfig: NextConfig = {
         source: '/:path*',
         headers: getSecurityHeaders(),
       },
+      {
+        source: '/join/private',
+        headers: [
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'Cache-Control', value: 'no-store' },
+        ],
+      },
+      {
+        // Placed after the global rule so it overrides the default Referrer-Policy.
+        source: '/api/v1/private/invites/:path*',
+        headers: [
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'Cache-Control', value: 'no-store' },
+        ],
+      },
+      {
+        // Prevent invite/reset links returned by admin member endpoints from being cached or leaked.
+        source: '/api/v1/private/members/:path*',
+        headers: [
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'Cache-Control', value: 'no-store' },
+        ],
+      },
     ];
   },
   reactCompiler: true,

@@ -1,7 +1,10 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 
 export async function GET() {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   const clientId = process.env.GOOGLE_CLIENT_ID;
   if (!clientId) redirect('/login?error=google_not_configured');
 

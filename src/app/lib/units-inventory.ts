@@ -33,6 +33,11 @@ const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}
 const TOKEN_RE = /^[\x21-\x7e]{1,64}$/;
 
 export type UnitRole = 'main' | 'unit';
+/**
+ * Unit mode reported by the collector from ALLERAC_UNIT_MODE.
+ * 'invalid' means the value was set but is neither "public" nor "private".
+ */
+export type InventoryUnitMode = 'public' | 'private' | 'invalid';
 export type UnitStatus = 'running' | 'degraded' | 'stopped' | 'unknown';
 export type ContainerState =
   | 'running' | 'exited' | 'paused' | 'restarting' | 'created' | 'dead' | 'removing' | 'unknown';
@@ -94,6 +99,8 @@ export interface InventoryUnit {
   probe: UnitProbe;
   /** null when the collector could not read it (or ran with --no-spend). */
   spend: UnitSpend | null;
+  /** Missing in older snapshots, which means public. */
+  mode?: InventoryUnitMode;
 }
 
 export interface UnitsInventory {
@@ -227,6 +234,21 @@ function parseSpend(value: unknown): UnitSpend | null {
     : { last24hUsd, monthUsd, monthRequests, providers, todayUsd };
 }
 
+/**
+ * Strict inventory mode parsing, mirroring parseUnitMode in v2-private-units.ts:
+ * - missing (older collector), null, empty or exact "public" -> 'public'
+ * - exact "private" -> 'private'
+ * - anything else (case variants, typos, non-strings) -> 'invalid', never 'public'
+ */
+export function parseInventoryUnitMode(value: unknown): InventoryUnitMode {
+  if (value === undefined || value === null) return 'public';
+  if (typeof value !== 'string') return 'invalid';
+  const trimmed = value.trim();
+  if (trimmed === '' || trimmed === 'public') return 'public';
+  if (trimmed === 'private') return 'private';
+  return 'invalid';
+}
+
 /** A unit, or null when its name or role is not usable (the unit is then dropped). */
 function parseUnit(value: unknown): InventoryUnit | null {
   if (!isRecord(value)) return null;
@@ -250,6 +272,7 @@ function parseUnit(value: unknown): InventoryUnit | null {
     lastBackup: parseBackup(value.lastBackup),
     probe: parseProbe(value.probe),
     spend: parseSpend(value.spend),
+    mode: parseInventoryUnitMode(value.mode),
   };
 }
 

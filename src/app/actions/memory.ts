@@ -1,5 +1,7 @@
 'use server';
 
+import { assertNotPrivateUnit } from '@/app/lib/v2-private-units';
+
 import { ConversationMemoryService } from '@/app/services/memory/conversation-memory.service';
 import { memoryReadDomain } from '@/app/services/memory/memory-scope';
 import { ConversationSummary } from '@/app/services/memory/conversation-memory.service';
@@ -16,6 +18,7 @@ async function resolveLLMConfig() {
 }
 
 export async function generateConversationSummary(conversationId: string, domainSlug?: string | null) {
+  assertNotPrivateUnit();
     const user = await requireCurrentUser();
     if (domainSlug) await assertDomainAccess(user, domainSlug);
     const llmConfig = await resolveLLMConfig();
@@ -37,6 +40,7 @@ export async function generateConversationSummary(conversationId: string, domain
 }
 
 export async function getRecentSummaries(limit?: number, minImportance?: number, domainSlug?: string | null) {
+  assertNotPrivateUnit();
     const user = await requireCurrentUser();
     if (domainSlug) await assertDomainAccess(user, domainSlug);
     const llmConfig = await resolveLLMConfig();
@@ -46,6 +50,7 @@ export async function getRecentSummaries(limit?: number, minImportance?: number,
 }
 
 export async function shouldSummarizeConversation(conversationId: string) {
+  assertNotPrivateUnit();
     const user = await requireCurrentUser();
     const llmConfig = await resolveLLMConfig();
     const memoryService = new ConversationMemoryService(llmConfig);
@@ -53,12 +58,14 @@ export async function shouldSummarizeConversation(conversationId: string) {
 }
 
 export async function formatMemoryContext(summaries: ConversationSummary[]) {
+  assertNotPrivateUnit();
     const llmConfig = await resolveLLMConfig();
     const memoryService = new ConversationMemoryService(llmConfig);
     return memoryService.formatMemoryContext(summaries);
 }
 
 export async function getSummaryStats(domainSlug?: string | null) {
+  assertNotPrivateUnit();
     const user = await requireCurrentUser();
     if (domainSlug) await assertDomainAccess(user, domainSlug);
     const llmConfig = await resolveLLMConfig();
@@ -67,6 +74,7 @@ export async function getSummaryStats(domainSlug?: string | null) {
 }
 
 export async function deleteSummary(summaryId: string) {
+  assertNotPrivateUnit();
     const user = await requireCurrentUser();
     const llmConfig = await resolveLLMConfig();
     const memoryService = new ConversationMemoryService(llmConfig);
@@ -80,6 +88,7 @@ export async function saveCorrectionMemory(
     emotion: number,
     domainSlug?: string | null
 ) {
+  assertNotPrivateUnit();
     try {
         const user = await requireCurrentUser();
         if (domainSlug) await assertDomainAccess(user, domainSlug);

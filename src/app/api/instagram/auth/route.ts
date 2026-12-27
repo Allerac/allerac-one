@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 /**
  * /api/instagram/auth — Initiates Instagram OAuth flow
  *
@@ -18,6 +19,8 @@ import { InstagramGraphService } from '@/app/services/instagram/instagram-graph.
 const instagramService = new InstagramGraphService();
 
 export async function GET() {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const user = await requireCurrentUser();
     await assertDomainAccess(user, 'social');

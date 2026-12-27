@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { NextRequest } from 'next/server';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
@@ -9,6 +10,8 @@ const authService = new AuthService();
 const SESSION_COOKIE_NAME = 'session_token';
 
 export async function GET(req: NextRequest) {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   const { searchParams } = req.nextUrl;
   const code  = searchParams.get('code');
   const state = searchParams.get('state');

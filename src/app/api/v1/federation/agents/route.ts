@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { agentsService } from '@/federation/agents.instance';
 import { loadAgentToolSettings } from '@/app/services/agent/agent-tool-settings.repository';
 import { agentDataPageIds } from '@/app/services/agent/agent-pages';
@@ -11,6 +12,8 @@ export const dynamic = 'force-dynamic';
 
 /** A paired Unit lists the agents this Unit exposes to it. */
 export async function GET(request: Request): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const caller = await requireApiPrincipal('federation:agents:list', request);
     if (caller.type !== 'service') return apiError('forbidden', 'Forbidden', 403);

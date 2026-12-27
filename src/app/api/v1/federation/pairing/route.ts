@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { acquireOperationLimitAsync, operationLimitResponse } from '@/app/lib/operation-limiter';
 import { isPairingAccepted } from '@/federation/manifest';
 import { pairingService } from '@/federation/pairing.instance';
@@ -11,6 +12,8 @@ import { apiData, apiError } from '../../_lib/responses';
  * request that an admin must accept.
  */
 export async function POST(request: Request): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   if (!isPairingAccepted()) return apiError('not_found', 'Not found', 404);
 
   const limit = await acquireOperationLimitAsync('federation-pairing', 'global');

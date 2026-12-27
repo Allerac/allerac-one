@@ -16,6 +16,7 @@ import { MODELS } from '../llm/models';
 import { NoChatModelError, resolveChatModelWithCredentials } from '../llm/chat-model-resolver';
 import { providerBaseUrl } from '../llm/provider-credentials';
 import pool from '../../clients/db';
+import { assertNotPrivateUnit } from '@/app/lib/v2-private-units';
 import https from 'https';
 import http from 'http';
 
@@ -40,6 +41,7 @@ export class AlleracTelegramBot {
   }> = new Map();
 
   constructor(config: TelegramBotConfig) {
+    assertNotPrivateUnit('Telegram bot service is disabled in private mode');
     this.config = config;
     this.bot = new TelegramBot(config.token, {
       polling: {

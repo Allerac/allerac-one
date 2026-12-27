@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { pairingService } from '@/federation/pairing.instance';
 import { requireSessionAdmin } from '../../_lib/auth';
 import { federationErrorResponse } from '../../_lib/federation';
@@ -7,6 +8,8 @@ type Context = { params: Promise<{ id: string }> };
 
 /** Revokes an active pairing or cancels a pending one. */
 export async function DELETE(_request: Request, context: Context): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   try {
     await requireSessionAdmin();
     const { id } = await context.params;

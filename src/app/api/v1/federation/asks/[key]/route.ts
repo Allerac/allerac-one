@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { agentsService } from '@/federation/agents.instance';
 import { IDEMPOTENCY_KEY } from '@/federation/ask-dedupe';
 import { askResultReply } from '@/federation/ask-http';
@@ -12,6 +13,8 @@ export const dynamic = 'force-dynamic';
  * (federation P4c). Same scope as asking; other principals get 404.
  */
 export async function GET(request: Request, { params }: { params: Promise<{ key: string }> }): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const caller = await requireApiPrincipal('federation:agents:ask', request);
     if (caller.type !== 'service') return apiError('forbidden', 'Forbidden', 403);
