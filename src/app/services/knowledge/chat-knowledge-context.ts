@@ -29,6 +29,8 @@ export interface ChatKnowledgeContextInput {
   includeNotes?: boolean;
   memories?: boolean;
   publicDomain?: boolean;
+  /** Private Units V2.0: restrict unified RAG strictly to uploaded documents (no notes, no memories). */
+  documentsOnly?: boolean;
 }
 
 export async function loadChatKnowledgeContext(input: ChatKnowledgeContextInput): Promise<string> {
@@ -41,7 +43,11 @@ export async function loadChatKnowledgeContext(input: ChatKnowledgeContextInput)
           domainSlug: input.domainSlug,
           includeShared: input.includeShared,
           includeNotes: input.includeNotes,
-          ...(input.memories === false && { sourceTypes: ['note', 'document'] }),
+          ...(input.documentsOnly === true
+            ? { sourceTypes: ['document'] }
+            : input.memories === false
+              ? { sourceTypes: ['note', 'document'] }
+              : {}),
           limit: CHAT_RAG_LIMIT,
           minSimilarity: CHAT_RAG_MIN_SIMILARITY,
         },

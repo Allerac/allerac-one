@@ -133,6 +133,18 @@ export default function V1Desktop({ data, clippyEnabled = false }: { data: V1Des
             <span style={labelStyle}>{app.label}</span>
           </button>
         ))}
+        {data.privateMode && (
+          <button
+            type="button"
+            data-testid="v1-app-team"
+            onClick={() => openPage('/team')}
+            title="Team workspace — click to open"
+            style={iconButton}
+          >
+            <div style={{ width: 48, height: 48, fontSize: 30, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>💬</div>
+            <span style={labelStyle}>Team</span>
+          </button>
+        )}
         {data.newUnitEnabled && (
           <button
             type="button"

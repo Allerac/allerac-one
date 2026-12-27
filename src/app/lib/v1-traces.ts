@@ -14,7 +14,7 @@
 import { AsyncLocalStorage } from 'async_hooks';
 import { randomUUID } from 'crypto';
 import pool from '@/app/clients/db';
-import { isPrivateOrMisconfigured } from '@/app/lib/v2-private-units';
+import { isPrivateOrMisconfigured, isPrivateUnit } from '@/app/lib/v2-private-units';
 import { currentReleaseContext } from '@/app/lib/v1-releases';
 import { currentBudgetMode } from '@/app/lib/v1-budget';
 import { PUBLIC_DOMAINS } from '@/app/services/chat/public-domains';
@@ -200,12 +200,19 @@ export async function runConversationPurge(options: { force?: boolean; now?: Dat
     }
     await client.query(`UPDATE v1_maintenance_jobs SET last_started_at = NOW(), runs = runs + 1 WHERE name = $1`, [PURGE_JOB]);
     const cutoff = new Date(now - RETENTION_DAYS * 86_400_000);
-    const stale = await client.query(
-      `SELECT c.id FROM chat_conversations c
-       WHERE c.domain_slug = ANY($2::text[])
-         AND COALESCE((SELECT MAX(m.created_at) FROM chat_messages m WHERE m.conversation_id = c.id), c.created_at) < $1`,
-      [cutoff, [...PURGE_DOMAINS]],
-    );
+    const privateMode = isPrivateUnit();
+    const stale = privateMode
+      ? await client.query(
+          `SELECT c.id FROM chat_conversations c
+           WHERE COALESCE((SELECT MAX(m.created_at) FROM chat_messages m WHERE m.conversation_id = c.id), c.created_at) < $1`,
+          [cutoff],
+        )
+      : await client.query(
+          `SELECT c.id FROM chat_conversations c
+           WHERE c.domain_slug = ANY($2::text[])
+             AND COALESCE((SELECT MAX(m.created_at) FROM chat_messages m WHERE m.conversation_id = c.id), c.created_at) < $1`,
+          [cutoff, [...PURGE_DOMAINS]],
+        );
     const ids: string[] = stale.rows.map((r: { id: string }) => r.id);
     if (ids.length > 0) {
       // Improvement-chat messages that quote a flagged answer of these conversations.

@@ -208,6 +208,26 @@ describe('V2 Private Units — route, action, and page enumeration', () => {
     }
   });
 
+  it('guards /team page and all /api/v1/private/conversations routes strictly for private mode', () => {
+    const pages = walkFiles(APP_ROOT, 'page.tsx');
+    expect(pages).toContain('team/page.tsx');
+    const teamSrc = fs.readFileSync(path.join(APP_ROOT, 'team/page.tsx'), 'utf8');
+    expect(teamSrc).toContain('isPrivateUnit()');
+    expect(teamSrc).toContain('requireAuthenticatedUser()');
+
+    const privateChatRoutes = walkFiles(path.join(APP_ROOT, 'api/v1/private/conversations'), 'route.ts');
+    expect(privateChatRoutes.length).toBeGreaterThanOrEqual(4);
+    for (const rel of privateChatRoutes) {
+      const src = fs.readFileSync(path.join(APP_ROOT, rel), 'utf8');
+      expect(src).toContain('isPrivateUnit()');
+      expect(src).toContain('requireCurrentUser()');
+      expect(src).toContain('private-chat-access');
+      if (/export async function (POST|PATCH|DELETE)/.test(src)) {
+        expect(src).toContain('rejectCrossOriginRequest');
+      }
+    }
+  });
+
   it('enforces Bearer API-key rejection inside shared /api/v1/_lib/auth.ts', () => {
     const src = fs.readFileSync(path.join(APP_ROOT, 'api/v1/_lib/auth.ts'), 'utf8');
     expect(src).toContain('assertPrivateUnitAllowsApiKeys');

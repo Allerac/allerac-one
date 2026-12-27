@@ -6,6 +6,7 @@
 import { isBudgetFallbackEnabled } from '@/app/lib/v1-budget';
 import { isSystemAppsEnabled } from '@/app/lib/v1-system-apps';
 import { isV1NewUnitEnabled } from '@/app/lib/v1-ui';
+import { isPrivateUnit } from '@/app/lib/v2-private-units';
 import {
   readUnitsInventory,
   serverDisplayName,
@@ -46,6 +47,8 @@ export interface V1DesktopData {
   systemAppsEnabled?: boolean;
   /** True when ALLERAC_V1_NEW_UNIT_ENABLED is "true". */
   newUnitEnabled?: boolean;
+  /** True when this Unit is running in V2 Private Unit mode. */
+  privateMode?: boolean;
 }
 
 export async function loadV1DesktopData(
@@ -105,5 +108,6 @@ export async function loadV1DesktopData(
     alerts,
     systemAppsEnabled: isSystemAppsEnabled(env),
     newUnitEnabled: isV1NewUnitEnabled(env),
+    privateMode: isPrivateUnit(env),
   };
 }
