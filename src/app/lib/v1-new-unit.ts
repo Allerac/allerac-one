@@ -296,6 +296,19 @@ export interface NewUnitCommandParams {
   profile: UnitProfile;
   hostname: string;
   port: number;
+  /** Access mode of the new Unit. Omitted or 'public' keeps the V1.1 output. */
+  mode?: NewUnitAccessMode;
+}
+
+export type NewUnitAccessMode = 'public' | 'private';
+
+export const NEW_UNIT_MODE_DESCRIPTIONS: Record<NewUnitAccessMode, string> = {
+  public: 'Open to visitors through an API key or embedded widget (e.g. website chat).',
+  private: 'Login-only workspace for your team. Invited members get private chats, team chats, and shared files.',
+};
+
+function isNewUnitAccessMode(value: unknown): value is NewUnitAccessMode {
+  return value === undefined || value === 'public' || value === 'private';
 }
 
 /**
@@ -311,7 +324,33 @@ export function buildHostUnitCommands(params: NewUnitCommandParams): string {
   const { port, error: portErr } = validateUnitPort(params.port);
   if (portErr || port === null) throw new Error(portErr ?? 'Invalid port.');
 
+  if (!isNewUnitAccessMode(params.mode)) throw new Error('Invalid mode.');
+
   const { slug, profile, hostname } = params;
+  if (params.mode === 'private') {
+    // Private Units keep the local Ollama so the budget fallback works out of the box.
+    const create = `scripts/units/new-unit.sh ${slug} --profile ${profile} --hostname ${hostname} --with-ollama`;
+    return [
+      '# 1. Update the primary repo and preview the Unit plan (dry run)',
+      'cd ~/allerac-one',
+      'git fetch origin',
+      `${create} --dry-run`,
+      '',
+      '# 2. Create the Unit worktree, branch, and .env (fresh secrets)',
+      create,
+      '',
+      '# 3. Enable Private Unit mode in the Unit .env (added only once)',
+      `cd ~/allerac-units/${slug}`,
+      "grep -q '^ALLERAC_UNIT_MODE=' .env || echo 'ALLERAC_UNIT_MODE=private' >> .env",
+      "grep -q '^ALLERAC_V2_PRIVATE_UNITS_ENABLED=' .env || echo 'ALLERAC_V2_PRIVATE_UNITS_ENABLED=true' >> .env",
+      "grep -q '^EMBEDDING_PROVIDER=' .env || echo 'EMBEDDING_PROVIDER=ollama' >> .env",
+      '',
+      '# 4. Inspect services, start the Unit, and verify locally',
+      'docker compose config --services',
+      'docker compose up -d --build',
+      `curl -s http://localhost:${port}/api/v1/version`,
+    ].join('\n');
+  }
   return [
     '# 1. Update the primary repo and preview the Unit plan (dry run)',
     'cd ~/allerac-one',
@@ -327,6 +366,39 @@ export function buildHostUnitCommands(params: NewUnitCommandParams): string {
     'docker compose up -d --build',
     `curl -s http://localhost:${port}/api/v1/version`,
   ].join('\n');
+}
+
+export interface PrivateHandoffStep {
+  title: string;
+  detail: string;
+  /** Path on the new Unit, when the step opens a page there. */
+  path?: string;
+}
+
+/**
+ * Section 4 (Handoff) steps for a Private Unit. Replaces the public API key step.
+ * Re-validates the hostname so it can be shown safely.
+ */
+export function buildPrivateHandoffSteps(hostname: string): PrivateHandoffStep[] {
+  const hostErr = validateUnitHostname(hostname);
+  if (hostErr) throw new Error(hostErr);
+  return [
+    {
+      title: 'Sign in as the admin',
+      detail: `Open https://${hostname}/login and sign in with the admin account of the new Unit.`,
+      path: '/login',
+    },
+    {
+      title: 'Invite the first teammates',
+      detail: 'Open Members to invite teammates. Each invite is a one-time link that expires after 72 hours; share it privately.',
+      path: '/members',
+    },
+    {
+      title: 'Start collaborating',
+      detail: 'Open Team to create team chats and share files in Knowledge. Files are searchable by the whole team as soon as they are uploaded.',
+      path: '/team',
+    },
+  ];
 }
 
 /**

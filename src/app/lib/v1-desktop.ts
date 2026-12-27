@@ -6,11 +6,13 @@
 import { isBudgetFallbackEnabled } from '@/app/lib/v1-budget';
 import { isSystemAppsEnabled } from '@/app/lib/v1-system-apps';
 import { isV1NewUnitEnabled } from '@/app/lib/v1-ui';
-import { isPrivateUnit } from '@/app/lib/v2-private-units';
+import { isPrivateUnit, isPrivateUnitsEnabled } from '@/app/lib/v2-private-units';
 import {
   readUnitsInventory,
   serverDisplayName,
   snapshotAgeMs,
+  parseInventoryUnitMode,
+  type InventoryUnitMode,
   type UnitRole,
   type UnitStatus,
   type UnitsInventoryUnavailableReason,
@@ -27,6 +29,11 @@ export interface V1Agent {
   last24hUsd: number | null;
   /** Calendar-day spend in the server time zone; null when the snapshot lacks it. */
   todayUsd?: number | null;
+  /**
+   * Unit mode: 'private' shows the lock and Private pill on /hub. 'invalid' means
+   * ALLERAC_UNIT_MODE is set to an unrecognized value; shown like public.
+   */
+  unitMode?: InventoryUnitMode;
 }
 
 export interface V1DesktopData {
@@ -49,6 +56,34 @@ export interface V1DesktopData {
   newUnitEnabled?: boolean;
   /** True when this Unit is running in V2 Private Unit mode. */
   privateMode?: boolean;
+  /** True when ALLERAC_V2_PRIVATE_UNITS_ENABLED is exactly "true" on this installation. */
+  privateUnitsEnabled?: boolean;
+}
+
+const UNIT_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+
+/**
+ * Mode of this installation from its own environment, with the same strict
+ * rules as parseUnitMode: unset, empty or "public" -> public; "private" ->
+ * private; anything else -> invalid.
+ */
+export function localUnitMode(env: Record<string, string | undefined>): InventoryUnitMode {
+  return parseInventoryUnitMode(env.ALLERAC_UNIT_MODE);
+}
+
+/**
+ * Whether an inventory row is this installation. Units are matched by
+ * ALLERAC_UNIT; the main installation is the row with role "main" unless
+ * ALLERAC_UNIT names a different row.
+ */
+function isLocalRow(
+  unit: { name: string; role: UnitRole },
+  env: Record<string, string | undefined>,
+): boolean {
+  const localName = env.ALLERAC_UNIT?.trim() ?? '';
+  if (localName && UNIT_NAME_RE.test(localName) && unit.name === localName) return true;
+  if (unit.role !== 'main') return false;
+  return !localName || localName === 'allerac' || localName === unit.name;
 }
 
 export async function loadV1DesktopData(
@@ -69,10 +104,13 @@ export async function loadV1DesktopData(
       alerts: [],
       systemAppsEnabled: isSystemAppsEnabled(env),
       newUnitEnabled: isV1NewUnitEnabled(env),
+      privateMode: isPrivateUnit(env),
+      privateUnitsEnabled: isPrivateUnitsEnabled(env),
     };
   }
 
   const { inventory } = result;
+  const localMode = localUnitMode(env);
   const all: V1Agent[] = inventory.units.map((unit) => ({
     name: unit.name,
     role: unit.role,
@@ -83,6 +121,9 @@ export async function loadV1DesktopData(
     monthUsd: unit.spend ? unit.spend.monthUsd : null,
     last24hUsd: unit.spend ? unit.spend.last24hUsd : null,
     todayUsd: unit.spend && unit.spend.todayUsd !== undefined ? unit.spend.todayUsd : null,
+    // This installation's own environment is authoritative for its own row;
+    // other Units use the mode recorded by the collector.
+    unitMode: isLocalRow(unit, env) && localMode !== 'public' ? localMode : (unit.mode ?? 'public'),
   }));
 
   const agents = all.filter((a) => a.role === 'unit');
@@ -109,5 +150,6 @@ export async function loadV1DesktopData(
     systemAppsEnabled: isSystemAppsEnabled(env),
     newUnitEnabled: isV1NewUnitEnabled(env),
     privateMode: isPrivateUnit(env),
+    privateUnitsEnabled: isPrivateUnitsEnabled(env),
   };
 }

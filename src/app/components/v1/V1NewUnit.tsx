@@ -6,6 +6,9 @@ import {
   ALLOWED_UNIT_PROFILES,
   buildCloudflareInstructions,
   buildHostUnitCommands,
+  buildPrivateHandoffSteps,
+  NEW_UNIT_MODE_DESCRIPTIONS,
+  type NewUnitAccessMode,
   isAllowedUnitProfile,
   suggestNextPort,
   validateUnitHostname,
@@ -31,6 +34,8 @@ export interface V1NewUnitProps {
   existingHostnames: string[];
   usedPorts: number[];
   defaultDomain: string;
+  /** Show the Public | Private selector (only when the V2 private-units flag is on). */
+  privateUnitsEnabled?: boolean;
 }
 
 interface GeneratedPlan {
@@ -39,6 +44,7 @@ interface GeneratedPlan {
   profile: UnitProfile;
   hostname: string;
   port: number;
+  mode: NewUnitAccessMode;
   hostCommands: string;
   cloudflareInstructions: string;
 }
@@ -70,11 +76,13 @@ export default function V1NewUnit({
   existingHostnames,
   usedPorts,
   defaultDomain,
+  privateUnitsEnabled = false,
 }: V1NewUnitProps) {
   const initialPort = String(suggestNextPort(usedPorts));
 
   const [slug, setSlug] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [mode, setMode] = useState<NewUnitAccessMode>('public');
   const [profile, setProfile] = useState<UnitProfile>('openworld');
   const [hostname, setHostname] = useState('');
   const [hostnameTouched, setHostnameTouched] = useState(false);
@@ -106,6 +114,7 @@ export default function V1NewUnit({
     plan !== null &&
     (plan.slug !== slug ||
       plan.profile !== profile ||
+      plan.mode !== mode ||
       plan.hostname !== hostname ||
       String(plan.port) !== portInput.trim());
 
@@ -150,6 +159,15 @@ export default function V1NewUnit({
     }
   };
 
+  const handleModeChange = (value: NewUnitAccessMode) => {
+    setMode(value);
+    if (plan) {
+      setDetectResult(null);
+      setDetectRequestError(null);
+      setHandoffOverride(false);
+    }
+  };
+
   const handleProfileChange = (value: string) => {
     if (!isAllowedUnitProfile(value)) return;
     setProfile(value);
@@ -181,6 +199,7 @@ export default function V1NewUnit({
       profile,
       hostname,
       port: portValidation.port,
+      mode,
     });
     const cloudflareInstructions = buildCloudflareInstructions({
       hostname,
@@ -194,6 +213,7 @@ export default function V1NewUnit({
       profile,
       hostname,
       port: portValidation.port,
+      mode,
       hostCommands,
       cloudflareInstructions,
     });
@@ -255,6 +275,7 @@ export default function V1NewUnit({
   const handleReset = () => {
     setSlug('');
     setDisplayName('');
+    setMode('public');
     setProfile('openworld');
     setHostname('');
     setHostnameTouched(false);
@@ -385,6 +406,45 @@ export default function V1NewUnit({
                 </V1Notice>
               )}
 
+              {privateUnitsEnabled && (
+                <div className="v1-field" data-testid="v1-new-unit-mode">
+                  <span className="v1-label" id="v1-new-unit-mode-label">Mode</span>
+                  <div
+                    role="radiogroup"
+                    aria-labelledby="v1-new-unit-mode-label"
+                    className="v1-row"
+                    style={{ gap: 0, display: 'inline-flex', border: '1px solid #4c1d95', borderRadius: 6, overflow: 'hidden', alignSelf: 'flex-start' }}
+                  >
+                    {(['public', 'private'] as const).map((option) => {
+                      const selected = mode === option;
+                      return (
+                        <button
+                          key={option}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          data-testid={'v1-new-unit-mode-' + option}
+                          onClick={() => handleModeChange(option)}
+                          style={{
+                            padding: '6px 18px',
+                            borderWidth: 0,
+                            cursor: 'pointer',
+                            fontWeight: selected ? 700 : 400,
+                            background: selected ? '#4c1d95' : '#fff',
+                            color: selected ? '#fff' : '#4c1d95',
+                          }}
+                        >
+                          {option === 'public' ? 'Public' : 'Private'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <span className="v1-xs v1-muted" data-testid="v1-new-unit-mode-description">
+                    {NEW_UNIT_MODE_DESCRIPTIONS[mode]}
+                  </span>
+                </div>
+              )}
+
               <div className="v1-new-unit-grid">
                 <div className="v1-field">
                   <label htmlFor="v1-new-unit-slug" className="v1-label">Unit slug</label>
@@ -437,6 +497,13 @@ export default function V1NewUnit({
                       <option key={p} value={p}>{p}</option>
                     ))}
                   </select>
+                  {mode === 'private' && (
+                    <span className="v1-xs v1-muted" data-testid="v1-new-unit-profile-help">
+                      Recommended for Private Units: personal, which keeps the local Ollama used
+                      as the budget fallback. Any profile works: the generated commands add
+                      --with-ollama.
+                    </span>
+                  )}
                 </div>
 
                 <div className="v1-field">
@@ -658,6 +725,30 @@ export default function V1NewUnit({
                     </div>
                   </V1Card>
 
+                  {activePlan.mode === 'private' ? (
+                    <V1Card title="Set up the private workspace">
+                      <ol className="v1-col" style={{ gap: 10, margin: 0, paddingLeft: 18 }} data-testid="v1-new-unit-private-handoff">
+                        {buildPrivateHandoffSteps(activePlan.hostname).map((step) => (
+                          <li key={step.title} className="v1-small">
+                            <strong>{step.title}.</strong> {step.detail}
+                            {step.path && step.path !== '/login' && (
+                              <>
+                                {' '}
+                                <a
+                                  href={'https://' + activePlan.hostname + step.path}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="v1-btn v1-btn-sm v1-btn-link"
+                                >
+                                  Open {step.path} on the Unit
+                                </a>
+                              </>
+                            )}
+                          </li>
+                        ))}
+                      </ol>
+                    </V1Card>
+                  ) : (
                   <V1Card title="First API key">
                     <div className="v1-col" style={{ gap: 10 }}>
                       <span className="v1-small">
@@ -682,6 +773,7 @@ export default function V1NewUnit({
                       </div>
                     </div>
                   </V1Card>
+                  )}
                 </div>
 
                 <div className="v1-row">

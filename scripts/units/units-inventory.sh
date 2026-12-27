@@ -38,7 +38,7 @@
 #   --dry-run          print the entry and change nothing
 #
 # Never read or written: any .env value outside ALLERAC_UNIT, ALLERAC_PROFILE,
-# APP_PORT, APP_URL, DEPLOY_BRANCH; backup contents; `docker inspect` output.
+# ALLERAC_UNIT_MODE, APP_PORT, APP_URL, DEPLOY_BRANCH; backup contents; `docker inspect` output.
 # The LLM spend totals come from one fixed SELECT run with `docker exec` in each
 # Unit's running db container, in a read-only transaction, as the database user
 # of that container (no password involved): only sums and counts come back,
@@ -217,7 +217,7 @@ import datetime, json, os, re, socket, subprocess, sys
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$")
 LABEL_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
-ENV_ALLOW = ("ALLERAC_UNIT", "ALLERAC_PROFILE", "APP_PORT", "APP_URL", "DEPLOY_BRANCH")
+ENV_ALLOW = ("ALLERAC_UNIT", "ALLERAC_PROFILE", "ALLERAC_UNIT_MODE", "APP_PORT", "APP_URL", "DEPLOY_BRANCH")
 E = os.environ
 
 def server_time_zone():
@@ -280,6 +280,20 @@ def read_env(path):
                 val = re.split(r"\s+#", val)[0].strip()
             out[key] = val[:200]
     return out
+
+
+def unit_mode(env):
+    """Normalized ALLERAC_UNIT_MODE: unset, empty or exact "public" -> "public";
+    exact "private" -> "private"; anything else -> "invalid" (never silently public).
+    The raw value is never written to the inventory."""
+    if "ALLERAC_UNIT_MODE" not in env:
+        return "public"
+    raw = env["ALLERAC_UNIT_MODE"].strip()
+    if raw == "" or raw == "public":
+        return "public"
+    if raw == "private":
+        return "private"
+    return "invalid"
 
 
 def valid_port(value):
@@ -526,6 +540,7 @@ def main():
         "appPort": valid_port(menv.get("APP_PORT")) or 8080,
         "hostname": host_of(menv.get("APP_URL", "")),
         "worktree": main_dir,
+        "mode": unit_mode(menv),
     }
     main_dirs = [(os.path.join(main_dir, "backups"), None), (E["UI_CRON_DIR"], "cron")]
     try:
@@ -567,6 +582,8 @@ def main():
             "appPort": port,
             "hostname": host if isinstance(host, str) and HOST_RE.match(host) else None,
             "worktree": wt,
+            # Mode from the Unit's own .env (allowlisted key only); missing .env = public.
+            "mode": unit_mode(read_env(os.path.join(wt, ".env"))) if wt else "public",
         }
         bdirs = []
         if wt:
@@ -581,7 +598,7 @@ def main():
             rows.append(row)
 
     order = ["name", "role", "profile", "appPort", "hostname", "branch", "commit", "status",
-             "worktree", "containers", "lastBackup", "probe", "spend"]
+             "worktree", "containers", "lastBackup", "probe", "spend", "mode"]
     units = [rows[0]] + sorted(rows[1:], key=lambda r: r["name"])
     doc = {
         "schemaVersion": 1,

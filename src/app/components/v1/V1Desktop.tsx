@@ -41,15 +41,50 @@ const labelStyle: React.CSSProperties = {
   fontFamily: 'Arial, sans-serif',
 };
 
+/** Discreet lock shown at the top-right of a private Unit icon. */
+function PrivateLock() {
+  return (
+    <svg
+      aria-hidden="true"
+      focusable="false"
+      width="16"
+      height="16"
+      viewBox="0 0 16 16"
+      style={{
+        position: 'absolute', top: -4, right: -6,
+        background: '#fff', borderRadius: 3, padding: 1, boxSizing: 'content-box',
+        border: '1px solid #1e1b4b',
+      }}
+    >
+      <path d="M5 7V5a3 3 0 0 1 6 0v2" fill="none" stroke="#4c1d95" strokeWidth="1.8" />
+      <rect x="3" y="7" width="10" height="7" rx="1.5" fill="#4c1d95" />
+    </svg>
+  );
+}
+
+const privatePillStyle: React.CSSProperties = {
+  display: 'inline-block',
+  maxWidth: 84,
+  padding: '0 6px',
+  borderRadius: 8,
+  background: '#4c1d95',
+  color: '#fff',
+  fontSize: 10,
+  lineHeight: '14px',
+  fontFamily: 'Arial, sans-serif',
+  border: '1px solid #fff',
+};
+
 function AgentIcon({ agent, maxMonthUsd }: { agent: V1Agent; maxMonthUsd: number }) {
   const badge = agentBadge(agent);
+  const isPrivate = agent.unitMode === 'private';
   const ratio = agent.monthUsd !== null && maxMonthUsd > 0 ? Math.min(1, agent.monthUsd / maxMonthUsd) : 0;
   return (
     <button
       type="button"
       data-testid={`v1-agent-${agent.name}`}
       onClick={() => openPage(agentHref(agent.name))}
-      title={`${agent.name} — click to open`}
+      title={isPrivate ? `${agent.name} (Private) — click to open` : `${agent.name} — click to open`}
       style={iconButton}
     >
       <div style={{ position: 'relative', width: 48, height: 48, fontSize: 30, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -63,8 +98,16 @@ function AgentIcon({ agent, maxMonthUsd }: { agent: V1Agent; maxMonthUsd: number
             background: BADGE_COLORS[badge], border: '2px solid #1e1b4b',
           }}
         />
+        {isPrivate && (
+          <span data-testid={`v1-agent-private-lock-${agent.name}`} title="Private Unit">
+            <PrivateLock />
+          </span>
+        )}
       </div>
       <span style={labelStyle}>{agent.name}</span>
+      {isPrivate && (
+        <span data-testid={`v1-agent-private-pill-${agent.name}`} style={privatePillStyle}>Private</span>
+      )}
       <div
         data-testid={`v1-agent-spend-${agent.name}`}
         title={`Month spend: ${formatUsd(agent.monthUsd)}`}

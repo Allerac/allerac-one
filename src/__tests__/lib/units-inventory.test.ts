@@ -108,8 +108,8 @@ describe('parseUnitsInventory', () => {
     expect(text).not.toContain('secret');
     expect(Object.keys(inv).sort()).toEqual(['droppedUnits', 'generatedAt', 'schemaVersion', 'server', 'units']);
     expect(Object.keys(inv.units[1]).sort()).toEqual([
-      'appPort', 'branch', 'commit', 'containers', 'hostname', 'lastBackup', 'name',
-      'probe', 'profile', 'role', 'spend', 'status', 'worktree',
+      'appPort', 'branch', 'commit', 'containers', 'hostname', 'lastBackup',
+      'mode', 'name', 'probe', 'profile', 'role', 'spend', 'status', 'worktree',
     ]);
   });
 
