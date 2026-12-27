@@ -31,14 +31,22 @@ export default function PrivateJoinClient() {
     if (window.location.hash) {
       window.history.replaceState(null, '', window.location.pathname);
     }
-    if (!hashToken) {
-      setError(EXPIRED_MSG);
-      setLoading(false);
-      return;
-    }
-    setToken(hashToken);
-
     let cancelled = false;
+    if (!hashToken) {
+      // Defer the state update out of the effect body to avoid a synchronous cascading render.
+      queueMicrotask(() => {
+        if (cancelled) return;
+        setError(EXPIRED_MSG);
+        setLoading(false);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    queueMicrotask(() => {
+      if (!cancelled) setToken(hashToken);
+    });
+
     fetch('/api/v1/private/invites/preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

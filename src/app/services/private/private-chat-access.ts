@@ -69,7 +69,7 @@ function toIsoString(value: unknown): string {
   return new Date().toISOString();
 }
 
-function mapConversationRow(row: Record<string, any>): PrivateConversation {
+function mapConversationRow(row: Record<string, unknown>): PrivateConversation {
   const aiLeaseUntil = row.ai_lease_until ? toIsoString(row.ai_lease_until) : null;
   const visibility: PrivateConversationVisibility = row.visibility === 'team' ? 'team' : 'private';
   return {
@@ -94,7 +94,7 @@ function formatAuthorDisplayName(name: unknown, email: unknown): string | null {
   return null;
 }
 
-function mapMessageRow(row: Record<string, any>): PrivateMessage {
+function mapMessageRow(row: Record<string, unknown>): PrivateMessage {
   const rawRole = String(row.role ?? 'user');
   const role: PrivateMessage['role'] =
     rawRole === 'assistant' || rawRole === 'system' ? rawRole : 'user';

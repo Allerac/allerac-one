@@ -304,7 +304,7 @@ describe('V2 Private Units — @ai detection, tool filtering, PIIno masking, and
     // 4. LLM payload has anonymous Member 1 / Member 2 labels, masked RAG, NO real names/emails, NO web/memory tools
     const pipelineArg = mockRunChatPipeline.mock.calls[0][0];
     expect(pipelineArg.tavilyApiKey).toBeUndefined();
-    expect(pipelineArg.activeTools.map((t: any) => t.function.name)).toEqual([
+    expect(pipelineArg.activeTools.map((t: { function: { name: string } }) => t.function.name)).toEqual([
       'get_today_info',
     ]);
     const serialized = JSON.stringify(pipelineArg.messages);

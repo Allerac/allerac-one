@@ -4,7 +4,7 @@ import { loadChatRuntimeContext } from '@/app/services/chat/chat-runtime-context
 import { loadChatKnowledgeContext } from '@/app/services/knowledge/chat-knowledge-context';
 import { resolveChatTools } from '@/app/services/chat/chat-tool-registry';
 import { buildChatSystemPrompt } from '@/app/services/chat/prompt-builder';
-import { runChatPipeline } from '@/app/services/chat/chat-pipeline';
+import { runChatPipeline, type ChatPipelineMessage } from '@/app/services/chat/chat-pipeline';
 import { loadChatSoulIdentity } from '@/federation/unit-profile.repository';
 import { resolveTimeZone } from '@/app/lib/timezone';
 import { observeTraceEvent, saveTrace } from '@/app/lib/v1-traces';
@@ -392,12 +392,7 @@ export async function executePrivateChatTurn(
     return content;
   };
 
-  const conversationMessages: Array<{
-    role: string;
-    content: string | any[];
-    tool_call_id?: string;
-    tool_calls?: any;
-  }> = [
+  const conversationMessages: ChatPipelineMessage[] = [
     { role: 'system', content: enrichedSystemMessage },
     ...llmHistory.map((msg) => ({
       role: msg.role,
@@ -410,11 +405,12 @@ export async function executePrivateChatTurn(
   ];
 
   let answeredBy = { id: modelId, fallback: provider === 'ollama' && input.budget.mode === 'fallback' };
-  const emit = (event: Record<string, any>) => {
-    if (event.type === 'model_fallback' && typeof event.model === 'string') {
-      answeredBy = { id: event.model, fallback: true };
+  const emit = (event: object) => {
+    const traceEvent: Record<string, unknown> = { ...event };
+    if (traceEvent.type === 'model_fallback' && typeof traceEvent.model === 'string') {
+      answeredBy = { id: traceEvent.model, fallback: true };
     }
-    observeTraceEvent(event);
+    observeTraceEvent(traceEvent);
   };
 
   const assistantContent = await runChatPipeline({

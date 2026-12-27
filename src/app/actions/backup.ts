@@ -346,7 +346,18 @@ export async function downloadBackup(filename: string): Promise<{ success: boole
       };
     }
 
-    const backupPath = path.join(BACKUP_DIR, filename);
+    // Resolve the path and confirm it stays directly inside the backup directory.
+    const backupRoot = path.resolve(BACKUP_DIR);
+    const backupPath = path.resolve(backupRoot, path.basename(filename));
+    if (
+      path.dirname(backupPath) !== backupRoot
+      || !backupPath.startsWith(backupRoot + path.sep)
+    ) {
+      return {
+        success: false,
+        message: 'Invalid backup filename',
+      };
+    }
     const content = await fs.readFile(backupPath);
     const base64 = content.toString('base64');
 

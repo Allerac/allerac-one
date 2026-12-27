@@ -735,7 +735,7 @@ export default function V1NewUnit({
                               <>
                                 {' '}
                                 <a
-                                  href={'https://' + activePlan.hostname + step.path}
+                                  href={'https://' + encodeURIComponent(activePlan.hostname) + step.path}
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   className="v1-btn v1-btn-sm v1-btn-link"
