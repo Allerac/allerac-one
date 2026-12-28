@@ -27,6 +27,7 @@ import { readBuildInfo } from '@/app/lib/build-info';
 import {
   BRIDGE_ADMIN_REF_RE,
   BRIDGE_JSON_MAX_BYTES,
+  BRIDGE_KNOWLEDGE_MAX_BYTES,
   BRIDGE_SERVER_HEADERS_TIMEOUT_MS,
   BRIDGE_SERVER_KEEPALIVE_TIMEOUT_MS,
   BRIDGE_SERVER_REQUEST_TIMEOUT_MS,
@@ -54,6 +55,39 @@ import {
   type BridgeTestOutcome,
   runBridgeTestTurn,
 } from '@/app/lib/control-plane-bridge-test';
+import {
+  type BridgeAddKnowledgeInput,
+  type BridgeAddKnowledgeOutcome,
+  type BridgeConfigureState,
+  type BridgeKnowledgeState,
+  type BridgePublishCheckItem,
+  type BridgePublishInput,
+  type BridgePublishOutcome,
+  type BridgePublishState,
+  type BridgeRetrievalTestOutcome,
+  type BridgeSaveDraftInput,
+  type BridgeSaveDraftOutcome,
+  addBridgeKnowledge,
+  createBridgeKey,
+  deleteBridgeKnowledge,
+  enqueueBridgeKnowledgeReindex,
+  getBridgeConfigure,
+  getBridgeKnowledge,
+  getBridgePause,
+  getBridgePublish,
+  listBridgeKeys,
+  publishBridgeDraft,
+  revokeBridgeKey,
+  rollbackBridgeRelease,
+  runBridgeKnowledgeRetrievalTest,
+  runBridgePublishCheck,
+  saveBridgeConfigure,
+  setBridgeKnowledgeDisabled,
+  setBridgePause,
+} from '@/app/lib/control-plane-bridge-manage';
+import type { AgentPauseState, AgentPublicApiKey } from '@/app/lib/v1-agent-page';
+import type { Release } from '@/app/lib/v1-releases';
+import type { ReindexJob } from '@/app/lib/v1-knowledge';
 import { isPrivateOrMisconfigured } from '@/app/lib/v2-private-units';
 import { findModel } from '@/app/services/llm/chat-model-resolver';
 
@@ -147,6 +181,28 @@ export interface BridgeServerHandlers {
   getMonitorConversation: typeof getMonitorConversation;
   getMonitorMetrics: typeof computeMonitorMetrics;
   runTest: (input: BridgeTestInput) => Promise<BridgeTestOutcome>;
+  // Batch 3: remote Pause, Configure, Knowledge, Publish, API Keys
+  getPause: (domain: string) => Promise<AgentPauseState>;
+  setPause: (domain: string, paused: boolean, customMessage: string | null, actorRef: string) => Promise<AgentPauseState>;
+  getConfigure: (domain: string) => Promise<BridgeConfigureState>;
+  saveConfigure: (input: BridgeSaveDraftInput, actorRef: string) => Promise<BridgeSaveDraftOutcome>;
+  getPublish: (domain: string) => Promise<BridgePublishState>;
+  publishDraft: (input: BridgePublishInput, actorRef: string) => Promise<BridgePublishOutcome>;
+  rollbackRelease: (domain: string, releaseId: string, actorRef: string) => Promise<Release | null>;
+  runPublishCheck: (domain: string) => Promise<{ ok: boolean; checks: BridgePublishCheckItem[] }>;
+  listKeys: (domain: string) => Promise<AgentPublicApiKey[]>;
+  createKey: (domain: string, name: string) => Promise<{ apiKey: Record<string, unknown>; secret: string }>;
+  revokeKey: (domain: string, keyId: string) => Promise<boolean>;
+  getKnowledge: (domain: string) => Promise<BridgeKnowledgeState>;
+  addKnowledge: (input: BridgeAddKnowledgeInput) => Promise<BridgeAddKnowledgeOutcome>;
+  setKnowledgeDisabled: (domain: string, sourceId: string, disabled: boolean) => Promise<BridgeKnowledgeState | null>;
+  deleteKnowledge: (domain: string, sourceId: string) => Promise<BridgeKnowledgeState | null>;
+  enqueueKnowledgeReindex: (domain: string) => Promise<ReindexJob>;
+  runKnowledgeRetrievalTest: (
+    domain: string,
+    query: string,
+    revision: 'draft' | 'published',
+  ) => Promise<BridgeRetrievalTestOutcome>;
   writeAudit: (entry: ControlPlaneAuditEntry) => Promise<void>;
 }
 
@@ -165,6 +221,8 @@ const PRIVATE_ALLOWED_PATHS: ReadonlySet<string> = new Set([
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONITOR_DETAIL_RE = /^\/bridge\/v1\/monitor\/conversations\/([^/]+)$/;
+const KEYS_ITEM_RE = /^\/bridge\/v1\/keys\/([^/]+)$/;
+const KNOWLEDGE_ITEM_RE = /^\/bridge\/v1\/knowledge\/([^/]+)$/;
 /** Max test message length, matching the local preview route schema. */
 const TEST_MESSAGE_MAX = 20_000;
 const TEST_INSTRUCTIONS_MAX = 200_000;
@@ -604,6 +662,7 @@ function parseBridgeTestPayload(payload: unknown): { ok: true; input: BridgeTest
 export function createControlPlaneBridgeServer(options: BridgeServerOptions = {}): http.Server {
   const env = options.env ?? process.env;
   const maxBodyBytes = options.maxBodyBytes ?? BRIDGE_JSON_MAX_BYTES;
+  const knowledgeMaxBodyBytes = options.maxBodyBytes ?? BRIDGE_KNOWLEDGE_MAX_BYTES;
   const handlers: BridgeServerHandlers = {
     getHealth: options.handlers?.getHealth ?? defaultGetHealth,
     getSpend: options.handlers?.getSpend ?? defaultGetSpend,
@@ -612,6 +671,23 @@ export function createControlPlaneBridgeServer(options: BridgeServerOptions = {}
     getMonitorConversation: options.handlers?.getMonitorConversation ?? getMonitorConversation,
     getMonitorMetrics: options.handlers?.getMonitorMetrics ?? computeMonitorMetrics,
     runTest: options.handlers?.runTest ?? runBridgeTestTurn,
+    getPause: options.handlers?.getPause ?? getBridgePause,
+    setPause: options.handlers?.setPause ?? setBridgePause,
+    getConfigure: options.handlers?.getConfigure ?? getBridgeConfigure,
+    saveConfigure: options.handlers?.saveConfigure ?? saveBridgeConfigure,
+    getPublish: options.handlers?.getPublish ?? getBridgePublish,
+    publishDraft: options.handlers?.publishDraft ?? publishBridgeDraft,
+    rollbackRelease: options.handlers?.rollbackRelease ?? rollbackBridgeRelease,
+    runPublishCheck: options.handlers?.runPublishCheck ?? runBridgePublishCheck,
+    listKeys: options.handlers?.listKeys ?? listBridgeKeys,
+    createKey: options.handlers?.createKey ?? createBridgeKey,
+    revokeKey: options.handlers?.revokeKey ?? revokeBridgeKey,
+    getKnowledge: options.handlers?.getKnowledge ?? getBridgeKnowledge,
+    addKnowledge: options.handlers?.addKnowledge ?? addBridgeKnowledge,
+    setKnowledgeDisabled: options.handlers?.setKnowledgeDisabled ?? setBridgeKnowledgeDisabled,
+    deleteKnowledge: options.handlers?.deleteKnowledge ?? deleteBridgeKnowledge,
+    enqueueKnowledgeReindex: options.handlers?.enqueueKnowledgeReindex ?? enqueueBridgeKnowledgeReindex,
+    runKnowledgeRetrievalTest: options.handlers?.runKnowledgeRetrievalTest ?? runBridgeKnowledgeRetrievalTest,
     writeAudit: options.handlers?.writeAudit ?? writeControlPlaneAudit,
   };
 
@@ -620,6 +696,7 @@ export function createControlPlaneBridgeServer(options: BridgeServerOptions = {}
       env,
       keyringDir: options.keyringDir,
       maxBodyBytes,
+      knowledgeMaxBodyBytes,
       handlers,
     });
   });
@@ -638,6 +715,7 @@ async function handleBridgeRequest(
     env: Record<string, string | undefined>;
     keyringDir?: string;
     maxBodyBytes: number;
+    knowledgeMaxBodyBytes: number;
     handlers: BridgeServerHandlers;
   },
 ): Promise<void> {
@@ -679,7 +757,10 @@ async function handleBridgeRequest(
   }
 
   // 2. Enforce explicit request body size limit before auth/dispatch.
-  const bodyResult = await readBoundedBody(req, ctx.maxBodyBytes);
+  const effectiveMaxBytes = method === 'POST' && pathname === '/bridge/v1/knowledge'
+    ? ctx.knowledgeMaxBodyBytes
+    : ctx.maxBodyBytes;
+  const bodyResult = await readBoundedBody(req, effectiveMaxBytes);
   if (!bodyResult.ok) {
     const status = bodyResult.reason === 'too_large' ? 413 : 400;
     await audit('denied', status, bodyResult.reason);
@@ -877,6 +958,415 @@ async function handleBridgeRequest(
       }
       await audit('ok', 200, parsed.input.domain);
       sendJson(res, 200, { ok: true, data: { preview: outcome.preview } });
+      return;
+    }
+
+    // 8. Batch 3: remote Pause, Configure, Knowledge, Publish, and Public API Keys (public Units only).
+    const parseJsonObject = (): Record<string, unknown> | null => {
+      try {
+        const raw = bodyResult.body.length > 0 ? JSON.parse(bodyResult.body.toString('utf8')) : {};
+        return typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>)
+          : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const requireDomainQuery = (): string | null => {
+      const domain = parsedUrl.searchParams.get('domain');
+      return domain && DOMAIN_SLUG_RE.test(domain) ? domain : null;
+    };
+
+    const requireWriteAdminRef = async (): Promise<string | null> => {
+      if (!adminRef) {
+        await audit('denied', 400, 'missing_admin_ref');
+        sendJson(res, 400, { error: 'X-Allerac-Admin header is required for write operations' });
+        return null;
+      }
+      return adminRef;
+    };
+
+    // --- Pause ---
+    if (method === 'GET' && pathname === '/bridge/v1/pause') {
+      const domain = requireDomainQuery();
+      if (!domain) {
+        await audit('denied', 400, 'invalid_domain');
+        sendJson(res, 400, { error: 'Valid domain query parameter is required' });
+        return;
+      }
+      const pause = await ctx.handlers.getPause(domain);
+      await audit('ok', 200, domain);
+      sendJson(res, 200, { ok: true, data: { pause } });
+      return;
+    }
+
+    if ((method === 'PUT' || method === 'POST') && pathname === '/bridge/v1/pause') {
+      const actor = await requireWriteAdminRef();
+      if (!actor) return;
+      const body = parseJsonObject();
+      if (!body || typeof body.domain !== 'string' || !DOMAIN_SLUG_RE.test(body.domain) || typeof body.paused !== 'boolean') {
+        await audit('denied', 400, 'invalid_payload');
+        sendJson(res, 400, { error: 'Invalid pause payload' });
+        return;
+      }
+      if (body.customMessage !== undefined && body.customMessage !== null
+        && (typeof body.customMessage !== 'string' || body.customMessage.length > 2000)) {
+        await audit('denied', 400, 'invalid_payload');
+        sendJson(res, 400, { error: 'Invalid customMessage' });
+        return;
+      }
+      const pause = await ctx.handlers.setPause(
+        body.domain,
+        body.paused,
+        typeof body.customMessage === 'string' ? body.customMessage : null,
+        actor,
+      );
+      await audit('ok', 200, body.domain);
+      sendJson(res, 200, { ok: true, data: { pause } });
+      return;
+    }
+
+    // --- Configure (dual-admin optimistic concurrency) ---
+    if (method === 'GET' && pathname === '/bridge/v1/configure') {
+      const domain = requireDomainQuery();
+      if (!domain) {
+        await audit('denied', 400, 'invalid_domain');
+        sendJson(res, 400, { error: 'Valid domain query parameter is required' });
+        return;
+      }
+      const data = await ctx.handlers.getConfigure(domain);
+      await audit('ok', 200, domain);
+      sendJson(res, 200, { ok: true, data });
+      return;
+    }
+
+    if ((method === 'PUT' || method === 'PATCH') && pathname === '/bridge/v1/configure') {
+      const actor = await requireWriteAdminRef();
+      if (!actor) return;
+      const body = parseJsonObject();
+      if (
+        !body
+        || typeof body.domain !== 'string' || !DOMAIN_SLUG_RE.test(body.domain)
+        || typeof body.instructions !== 'string' || body.instructions.length > TEST_INSTRUCTIONS_MAX
+        || typeof body.baseRevision !== 'number' || !Number.isInteger(body.baseRevision) || body.baseRevision < 0
+      ) {
+        await audit('denied', 400, 'invalid_payload');
+        sendJson(res, 400, { error: 'Invalid configure payload (domain, instructions, and integer baseRevision are required)' });
+        return;
+      }
+      const outcome = await ctx.handlers.saveConfigure(
+        {
+          domain: body.domain,
+          instructions: body.instructions,
+          baseRevision: body.baseRevision,
+          tools: body.tools && typeof body.tools === 'object' && !Array.isArray(body.tools)
+            ? (body.tools as Record<string, boolean>)
+            : undefined,
+          rules: body.rules && typeof body.rules === 'object' && !Array.isArray(body.rules)
+            ? (body.rules as BridgeSaveDraftInput['rules'])
+            : undefined,
+          model: body.model && typeof body.model === 'object' && !Array.isArray(body.model)
+            ? (body.model as BridgeSaveDraftInput['model'])
+            : undefined,
+        },
+        actor,
+      );
+      if (!outcome.ok) {
+        await audit('denied', outcome.status, `${body.domain}:draft_conflict`);
+        sendJson(res, outcome.status, {
+          error: outcome.message,
+          code: outcome.code,
+          details: { draft: outcome.draft },
+        });
+        return;
+      }
+      await audit('ok', 200, body.domain);
+      sendJson(res, 200, { ok: true, data: { draft: outcome.draft } });
+      return;
+    }
+
+    // --- Publish, Rollback, Publish Check ---
+    if (method === 'GET' && pathname === '/bridge/v1/publish') {
+      const domain = requireDomainQuery();
+      if (!domain) {
+        await audit('denied', 400, 'invalid_domain');
+        sendJson(res, 400, { error: 'Valid domain query parameter is required' });
+        return;
+      }
+      const data = await ctx.handlers.getPublish(domain);
+      await audit('ok', 200, domain);
+      sendJson(res, 200, { ok: true, data });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/bridge/v1/publish') {
+      const actor = await requireWriteAdminRef();
+      if (!actor) return;
+      const body = parseJsonObject();
+      if (!body || typeof body.domain !== 'string' || !DOMAIN_SLUG_RE.test(body.domain)) {
+        await audit('denied', 400, 'invalid_payload');
+        sendJson(res, 400, { error: 'Invalid publish payload' });
+        return;
+      }
+      const rawRev = body.expectedRevision !== undefined ? body.expectedRevision : body.baseRevision;
+      if (rawRev !== undefined && rawRev !== null && (typeof rawRev !== 'number' || !Number.isInteger(rawRev) || rawRev < 0)) {
+        await audit('denied', 400, 'invalid_revision');
+        sendJson(res, 400, { error: 'expectedRevision/baseRevision must be a non-negative integer' });
+        return;
+      }
+      const idempotencyKey = typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()
+        ? body.idempotencyKey.trim().slice(0, 120)
+        : null;
+      const note = typeof body.note === 'string' ? body.note.slice(0, 500) : null;
+      const outcome = await ctx.handlers.publishDraft(
+        { domain: body.domain, expectedRevision: rawRev ?? null, idempotencyKey, note },
+        actor,
+      );
+      if (!outcome.ok) {
+        await audit('denied', outcome.status, `${body.domain}:${outcome.code}`);
+        sendJson(res, outcome.status, {
+          error: outcome.message,
+          code: outcome.code,
+          ...(outcome.status === 409 ? { details: { draft: outcome.draft } } : {}),
+        });
+        return;
+      }
+      await audit('ok', 200, body.domain);
+      sendJson(res, 200, { ok: true, data: { release: outcome.release } });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/bridge/v1/rollback') {
+      const actor = await requireWriteAdminRef();
+      if (!actor) return;
+      const body = parseJsonObject();
+      if (
+        !body
+        || typeof body.domain !== 'string' || !DOMAIN_SLUG_RE.test(body.domain)
+        || typeof body.releaseId !== 'string' || !UUID_RE.test(body.releaseId)
+      ) {
+        await audit('denied', 400, 'invalid_payload');
+        sendJson(res, 400, { error: 'Invalid rollback payload' });
+        return;
+      }
+      const release = await ctx.handlers.rollbackRelease(body.domain, body.releaseId, actor);
+      if (!release) {
+        await audit('denied', 404, body.releaseId);
+        sendJson(res, 404, { error: 'Release not found' });
+        return;
+      }
+      await audit('ok', 200, body.domain);
+      sendJson(res, 200, { ok: true, data: { release } });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/bridge/v1/publish-check') {
+      const actor = await requireWriteAdminRef();
+      if (!actor) return;
+      const body = parseJsonObject();
+      if (!body || typeof body.domain !== 'string' || !DOMAIN_SLUG_RE.test(body.domain)) {
+        await audit('denied', 400, 'invalid_payload');
+        sendJson(res, 400, { error: 'Invalid publish-check payload' });
+        return;
+      }
+      const data = await ctx.handlers.runPublishCheck(body.domain);
+      await audit('ok', 200, body.domain);
+      sendJson(res, 200, { ok: true, data });
+      return;
+    }
+
+    // --- Public API Keys ---
+    if (method === 'GET' && pathname === '/bridge/v1/keys') {
+      const domain = requireDomainQuery();
+      if (!domain) {
+        await audit('denied', 400, 'invalid_domain');
+        sendJson(res, 400, { error: 'Valid domain query parameter is required' });
+        return;
+      }
+      const apiKeys = await ctx.handlers.listKeys(domain);
+      await audit('ok', 200, domain);
+      sendJson(res, 200, { ok: true, data: { apiKeys } });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/bridge/v1/keys') {
+      const actor = await requireWriteAdminRef();
+      if (!actor) return;
+      const body = parseJsonObject();
+      const name = typeof body?.name === 'string' ? body.name.trim() : '';
+      if (!body || typeof body.domain !== 'string' || !DOMAIN_SLUG_RE.test(body.domain) || !name || name.length > 100) {
+        await audit('denied', 400, 'invalid_payload');
+        sendJson(res, 400, { error: 'Invalid API key payload' });
+        return;
+      }
+      const created = await ctx.handlers.createKey(body.domain, name);
+      await audit('ok', 201, body.domain);
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      sendJson(res, 201, { ok: true, data: created });
+      return;
+    }
+
+    const keyItemMatch = method === 'DELETE' ? KEYS_ITEM_RE.exec(pathname) : null;
+    if (keyItemMatch) {
+      const actor = await requireWriteAdminRef();
+      if (!actor) return;
+      let id: string;
+      try { id = decodeURIComponent(keyItemMatch[1]); } catch { id = ''; }
+      const domain = requireDomainQuery();
+      if (!domain || !UUID_RE.test(id)) {
+        await audit('denied', 400, 'invalid_parameters');
+        sendJson(res, 400, { error: 'Valid domain and key UUID are required' });
+        return;
+      }
+      const revoked = await ctx.handlers.revokeKey(domain, id);
+      if (!revoked) {
+        await audit('denied', 404, id);
+        sendJson(res, 404, { error: 'API key not found' });
+        return;
+      }
+      await audit('ok', 200, `${domain}:${id}`);
+      sendJson(res, 200, { ok: true, data: { revoked: true } });
+      return;
+    }
+
+    // --- Knowledge ---
+    if (method === 'GET' && pathname === '/bridge/v1/knowledge') {
+      const domain = requireDomainQuery();
+      if (!domain) {
+        await audit('denied', 400, 'invalid_domain');
+        sendJson(res, 400, { error: 'Valid domain query parameter is required' });
+        return;
+      }
+      const knowledge = await ctx.handlers.getKnowledge(domain);
+      await audit('ok', 200, domain);
+      sendJson(res, 200, { ok: true, data: { knowledge } });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/bridge/v1/knowledge') {
+      const actor = await requireWriteAdminRef();
+      if (!actor) return;
+      const body = parseJsonObject();
+      if (!body || typeof body.domain !== 'string' || !DOMAIN_SLUG_RE.test(body.domain)) {
+        await audit('denied', 400, 'invalid_payload');
+        sendJson(res, 400, { error: 'Invalid knowledge payload' });
+        return;
+      }
+      let input: BridgeAddKnowledgeInput;
+      if (typeof body.contentBase64 === 'string' && typeof body.filename === 'string') {
+        input = {
+          kind: 'file',
+          domain: body.domain,
+          filename: body.filename,
+          mimeType: typeof body.mimeType === 'string' ? body.mimeType : 'application/octet-stream',
+          contentBase64: body.contentBase64,
+        };
+      } else if (typeof body.text === 'string') {
+        input = {
+          kind: 'text',
+          domain: body.domain,
+          title: typeof body.title === 'string' ? body.title : 'note.txt',
+          text: body.text,
+        };
+      } else {
+        await audit('denied', 400, 'invalid_payload');
+        sendJson(res, 400, { error: 'Either text or filename+contentBase64 is required' });
+        return;
+      }
+      const outcome = await ctx.handlers.addKnowledge(input);
+      if (!outcome.ok) {
+        await audit('denied', outcome.status, `${body.domain}:${outcome.code}`);
+        sendJson(res, outcome.status, { error: outcome.message, code: outcome.code });
+        return;
+      }
+      await audit('ok', 201, `${body.domain}:${outcome.documentId}`);
+      sendJson(res, 201, { ok: true, data: { knowledge: outcome.knowledge, documentId: outcome.documentId } });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/bridge/v1/knowledge/reindex') {
+      const actor = await requireWriteAdminRef();
+      if (!actor) return;
+      const body = parseJsonObject();
+      if (!body || typeof body.domain !== 'string' || !DOMAIN_SLUG_RE.test(body.domain)) {
+        await audit('denied', 400, 'invalid_payload');
+        sendJson(res, 400, { error: 'Invalid reindex payload' });
+        return;
+      }
+      const reindex = await ctx.handlers.enqueueKnowledgeReindex(body.domain);
+      await audit('ok', 202, body.domain);
+      sendJson(res, 202, { ok: true, data: { reindex } });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/bridge/v1/knowledge/retrieval-test') {
+      const actor = await requireWriteAdminRef();
+      if (!actor) return;
+      const body = parseJsonObject();
+      const query = typeof body?.query === 'string' ? body.query.trim() : '';
+      const revision = body?.revision === 'published' ? 'published' : 'draft';
+      if (!body || typeof body.domain !== 'string' || !DOMAIN_SLUG_RE.test(body.domain) || !query || query.length > 2000) {
+        await audit('denied', 400, 'invalid_payload');
+        sendJson(res, 400, { error: 'Invalid retrieval test payload' });
+        return;
+      }
+      const outcome = await ctx.handlers.runKnowledgeRetrievalTest(body.domain, query, revision);
+      if (!outcome.ok) {
+        await audit(outcome.status === 503 ? 'error' : 'denied', outcome.status, `${body.domain}:${outcome.code}`);
+        sendJson(res, outcome.status, { error: outcome.message, code: outcome.code });
+        return;
+      }
+      await audit('ok', 200, body.domain);
+      sendJson(res, 200, {
+        ok: true,
+        data: { revision: outcome.revision, revisionId: outcome.revisionId, hits: outcome.hits },
+      });
+      return;
+    }
+
+    const knowledgeItemMatch = (method === 'PATCH' || method === 'DELETE') ? KNOWLEDGE_ITEM_RE.exec(pathname) : null;
+    if (knowledgeItemMatch) {
+      const actor = await requireWriteAdminRef();
+      if (!actor) return;
+      let id: string;
+      try { id = decodeURIComponent(knowledgeItemMatch[1]); } catch { id = ''; }
+      if (!UUID_RE.test(id)) {
+        await audit('denied', 400, 'invalid_source_id');
+        sendJson(res, 400, { error: 'Invalid knowledge source id' });
+        return;
+      }
+      if (method === 'PATCH') {
+        const body = parseJsonObject();
+        if (!body || typeof body.domain !== 'string' || !DOMAIN_SLUG_RE.test(body.domain) || typeof body.disabled !== 'boolean') {
+          await audit('denied', 400, 'invalid_payload');
+          sendJson(res, 400, { error: 'Invalid knowledge source patch payload' });
+          return;
+        }
+        const knowledge = await ctx.handlers.setKnowledgeDisabled(body.domain, id, body.disabled);
+        if (!knowledge) {
+          await audit('denied', 404, id);
+          sendJson(res, 404, { error: 'Source not found in draft (or already deleted)' });
+          return;
+        }
+        await audit('ok', 200, `${body.domain}:${id}`);
+        sendJson(res, 200, { ok: true, data: { knowledge } });
+        return;
+      }
+      const domain = requireDomainQuery();
+      if (!domain) {
+        await audit('denied', 400, 'invalid_domain');
+        sendJson(res, 400, { error: 'Valid domain query parameter is required' });
+        return;
+      }
+      const knowledge = await ctx.handlers.deleteKnowledge(domain, id);
+      if (!knowledge) {
+        await audit('denied', 404, id);
+        sendJson(res, 404, { error: 'Source not found' });
+        return;
+      }
+      await audit('ok', 200, `${domain}:${id}`);
+      sendJson(res, 200, { ok: true, data: { knowledge } });
       return;
     }
 

@@ -310,10 +310,10 @@ export default function V1MonitorConversations({
 
       {view === 'conversations' && (remoteBridge?.state === 'unenrolled' || remoteBridge?.state === 'unreachable') && (
         <div data-testid="v1-monitor-remote-unavailable">
-          <V1Notice tone="warn" role="alert">
-            <strong>{remoteBridge.state === 'unenrolled' ? 'Control Plane Bridge not connected' : 'Unit unreachable'}:</strong>{' '}
-            {remoteBridge.message} Monitor conversations for this Unit are not shown.
-          </V1Notice>
+          <V1EmptyState
+            title={remoteBridge.state === 'unenrolled' ? 'Remote Monitor unavailable' : 'Unit unreachable'}
+            description="Monitor conversations and metrics for this remote Unit will appear here once the Control Plane Bridge is connected."
+          />
         </div>
       )}
 

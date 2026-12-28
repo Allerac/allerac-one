@@ -28,7 +28,7 @@ export default async function V1MonitorPage({
   const sp = await searchParams;
   const initialConversationId = sp.conversation && UUID_RE.test(sp.conversation) ? sp.conversation : null;
   const initialView: MonitorSubView = sp.view === 'logs' || sp.view === 'benchmark' ? sp.view : 'conversations';
-  const header = await loadAgentHeaderData(unit, user.id);
+  const header = await loadAgentHeaderData(unit, user.id, user.email || user.id);
   // V2.1 Batch 2: remote Units are served through the Control Plane Bridge; null keeps local behavior.
   const access = await probeRemoteBridgeAccess(unit, user.email || user.id);
   const remoteBridge: RemoteMonitorBridge | null = access.kind === 'remote'

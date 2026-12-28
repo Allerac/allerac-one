@@ -1,5 +1,6 @@
-import { apiAuthError, apiData, apiInternalError } from '../../../../_lib/responses';
+import { apiAuthError, apiData, apiError, apiInternalError } from '../../../../_lib/responses';
 import { unmanageDomain } from '@/app/lib/v1-releases';
+import { resolveRemoteBridgeAccess } from '@/app/lib/control-plane-bridge-routing';
 import { requireReleaseAdmin } from '../_lib';
 
 export const dynamic = 'force-dynamic';
@@ -11,6 +12,9 @@ export async function POST(_request: Request, context: Context): Promise<Respons
     const { domain } = await context.params;
     const admin = await requireReleaseAdmin(domain);
     if (admin instanceof Response) return admin;
+    if ((await resolveRemoteBridgeAccess(domain)).kind === 'remote') {
+      return apiError('remote_unit_unsupported', 'Unmanaging releases must be performed directly on the Unit.', 409);
+    }
     const result = await unmanageDomain(domain, admin.id);
     return apiData(result);
   } catch (error) {

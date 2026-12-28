@@ -211,7 +211,7 @@ export default function V1AgentTest({
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(360px, 1.5fr) minmax(280px, 1fr)', gap: 14, alignItems: 'start' }}>
+      <div className="v1-test-grid">
         {/* Chat panel */}
         <V1Card title="Test chat" style={{ display: 'flex', flexDirection: 'column', minHeight: 460 }}>
           <div data-testid="v1-test-messages" className="v1-chat-list" style={{ flex: 1, marginBottom: 12 }}>

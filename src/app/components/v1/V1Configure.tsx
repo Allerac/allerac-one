@@ -8,6 +8,7 @@ import {
   V1Button,
   V1Card,
   V1ConfirmButton,
+  V1EmptyState,
   V1Notice,
   V1Switch,
 } from './v1-ui';
@@ -84,8 +85,23 @@ interface SkillChatTurn { role: 'user' | 'assistant'; content: string; changes?:
  * Instructions, Tools, Model, and Rules are versioned together in the agent's
  * draft -> immutable release -> rollback lifecycle.
  */
-export default function V1Configure({ domain, spendHref = '/spend' }: { domain: string; spendHref?: string }) {
+export interface RemoteConfigureBridge {
+  state: 'live' | 'private' | 'unenrolled' | 'unreachable';
+  message: string;
+}
+
+export default function V1Configure({
+  domain,
+  spendHref = '/spend',
+  remoteBridge = null,
+}: {
+  domain: string;
+  spendHref?: string;
+  remoteBridge?: RemoteConfigureBridge | null;
+}) {
   const base = `/api/v1/manage/agents/${encodeURIComponent(domain)}`;
+  const isRemote = remoteBridge !== null;
+  const remoteBlocked = Boolean(remoteBridge && remoteBridge.state !== 'live');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [text, setText] = useState('');
   const [releases, setReleases] = useState<Release[]>([]);
@@ -122,6 +138,7 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
   };
 
   const load = useCallback(async () => {
+    if (remoteBlocked) return;
     const [relRes, cfgRes] = await Promise.all([
       fetch(`${base}/releases`, { cache: 'no-store' }),
       fetch(`${base}/config`, { cache: 'no-store' }),
@@ -139,7 +156,7 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
       const cfgBody = await cfgRes.json();
       const cfg: AgentConfigData = cfgBody.data.config;
       setConfig(cfg);
-      if (cfg.skillId) {
+      if (!isRemote && cfg.skillId) {
         const hRes = await fetch(`/api/domains/skill-chat/history?skillId=${encodeURIComponent(cfg.skillId)}`, { cache: 'no-store' });
         if (hRes.ok) {
           const hBody = await hRes.json();
@@ -152,7 +169,7 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
         }
       }
     }
-  }, [base]);
+  }, [base, isRemote, remoteBlocked]);
 
   useEffect(() => { const t = setTimeout(() => { void load(); }, 0); return () => clearTimeout(t); }, [load]);
 
@@ -181,9 +198,15 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
     });
     const body = await res.json();
     if (res.status === 409) {
-      setMessageTone('info');
-      setMessage('The draft was changed elsewhere. The newer draft is shown.');
-      hydrateFromDraft(body.error.details.draft);
+      setMessageTone('bad');
+      if (body?.error?.details?.draft) {
+        hydrateFromDraft(body.error.details.draft);
+        setMessage(
+          `Conflict (409): the draft was updated elsewhere (now revision ${body.error.details.draft.revision}). The latest draft has been loaded — review and save again.`,
+        );
+      } else {
+        setMessage(body?.error?.message ?? 'Conflict (409): the draft was changed elsewhere. Reload before saving.');
+      }
       return;
     }
     if (!res.ok) {
@@ -203,6 +226,14 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
       body: JSON.stringify({ expectedRevision: draft?.revision ?? null, idempotencyKey: crypto.randomUUID() }),
     });
     const body = await res.json();
+    if (res.status === 409 && body?.error?.details?.draft) {
+      hydrateFromDraft(body.error.details.draft);
+      setMessageTone('bad');
+      setMessage(
+        `Conflict (409): the draft was updated elsewhere (now revision ${body.error.details.draft.revision}). The latest draft has been loaded — review and publish again.`,
+      );
+      return;
+    }
     if (!res.ok) {
       setMessageTone('bad');
       setMessage(body.error?.message ?? `Publish failed (${res.status}).`);
@@ -297,8 +328,36 @@ export default function V1Configure({ domain, spendHref = '/spend' }: { domain: 
     ? catalog
     : catalog.filter((t, idx) => idx < 4 || tools[t.name] === true);
 
+  if (remoteBridge?.state === 'private') {
+    return (
+      <div data-testid="v1-configure-private-wall" className="v1-col">
+        <V1Notice tone="info" role="status">
+          <strong>Private Unit:</strong> Private Units are strictly read-only on the Control Plane Bridge. Configure this Unit directly on its own admin UI.
+        </V1Notice>
+      </div>
+    );
+  }
+
+  if (remoteBridge && remoteBridge.state !== 'live') {
+    return (
+      <div data-testid="v1-configure-remote-unavailable" className="v1-col">
+        <V1EmptyState
+          title={remoteBridge.state === 'unenrolled' ? 'Remote Configure unavailable' : 'Unit unreachable'}
+          description="Configuration for this remote Unit will appear here once the Control Plane Bridge is connected. Nothing is read from or written to this installation's local database."
+        />
+      </div>
+    );
+  }
+
   return (
     <div data-testid="v1-configure" className="v1-col">
+      {remoteBridge?.state === 'live' && (
+        <div data-testid="v1-configure-remote-live">
+          <V1Notice tone="info">
+            Remote Configure: editing Unit <strong>{domain}</strong> over the Control Plane Bridge (Bridge: Live). Concurrent edits on the Unit are protected by revision conflict checks.
+          </V1Notice>
+        </div>
+      )}
       {/* Sticky draft / publish bar */}
       <div className="v1-sticky-bar">
         <V1Badge tone="draft">Draft revision {draft?.revision ?? '-'}</V1Badge>

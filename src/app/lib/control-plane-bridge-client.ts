@@ -29,6 +29,18 @@ import type {
 } from '@/app/lib/control-plane-bridge-server';
 import type { MonitorConversation } from '@/app/lib/v1-traces';
 import type { MonitorMetricsResult } from '@/app/lib/v1-monitor-metrics';
+import type { AgentPauseState, AgentPublicApiKey } from '@/app/lib/v1-agent-page';
+import type { Draft, Release } from '@/app/lib/v1-releases';
+import type { ReindexJob, retrievalTest } from '@/app/lib/v1-knowledge';
+import type {
+  BridgeAddKnowledgeInput,
+  BridgeConfigureState,
+  BridgeKnowledgeState,
+  BridgePublishCheckItem,
+  BridgePublishInput,
+  BridgePublishState,
+  BridgeSaveDraftInput,
+} from '@/app/lib/control-plane-bridge-manage';
 import {
   type BridgeScope,
   getControlPlaneUnitCredential,
@@ -47,13 +59,15 @@ export type BridgeErrorKind =
   | 'unauthorized'
   | 'forbidden'
   | 'not_found'
+  | 'conflict'
+  | 'unavailable'
   | 'invalid_request'
   | 'unreachable'
   | 'error';
 
 export type BridgeResult<T> =
   | { ok: true; data: T }
-  | { ok: false; kind: BridgeErrorKind; status?: number; message: string; code?: string };
+  | { ok: false; kind: BridgeErrorKind; status?: number; message: string; code?: string; details?: unknown };
 
 export interface BridgeClientOptions {
   env?: Record<string, string | undefined>;
@@ -102,7 +116,7 @@ async function readBoundedResponseText(response: Response, maxBytes: number): Pr
 
 async function callUnitBridge<T>(
   unit: string,
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   scope: BridgeScope,
   bridgePath: string,
   adminIdentity: string,
@@ -190,20 +204,42 @@ async function callUnitBridge<T>(
   if (response.status === 404) {
     return { ok: false, kind: 'not_found', status: 404, message: 'Bridge resource not found' };
   }
-  if (response.status === 400 || response.status === 413 || response.status === 422) {
+  if (
+    response.status === 400
+    || response.status === 409
+    || response.status === 413
+    || response.status === 422
+    || response.status === 503
+  ) {
     const detail = await readBoundedResponseText(response, BRIDGE_RESPONSE_MAX_BYTES).catch(() => null);
     let code: string | undefined;
-    let message = 'Bridge rejected the request';
+    let message = response.status === 409
+      ? 'Bridge resource conflict'
+      : response.status === 503
+        ? 'Bridge upstream service unavailable'
+        : 'Bridge rejected the request';
+    let details: unknown;
     if (detail) {
       try {
-        const parsedError = JSON.parse(detail) as { code?: unknown; error?: unknown };
+        const parsedError = JSON.parse(detail) as { code?: unknown; error?: unknown; details?: unknown };
         if (typeof parsedError.code === 'string') code = parsedError.code.slice(0, 64);
         if (typeof parsedError.error === 'string') message = parsedError.error.slice(0, 300);
+        if (parsedError.details !== undefined) details = parsedError.details;
       } catch {
         // Keep the generic message.
       }
     }
-    return { ok: false, kind: 'invalid_request', status: response.status, message, ...(code ? { code } : {}) };
+    const kind: BridgeErrorKind =
+      response.status === 409 ? 'conflict' :
+      response.status === 503 ? 'unavailable' : 'invalid_request';
+    return {
+      ok: false,
+      kind,
+      status: response.status,
+      message,
+      ...(code ? { code } : {}),
+      ...(details !== undefined ? { details } : {}),
+    };
   }
   if (!response.ok) {
     return {
@@ -431,5 +467,289 @@ export async function runUnitBridgeTest(
       ...(request.locale ? { locale: request.locale } : {}),
       ...(request.conversationId ? { conversationId: request.conversationId } : {}),
     },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Batch 3: remote Pause, Configure, Knowledge, Publish & API Keys (public Units).
+// ---------------------------------------------------------------------------
+
+/** Bounded timeout for remote Knowledge ingestion/embedding (45s). */
+const BRIDGE_KNOWLEDGE_TIMEOUT_MS = BRIDGE_TEST_TIMEOUT_MS;
+
+export async function fetchUnitBridgePause(
+  unit: string,
+  domain: string,
+  adminIdentity: string,
+  options: BridgeClientOptions = {},
+): Promise<BridgeResult<{ pause: AgentPauseState }>> {
+  if (!DOMAIN_SLUG_RE.test(domain)) {
+    return { ok: false, kind: 'invalid_request', status: 400, message: 'Invalid domain' };
+  }
+  return callUnitBridge<{ pause: AgentPauseState }>(
+    unit, 'GET', 'read', `/bridge/v1/pause?domain=${encodeURIComponent(domain)}`, adminIdentity, options,
+  );
+}
+
+export async function setUnitBridgePause(
+  unit: string,
+  adminIdentity: string,
+  payload: { domain: string; paused: boolean; customMessage?: string | null },
+  options: BridgeClientOptions = {},
+): Promise<BridgeResult<{ pause: AgentPauseState }>> {
+  if (!DOMAIN_SLUG_RE.test(payload.domain)) {
+    return { ok: false, kind: 'invalid_request', status: 400, message: 'Invalid domain' };
+  }
+  return callUnitBridge<{ pause: AgentPauseState }>(
+    unit, 'PUT', 'write', '/bridge/v1/pause', adminIdentity, options,
+    { domain: payload.domain, paused: payload.paused, customMessage: payload.customMessage ?? null },
+  );
+}
+
+export async function fetchUnitBridgeConfigure(
+  unit: string,
+  domain: string,
+  adminIdentity: string,
+  options: BridgeClientOptions = {},
+): Promise<BridgeResult<BridgeConfigureState>> {
+  if (!DOMAIN_SLUG_RE.test(domain)) {
+    return { ok: false, kind: 'invalid_request', status: 400, message: 'Invalid domain' };
+  }
+  return callUnitBridge<BridgeConfigureState>(
+    unit, 'GET', 'read', `/bridge/v1/configure?domain=${encodeURIComponent(domain)}`, adminIdentity, options,
+  );
+}
+
+export async function saveUnitBridgeConfigure(
+  unit: string,
+  adminIdentity: string,
+  input: BridgeSaveDraftInput,
+  options: BridgeClientOptions = {},
+): Promise<BridgeResult<{ draft: Draft }>> {
+  if (!DOMAIN_SLUG_RE.test(input.domain)) {
+    return { ok: false, kind: 'invalid_request', status: 400, message: 'Invalid domain' };
+  }
+  return callUnitBridge<{ draft: Draft }>(
+    unit, 'PUT', 'write', '/bridge/v1/configure', adminIdentity, options, input,
+  );
+}
+
+export async function fetchUnitBridgePublish(
+  unit: string,
+  domain: string,
+  adminIdentity: string,
+  options: BridgeClientOptions = {},
+): Promise<BridgeResult<BridgePublishState>> {
+  if (!DOMAIN_SLUG_RE.test(domain)) {
+    return { ok: false, kind: 'invalid_request', status: 400, message: 'Invalid domain' };
+  }
+  return callUnitBridge<BridgePublishState>(
+    unit, 'GET', 'read', `/bridge/v1/publish?domain=${encodeURIComponent(domain)}`, adminIdentity, options,
+  );
+}
+
+export async function publishUnitBridgeDraft(
+  unit: string,
+  adminIdentity: string,
+  input: BridgePublishInput,
+  options: BridgeClientOptions = {},
+): Promise<BridgeResult<{ release: Release }>> {
+  if (!DOMAIN_SLUG_RE.test(input.domain)) {
+    return { ok: false, kind: 'invalid_request', status: 400, message: 'Invalid domain' };
+  }
+  return callUnitBridge<{ release: Release }>(
+    unit, 'POST', 'write', '/bridge/v1/publish', adminIdentity, options, input,
+  );
+}
+
+export async function rollbackUnitBridgeRelease(
+  unit: string,
+  adminIdentity: string,
+  payload: { domain: string; releaseId: string },
+  options: BridgeClientOptions = {},
+): Promise<BridgeResult<{ release: Release }>> {
+  if (!DOMAIN_SLUG_RE.test(payload.domain) || !UUID_RE.test(payload.releaseId)) {
+    return { ok: false, kind: 'invalid_request', status: 400, message: 'Invalid rollback parameters' };
+  }
+  return callUnitBridge<{ release: Release }>(
+    unit, 'POST', 'write', '/bridge/v1/rollback', adminIdentity, options, payload,
+  );
+}
+
+export async function runUnitBridgePublishCheck(
+  unit: string,
+  domain: string,
+  adminIdentity: string,
+  options: BridgeClientOptions = {},
+): Promise<BridgeResult<{ ok: boolean; checks: BridgePublishCheckItem[] }>> {
+  if (!DOMAIN_SLUG_RE.test(domain)) {
+    return { ok: false, kind: 'invalid_request', status: 400, message: 'Invalid domain' };
+  }
+  return callUnitBridge<{ ok: boolean; checks: BridgePublishCheckItem[] }>(
+    unit, 'POST', 'write', '/bridge/v1/publish-check', adminIdentity, options, { domain },
+  );
+}
+
+export async function fetchUnitBridgeKeys(
+  unit: string,
+  domain: string,
+  adminIdentity: string,
+  options: BridgeClientOptions = {},
+): Promise<BridgeResult<{ apiKeys: AgentPublicApiKey[] }>> {
+  if (!DOMAIN_SLUG_RE.test(domain)) {
+    return { ok: false, kind: 'invalid_request', status: 400, message: 'Invalid domain' };
+  }
+  return callUnitBridge<{ apiKeys: AgentPublicApiKey[] }>(
+    unit, 'GET', 'read', `/bridge/v1/keys?domain=${encodeURIComponent(domain)}`, adminIdentity, options,
+  );
+}
+
+export async function createUnitBridgeKey(
+  unit: string,
+  adminIdentity: string,
+  payload: { domain: string; name: string },
+  options: BridgeClientOptions = {},
+): Promise<BridgeResult<{ apiKey: Record<string, unknown>; secret: string }>> {
+  if (!DOMAIN_SLUG_RE.test(payload.domain)) {
+    return { ok: false, kind: 'invalid_request', status: 400, message: 'Invalid domain' };
+  }
+  return callUnitBridge<{ apiKey: Record<string, unknown>; secret: string }>(
+    unit, 'POST', 'write', '/bridge/v1/keys', adminIdentity, options, payload,
+  );
+}
+
+export async function revokeUnitBridgeKey(
+  unit: string,
+  domain: string,
+  keyId: string,
+  adminIdentity: string,
+  options: BridgeClientOptions = {},
+): Promise<BridgeResult<{ revoked: boolean }>> {
+  if (!DOMAIN_SLUG_RE.test(domain) || !UUID_RE.test(keyId)) {
+    return { ok: false, kind: 'invalid_request', status: 400, message: 'Invalid key parameters' };
+  }
+  return callUnitBridge<{ revoked: boolean }>(
+    unit,
+    'DELETE',
+    'write',
+    `/bridge/v1/keys/${keyId.toLowerCase()}?domain=${encodeURIComponent(domain)}`,
+    adminIdentity,
+    options,
+  );
+}
+
+export async function fetchUnitBridgeKnowledge(
+  unit: string,
+  domain: string,
+  adminIdentity: string,
+  options: BridgeClientOptions = {},
+): Promise<BridgeResult<{ knowledge: BridgeKnowledgeState }>> {
+  if (!DOMAIN_SLUG_RE.test(domain)) {
+    return { ok: false, kind: 'invalid_request', status: 400, message: 'Invalid domain' };
+  }
+  return callUnitBridge<{ knowledge: BridgeKnowledgeState }>(
+    unit, 'GET', 'read', `/bridge/v1/knowledge?domain=${encodeURIComponent(domain)}`, adminIdentity, options,
+  );
+}
+
+export async function addUnitBridgeKnowledge(
+  unit: string,
+  adminIdentity: string,
+  input: BridgeAddKnowledgeInput,
+  options: BridgeClientOptions = {},
+): Promise<BridgeResult<{ knowledge: BridgeKnowledgeState; documentId: string }>> {
+  if (!DOMAIN_SLUG_RE.test(input.domain)) {
+    return { ok: false, kind: 'invalid_request', status: 400, message: 'Invalid domain' };
+  }
+  const body = input.kind === 'text'
+    ? { domain: input.domain, title: input.title, text: input.text }
+    : {
+      domain: input.domain,
+      filename: input.filename,
+      mimeType: input.mimeType,
+      contentBase64: input.contentBase64,
+    };
+  return callUnitBridge<{ knowledge: BridgeKnowledgeState; documentId: string }>(
+    unit,
+    'POST',
+    'write',
+    '/bridge/v1/knowledge',
+    adminIdentity,
+    { timeoutMs: BRIDGE_KNOWLEDGE_TIMEOUT_MS, ...options },
+    body,
+  );
+}
+
+export async function setUnitBridgeKnowledgeDisabled(
+  unit: string,
+  adminIdentity: string,
+  payload: { domain: string; sourceId: string; disabled: boolean },
+  options: BridgeClientOptions = {},
+): Promise<BridgeResult<{ knowledge: BridgeKnowledgeState }>> {
+  if (!DOMAIN_SLUG_RE.test(payload.domain) || !UUID_RE.test(payload.sourceId)) {
+    return { ok: false, kind: 'invalid_request', status: 400, message: 'Invalid knowledge source parameters' };
+  }
+  return callUnitBridge<{ knowledge: BridgeKnowledgeState }>(
+    unit,
+    'PATCH',
+    'write',
+    `/bridge/v1/knowledge/${payload.sourceId.toLowerCase()}`,
+    adminIdentity,
+    options,
+    { domain: payload.domain, disabled: payload.disabled },
+  );
+}
+
+export async function deleteUnitBridgeKnowledge(
+  unit: string,
+  domain: string,
+  sourceId: string,
+  adminIdentity: string,
+  options: BridgeClientOptions = {},
+): Promise<BridgeResult<{ knowledge: BridgeKnowledgeState }>> {
+  if (!DOMAIN_SLUG_RE.test(domain) || !UUID_RE.test(sourceId)) {
+    return { ok: false, kind: 'invalid_request', status: 400, message: 'Invalid knowledge source parameters' };
+  }
+  return callUnitBridge<{ knowledge: BridgeKnowledgeState }>(
+    unit,
+    'DELETE',
+    'write',
+    `/bridge/v1/knowledge/${sourceId.toLowerCase()}?domain=${encodeURIComponent(domain)}`,
+    adminIdentity,
+    options,
+  );
+}
+
+export async function enqueueUnitBridgeKnowledgeReindex(
+  unit: string,
+  domain: string,
+  adminIdentity: string,
+  options: BridgeClientOptions = {},
+): Promise<BridgeResult<{ reindex: ReindexJob }>> {
+  if (!DOMAIN_SLUG_RE.test(domain)) {
+    return { ok: false, kind: 'invalid_request', status: 400, message: 'Invalid domain' };
+  }
+  return callUnitBridge<{ reindex: ReindexJob }>(
+    unit, 'POST', 'write', '/bridge/v1/knowledge/reindex', adminIdentity, options, { domain },
+  );
+}
+
+export async function runUnitBridgeKnowledgeRetrievalTest(
+  unit: string,
+  adminIdentity: string,
+  payload: { domain: string; query: string; revision: 'draft' | 'published' },
+  options: BridgeClientOptions = {},
+): Promise<BridgeResult<{ revision: 'draft' | 'published'; revisionId?: string; hits: Awaited<ReturnType<typeof retrievalTest>> }>> {
+  if (!DOMAIN_SLUG_RE.test(payload.domain)) {
+    return { ok: false, kind: 'invalid_request', status: 400, message: 'Invalid domain' };
+  }
+  return callUnitBridge<{ revision: 'draft' | 'published'; revisionId?: string; hits: Awaited<ReturnType<typeof retrievalTest>> }>(
+    unit,
+    'POST',
+    'write',
+    '/bridge/v1/knowledge/retrieval-test',
+    adminIdentity,
+    { timeoutMs: BRIDGE_KNOWLEDGE_TIMEOUT_MS, ...options },
+    payload,
   );
 }

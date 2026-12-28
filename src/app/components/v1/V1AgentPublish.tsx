@@ -9,6 +9,7 @@ import {
   V1Button,
   V1Card,
   V1ConfirmButton,
+  V1EmptyState,
   V1Notice,
 } from './v1-ui';
 
@@ -37,7 +38,18 @@ const DEFAULT_CHECKLIST = [
   'RAG reachable',
 ];
 
-export default function V1AgentPublish({ initial }: { initial: AgentPublishData }) {
+export interface RemotePublishBridge {
+  state: 'live' | 'private' | 'unenrolled' | 'unreachable';
+  message: string;
+}
+
+export default function V1AgentPublish({
+  initial,
+  remoteBridge = null,
+}: {
+  initial: AgentPublishData;
+  remoteBridge?: RemotePublishBridge | null;
+}) {
   const [keys, setKeys] = useState(initial.apiKeys);
   const [newKeyName, setNewKeyName] = useState('');
   const [createdSecret, setCreatedSecret] = useState<string | null>(null);
@@ -157,7 +169,36 @@ curl -X POST "${endpointUrl}/<CONVERSATION_ID>/messages" \\
     ? computeSimpleDiff(initial.publishedInstructions, initial.draftInstructions)
     : [];
 
+  if (remoteBridge?.state === 'private') {
+    return (
+      <div data-testid="v1-publish-private-wall" className="v1-col">
+        <V1Notice tone="info" role="status">
+          <strong>Private Unit:</strong> Private Units are strictly read-only on the Control Plane Bridge. Manage releases, API keys, and pause settings directly on the Unit.
+        </V1Notice>
+      </div>
+    );
+  }
+
+  if (remoteBridge && remoteBridge.state !== 'live') {
+    return (
+      <div data-testid="v1-publish-remote-unavailable" className="v1-col">
+        <V1EmptyState
+          title={remoteBridge.state === 'unenrolled' ? 'Remote Publish unavailable' : 'Unit unreachable'}
+          description="Publish status, API keys, and pause controls for this remote Unit will appear here once the Control Plane Bridge is connected. Nothing is read from or written to this installation's local database."
+        />
+      </div>
+    );
+  }
+
   return (
+    <div className="v1-col">
+      {remoteBridge?.state === 'live' && (
+        <div data-testid="v1-publish-remote-live">
+          <V1Notice tone="info">
+            Remote Publish: managing releases, public API keys, and pause state on Unit <strong>{initial.domain}</strong> over the Control Plane Bridge (Bridge: Live).
+          </V1Notice>
+        </div>
+      )}
     <div data-testid="v1-agent-publish" className="v1-row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
       {/* Left column: Published version & API access */}
       <div className="v1-col v1-grow" style={{ minWidth: 380 }}>
@@ -396,6 +437,7 @@ curl -X POST "${endpointUrl}/<CONVERSATION_ID>/messages" \\
           </V1Card>
         </div>
       </div>
+    </div>
     </div>
   );
 }

@@ -17,7 +17,7 @@ export default async function V1AgentTestPage({ params }: { params: Promise<{ un
   const user = await requireAdmin();
   const { unit } = await params;
   if (!UNIT_NAME.test(unit)) notFound();
-  const header = await loadAgentHeaderData(unit, user.id);
+  const header = await loadAgentHeaderData(unit, user.id, user.email || user.id);
   // V2.1 Batch 2: remote Units are tested through the Control Plane Bridge; null keeps local behavior.
   const access = await probeRemoteBridgeAccess(unit, user.email || user.id);
   const remoteBridge: RemoteTestBridge | null = access.kind === 'remote'

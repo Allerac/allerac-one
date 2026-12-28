@@ -41,6 +41,14 @@ export const PRIVATE_MONITOR_MESSAGE =
   'Private Unit: Monitor conversation logs and traces are visible only to its members and are never exposed to the Control Plane.';
 export const PRIVATE_TEST_MESSAGE =
   'Private Units cannot be tested remotely from the Control Plane.';
+export const PRIVATE_CONFIGURE_MESSAGE =
+  'Private Units are strictly read-only on the Control Plane Bridge. Configure this Unit directly on its own admin UI.';
+export const PRIVATE_KNOWLEDGE_MESSAGE =
+  'Private Units keep their knowledge strictly private and read-only on the Control Plane Bridge. Manage knowledge directly on the Unit.';
+export const PRIVATE_PUBLISH_MESSAGE =
+  'Private Units are strictly read-only on the Control Plane Bridge. Publish releases and manage settings directly on the Unit.';
+export const PRIVATE_PAUSE_MESSAGE =
+  'Private Units are strictly read-only on the Control Plane Bridge. Pause or resume directly on the Unit.';
 
 export function unenrolledMessage(unit: string): string {
   return `Unit "${unit}" is not enrolled in the Control Plane Bridge yet (Control Plane Bridge not connected). Nothing is read from or written to this installation's local database.`;
@@ -51,16 +59,23 @@ export function unreachableMessage(unit: string, detail?: string): string {
 }
 
 /**
- * True when `unit` names this installation itself: ALLERAC_UNIT (if set),
- * 'allerac' or 'main', compared case-insensitively after trimming.
+ * True when `unit` names this installation itself: ALLERAC_UNIT_NAME or
+ * ALLERAC_UNIT (if set), 'allerac' or 'main', compared case-insensitively
+ * after trimming.
  */
 export function isLocalInstallationSlug(
   unit: string,
   env: Record<string, string | undefined> = process.env,
 ): boolean {
   const slug = unit.trim().toLowerCase();
-  const own = env.ALLERAC_UNIT?.trim().toLowerCase();
-  return slug === 'allerac' || slug === 'main' || (!!own && slug === own);
+  const ownUnit = env.ALLERAC_UNIT?.trim().toLowerCase();
+  const ownUnitName = env.ALLERAC_UNIT_NAME?.trim().toLowerCase();
+  return (
+    slug === 'allerac'
+    || slug === 'main'
+    || (!!ownUnit && slug === ownUnit)
+    || (!!ownUnitName && slug === ownUnitName)
+  );
 }
 
 /**
@@ -139,17 +154,26 @@ export function remoteFailureResponse(
   kind: BridgeErrorKind,
   detail: string,
   status?: number,
+  options?: { privateMessage?: string; notFoundMessage?: string; code?: string },
 ): RemoteFailureResponse {
   switch (kind) {
     case 'unenrolled':
     case 'disabled':
       return { status: 409, code: 'bridge_not_connected', message: unenrolledMessage(unit) };
     case 'forbidden':
-      return { status: 403, code: 'private_unit', message: PRIVATE_MONITOR_MESSAGE };
+      return { status: 403, code: 'private_unit', message: options?.privateMessage ?? PRIVATE_MONITOR_MESSAGE };
     case 'not_found':
-      return { status: 404, code: 'not_found', message: 'Conversation not found' };
+      return { status: 404, code: 'not_found', message: options?.notFoundMessage ?? 'Resource not found' };
+    case 'conflict':
+      return { status: 409, code: options?.code ?? 'conflict', message: detail };
+    case 'unavailable':
+      return { status: 503, code: options?.code ?? 'service_unavailable', message: detail };
     case 'invalid_request':
-      return { status: status && status >= 400 && status < 500 ? status : 400, code: 'bridge_rejected', message: detail };
+      return {
+        status: status && status >= 400 && status < 500 ? status : 400,
+        code: options?.code ?? 'bridge_rejected',
+        message: detail,
+      };
     case 'unauthorized':
       return { status: 502, code: 'bridge_unauthorized', message: unreachableMessage(unit, 'bridge authentication failed') };
     default:
