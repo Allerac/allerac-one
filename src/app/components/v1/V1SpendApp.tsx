@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { SpendDrilldown, SpendSummary } from '@/app/lib/v1-system-apps';
 import {
   V1AppHeader,
+  V1Badge,
   V1Button,
   V1Card,
   V1EmptyState,
@@ -197,6 +198,60 @@ export default function V1SpendApp() {
                 )}
               </div>
             </V1Card>
+
+            {data?.units && data.units.length > 0 && (
+              <V1Card title="Per Unit (unified server spend)">
+                <div style={{ overflowX: 'auto' }}>
+                  <table data-testid="v1-spend-units" className="v1-table">
+                    <thead>
+                      <tr>
+                        <th>Unit</th>
+                        <th>Source</th>
+                        <th className="v1-num">Today</th>
+                        <th className="v1-num">Month</th>
+                        <th className="v1-num">Projection</th>
+                        <th className="v1-num">Budget</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.units.map((u) => (
+                        <tr key={u.unit}>
+                          <td style={{ fontWeight: 500 }}>
+                            {u.unit}{' '}
+                            {u.mode === 'private' && <V1Badge tone="neutral">Private</V1Badge>}
+                          </td>
+                          <td>
+                            <V1Badge
+                              tone={
+                                u.source === 'bridge' || u.source === 'local'
+                                  ? 'ok'
+                                  : u.source === 'snapshot'
+                                    ? 'warn'
+                                    : 'bad'
+                              }
+                            >
+                              {u.source === 'bridge'
+                                ? 'Live'
+                                : u.source === 'local'
+                                  ? 'Local'
+                                  : u.source === 'snapshot'
+                                    ? 'Snapshot'
+                                    : 'Unavailable'}
+                            </V1Badge>
+                          </td>
+                          <td className="v1-num">{usd(u.todayUsd)}</td>
+                          <td className="v1-num">{usd(u.monthUsd)}</td>
+                          <td className="v1-num">{usd(u.projectedMonthUsd)}</td>
+                          <td className="v1-num">
+                            {u.budgetUsd != null ? usd(u.budgetUsd) : <span className="v1-muted">&mdash;</span>}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </V1Card>
+            )}
 
             <V1Card title="Per agent & monthly budgets">
               <div style={{ overflowX: 'auto' }}>

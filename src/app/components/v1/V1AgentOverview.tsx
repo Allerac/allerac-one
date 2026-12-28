@@ -17,14 +17,20 @@ interface Props {
   initial: AgentOverviewData;
   spendHref: string;
   tracesEnabled: boolean;
+  /** V2.1 Batch 1 polish: show the privacy notice instead of the public empty state (local private Unit, bridge on). */
+  localPrivateMode?: boolean;
 }
 
-export default function V1AgentOverview({ unit, initial, spendHref, tracesEnabled }: Props) {
+export default function V1AgentOverview({ unit, initial, spendHref, tracesEnabled, localPrivateMode = false }: Props) {
   const [paused, setPaused] = useState(initial.pause.paused);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
   const base = `/agents/${encodeURIComponent(unit)}`;
+  const isRemotePrivate = Boolean(initial.bridge?.isRemoteUnit && initial.bridge.mode === 'private');
+  const showPrivateConversationsNotice = isRemotePrivate || localPrivateMode;
+  const isBridgeDisconnected = Boolean(initial.bridge?.isRemoteUnit && initial.bridge.status !== 'connected');
+  const writesDisabled = isBridgeDisconnected || isRemotePrivate;
 
   const togglePause = async () => {
     setBusy(true);
@@ -75,7 +81,14 @@ export default function V1AgentOverview({ unit, initial, spendHref, tracesEnable
         </div>
         <V1Button
           data-testid="v1-pause-toggle"
-          disabled={busy}
+          disabled={busy || writesDisabled}
+          title={
+            isBridgeDisconnected
+              ? 'Write actions are disabled until this Unit is connected via the Control Plane Bridge'
+              : isRemotePrivate
+                ? 'Private Units are strictly read-only on the Control Plane Bridge'
+                : undefined
+          }
           onClick={() => { void togglePause(); }}
         >
           {busy ? 'Saving…' : paused ? 'Resume agent' : 'Pause agent'}
@@ -116,6 +129,12 @@ export default function V1AgentOverview({ unit, initial, spendHref, tracesEnable
             </dd>
             <dt>Inventory snapshot</dt>
             <dd>{formatAge(initial.health.snapshotAgeMs)}</dd>
+            {initial.bridge?.activeMemberCount != null && (
+              <>
+                <dt>Active members</dt>
+                <dd data-testid="v1-overview-active-members">{initial.bridge.activeMemberCount}</dd>
+              </>
+            )}
           </dl>
         </V1Card>
 
@@ -182,7 +201,13 @@ export default function V1AgentOverview({ unit, initial, spendHref, tracesEnable
           ) : undefined
         }
       >
-        {initial.recentConversations.length === 0 ? (
+        {showPrivateConversationsNotice ? (
+          <div data-testid="v1-overview-private-conversations-notice">
+            <V1Notice tone="info">
+              <strong>Private Unit:</strong> conversations are private to this Unit and its members. They are never exposed to the Control Plane, so no conversation list is shown here.
+            </V1Notice>
+          </div>
+        ) : initial.recentConversations.length === 0 ? (
           <V1EmptyState
             title="No conversations recorded yet."
             description="Public conversations appear here once the agent's API receives calls."

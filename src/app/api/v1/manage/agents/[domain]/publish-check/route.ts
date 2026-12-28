@@ -5,6 +5,12 @@ import { isV1UiEnabled } from '@/app/lib/v1-ui';
 import { loadV1DesktopData } from '@/app/lib/v1-desktop';
 import { getAgentPause } from '@/app/lib/v1-agent-page';
 import { resolveChatModel } from '@/app/services/llm/chat-model-resolver';
+import { runUnitBridgePublishCheck } from '@/app/lib/control-plane-bridge-client';
+import {
+  PRIVATE_PUBLISH_MESSAGE,
+  auditControlPlaneRemoteCall,
+} from '@/app/lib/control-plane-bridge-routing';
+import { bridgeFailureToResponse, checkRemoteManageAccess } from '../_bridge';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,12 +23,41 @@ interface CheckItem {
 }
 
 /** End-to-end readiness check for the Publish tab (no paid LLM calls). */
-export async function POST(_request: Request, ctx: { params: Promise<{ domain: string }> }): Promise<Response> {
+export async function POST(request: Request, ctx: { params: Promise<{ domain: string }> }): Promise<Response> {
   if (!isV1UiEnabled()) return apiError('not_found', 'Not found', 404);
   try {
     const user = await requireSessionAdmin();
     const { domain } = await ctx.params;
     if (!DOMAIN_RE.test(domain)) return apiError('validation_error', 'Invalid domain', 400);
+
+    const adminRef = user.email || user.id;
+    const gate = await checkRemoteManageAccess(domain, request, {
+      scope: 'bridge:write',
+      operation: 'POST /api/v1/manage/agents/:domain/publish-check',
+      adminRef,
+      privateMessage: PRIVATE_PUBLISH_MESSAGE,
+    });
+    if (gate.kind === 'response') return gate.response;
+    if (gate.kind === 'live') {
+      const remote = await runUnitBridgePublishCheck(gate.unit, domain, adminRef);
+      if (!remote.ok) {
+        return bridgeFailureToResponse(gate.unit, remote, {
+          scope: 'bridge:write',
+          operation: 'POST /api/v1/manage/agents/:domain/publish-check',
+          adminRef,
+          privateMessage: PRIVATE_PUBLISH_MESSAGE,
+        });
+      }
+      await auditControlPlaneRemoteCall({
+        adminRef,
+        scope: 'bridge:write',
+        operation: 'POST /api/v1/manage/agents/:domain/publish-check',
+        target: domain,
+        outcome: 'ok',
+        httpStatus: 200,
+      });
+      return apiData(remote.data);
+    }
 
     const checks: CheckItem[] = [];
 
@@ -46,8 +81,6 @@ export async function POST(_request: Request, ctx: { params: Promise<{ domain: s
     }
 
     try {
-      // The RAG store keeps agent documents in `documents` with their chunks in
-      // `document_chunks` (same tables the Knowledge tab and retrieval use).
       const r = await pool.query(
         `SELECT COUNT(*) AS n,
                 COUNT(*) FILTER (

@@ -8,6 +8,7 @@ import { apiAuthError, apiError, apiInternalError } from '../../_lib/responses';
 import { requireMonitorAdmin } from '../_lib';
 import { logBuffer } from '@/lib/logger';
 import type { LogEntry } from '@/lib/logger-shared';
+import { resolveRemoteBridgeAccess } from '@/app/lib/control-plane-bridge-routing';
 
 export const dynamic = 'force-dynamic';
 const DOMAIN_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
@@ -26,6 +27,9 @@ export async function GET(request: Request): Promise<Response> {
     if (admin instanceof Response) return admin;
     const domain = new URL(request.url).searchParams.get('domain') ?? '';
     if (!DOMAIN_RE.test(domain)) return apiError('validation_error', 'Invalid domain', 400);
+    if ((await resolveRemoteBridgeAccess(domain)).kind === 'remote') {
+      return apiError('remote_unit_unsupported', 'Technical logs of a remote Unit are not available through the Control Plane Bridge.', 409);
+    }
 
     const encoder = new TextEncoder();
     const stream = new ReadableStream({

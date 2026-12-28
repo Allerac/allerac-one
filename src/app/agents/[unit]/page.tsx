@@ -4,6 +4,8 @@ import { isV1UiEnabled } from '@/app/lib/v1-ui';
 import { loadAgentHeaderData, loadAgentOverviewData } from '@/app/lib/v1-agent-page';
 import V1AgentShell from '@/app/components/v1/V1AgentShell';
 import V1AgentOverview from '@/app/components/v1/V1AgentOverview';
+import { isControlPlaneBridgeEnabled } from '@/app/lib/control-plane-bridge-config';
+import { isPrivateOrMisconfigured } from '@/app/lib/v2-private-units';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,9 +18,10 @@ export default async function V1AgentOverviewPage({ params }: { params: Promise<
   const { unit } = await params;
   if (!UNIT_NAME.test(unit)) notFound();
 
+  const adminRef = user.email || user.id;
   const [header, overview] = await Promise.all([
-    loadAgentHeaderData(unit, user.id),
-    loadAgentOverviewData(unit),
+    loadAgentHeaderData(unit, user.id, adminRef),
+    loadAgentOverviewData(unit, adminRef),
   ]);
 
   return (
@@ -28,6 +31,7 @@ export default async function V1AgentOverviewPage({ params }: { params: Promise<
         initial={overview}
         spendHref={header.spendHref}
         tracesEnabled={header.flags.traces}
+        localPrivateMode={isControlPlaneBridgeEnabled() && isPrivateOrMisconfigured() && !overview.bridge?.isRemoteUnit}
       />
     </V1AgentShell>
   );

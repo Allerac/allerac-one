@@ -10,6 +10,15 @@ import { executeChatMessage } from '@/app/services/chat/chat-execution.service';
 import { findModel, NoChatModelError, resolveChatModel } from '@/app/services/llm/chat-model-resolver';
 import type { ChatProvider } from '@/app/services/chat/chat-request-parser';
 import { isServiceUnavailableError, MODEL_UNAVAILABLE_MESSAGE } from '@/app/lib/v1-unavailable';
+import { isSameOriginRequest } from '@/app/lib/v2-private-units';
+import { runUnitBridgeTest } from '@/app/lib/control-plane-bridge-client';
+import {
+  PRIVATE_TEST_MESSAGE,
+  auditControlPlaneRemoteCall,
+  remoteFailureResponse,
+  resolveRemoteBridgeAccess,
+  unenrolledMessage,
+} from '@/app/lib/control-plane-bridge-routing';
 
 export const dynamic = 'force-dynamic';
 type Context = { params: Promise<{ domain: string }> };
@@ -38,6 +47,46 @@ export async function POST(request: Request, context: Context): Promise<Response
     if (admin instanceof Response) return admin;
     const parsed = previewSchema.safeParse(await request.json());
     if (!parsed.success) return apiError('validation_error', 'Invalid preview payload', 400, parsed.error.flatten());
+
+    // V2.1 Batch 2: remote public Unit Test runs on the Unit through the bridge (write scope).
+    const access = await resolveRemoteBridgeAccess(domain);
+    if (access.kind === 'remote') {
+      const adminRef = admin.id;
+      const deny = async (status: number, code: string, message: string) => {
+        await auditControlPlaneRemoteCall({ adminRef, scope: 'bridge:write', operation: 'POST test', target: domain, outcome: 'denied', httpStatus: status });
+        return apiError(code, message, status);
+      };
+      if (!isSameOriginRequest(request)) return deny(403, 'forbidden', 'Cross-origin request rejected');
+      if (access.state === 'private') return deny(403, 'private_unit', PRIVATE_TEST_MESSAGE);
+      if (access.state === 'unenrolled') return deny(409, 'bridge_not_connected', unenrolledMessage(domain));
+      const remote = await runUnitBridgeTest(domain, adminRef, {
+        domain,
+        message: parsed.data.message,
+        mode: parsed.data.mode,
+        instructions: parsed.data.instructions,
+        locale: parsed.data.locale,
+        conversationId: parsed.data.conversationId,
+      });
+      if (remote.ok) {
+        await auditControlPlaneRemoteCall({ adminRef, scope: 'bridge:write', operation: 'POST test', target: domain, outcome: 'ok', httpStatus: 200 });
+        return apiData({ preview: remote.data.preview });
+      }
+      const failure = remote.kind === 'forbidden'
+        ? { status: 403, code: 'private_unit', message: PRIVATE_TEST_MESSAGE }
+        : remoteFailureResponse(domain, remote.kind, remote.message, remote.status);
+      await auditControlPlaneRemoteCall({
+        adminRef,
+        scope: 'bridge:write',
+        operation: 'POST test',
+        target: domain,
+        outcome: failure.status === 403 ? 'denied' : 'error',
+        httpStatus: failure.status,
+      });
+      if (remote.kind === 'invalid_request' && remote.status === 422) {
+        return apiError(remote.code ?? 'provider_not_configured', remote.message, 422);
+      }
+      return apiError(failure.code, failure.message, failure.status);
+    }
 
     const mode = parsed.data.mode ?? 'draft';
     const draft = mode === 'draft' ? await getDraft(domain) : null;
@@ -104,7 +153,7 @@ export async function POST(request: Request, context: Context): Promise<Response
     const traceRow = (await pool.query(
       `SELECT id, message_id, request_id, release_id, preview, mode, model, provider,
               model_attempts, tool_steps, duration_ms, prompt_tokens, completion_tokens,
-              estimated_cost_usd, error
+              cost_usd, error
        FROM message_traces
        WHERE conversation_id = $1
        ORDER BY created_at DESC LIMIT 1`,
@@ -125,7 +174,7 @@ export async function POST(request: Request, context: Context): Promise<Response
       durationMs: traceRow.duration_ms == null ? null : Number(traceRow.duration_ms),
       promptTokens: traceRow.prompt_tokens == null ? null : Number(traceRow.prompt_tokens),
       completionTokens: traceRow.completion_tokens == null ? null : Number(traceRow.completion_tokens),
-      costUsd: traceRow.estimated_cost_usd == null ? null : Number(traceRow.estimated_cost_usd),
+      costUsd: traceRow.cost_usd == null ? null : Number(traceRow.cost_usd),
       error: traceRow.error ? String(traceRow.error) : null,
     } : null;
 

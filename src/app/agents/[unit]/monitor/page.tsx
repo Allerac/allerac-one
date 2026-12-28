@@ -5,7 +5,8 @@ import { isTracesEnabled } from '@/app/lib/v1-traces';
 import { isPrivateOrMisconfigured } from '@/app/lib/v2-private-units';
 import { loadAgentHeaderData } from '@/app/lib/v1-agent-page';
 import V1AgentShell from '@/app/components/v1/V1AgentShell';
-import V1MonitorConversations, { type MonitorSubView } from '@/app/components/v1/V1MonitorConversations';
+import V1MonitorConversations, { type MonitorSubView, type RemoteMonitorBridge } from '@/app/components/v1/V1MonitorConversations';
+import { probeRemoteBridgeAccess } from '@/app/lib/control-plane-bridge-routing';
 
 export const dynamic = 'force-dynamic';
 
@@ -27,10 +28,15 @@ export default async function V1MonitorPage({
   const sp = await searchParams;
   const initialConversationId = sp.conversation && UUID_RE.test(sp.conversation) ? sp.conversation : null;
   const initialView: MonitorSubView = sp.view === 'logs' || sp.view === 'benchmark' ? sp.view : 'conversations';
-  const header = await loadAgentHeaderData(unit, user.id);
+  const header = await loadAgentHeaderData(unit, user.id, user.email || user.id);
+  // V2.1 Batch 2: remote Units are served through the Control Plane Bridge; null keeps local behavior.
+  const access = await probeRemoteBridgeAccess(unit, user.email || user.id);
+  const remoteBridge: RemoteMonitorBridge | null = access.kind === 'remote'
+    ? { state: access.state, message: access.message }
+    : null;
   return (
     <V1AgentShell header={header} activeTab="monitor">
-      <V1MonitorConversations domain={unit} initialConversationId={initialConversationId} initialView={initialView} initialPrivateMode={isPrivateOrMisconfigured()} />
+      <V1MonitorConversations domain={unit} initialConversationId={initialConversationId} initialView={initialView} initialPrivateMode={isPrivateOrMisconfigured()} remoteBridge={remoteBridge} />
     </V1AgentShell>
   );
 }

@@ -22,7 +22,7 @@ export const MAX_SPEND_PROVIDERS = 16;
 export const MAX_SPEND_USD = 1e9;
 export const SCHEMA_VERSION = 1;
 
-const UNIT_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+export const UNIT_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const LABEL_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 const HOSTNAME_RE = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/;
 const SERVER_NAME_RE = /^[A-Za-z0-9._-]{1,63}$/;

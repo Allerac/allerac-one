@@ -81,6 +81,13 @@ export function normalizeModel(raw: unknown): ReleaseModel {
   };
 }
 
+export type ReleaseChangeOrigin = 'local' | 'control-plane';
+
+export interface ReleaseAttribution {
+  changedVia?: ReleaseChangeOrigin;
+  actorRef?: string | null;
+}
+
 export interface Draft {
   domainSlug: string;
   revision: number;
@@ -89,6 +96,8 @@ export interface Draft {
   rules: ReleaseRules;
   model: ReleaseModel;
   updatedAt: string | null;
+  changedVia?: ReleaseChangeOrigin;
+  actorRef?: string | null;
 }
 
 export interface Release {
@@ -103,6 +112,16 @@ export interface Release {
   publishedAt: string;
   note: string | null;
   active: boolean;
+  changedVia?: ReleaseChangeOrigin;
+  actorRef?: string | null;
+}
+
+function isUndefinedColumnError(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && (error as { code?: unknown }).code === '42703');
+}
+
+function normalizeChangedVia(raw: unknown): ReleaseChangeOrigin {
+  return raw === 'control-plane' ? 'control-plane' : 'local';
 }
 
 export class DraftConflictError extends Error {
@@ -127,20 +146,34 @@ function mapRelease(row: Record<string, unknown>): Release {
     publishedAt: iso(row.published_at) ?? '',
     note: row.note == null ? null : String(row.note),
     active: row.active === true,
+    changedVia: normalizeChangedVia(row.changed_via),
+    actorRef: row.actor_ref == null ? null : String(row.actor_ref),
   };
 }
 
 const RELEASE_COLUMNS = `r.id, r.domain_slug, r.version, r.instructions, r.tools_json, r.rules_json, r.model_json, r.draft_revision, r.published_at, r.note,
   (s.active_release_id = r.id) AS active`;
+const RELEASE_COLUMNS_WITH_ATTR = `${RELEASE_COLUMNS}, r.changed_via, r.actor_ref`;
 
 export async function getActiveRelease(domain: string): Promise<Release | null> {
-  const result = await pool.query(
-    `SELECT ${RELEASE_COLUMNS} FROM agent_config_state s
-     JOIN agent_config_releases r ON r.id = s.active_release_id
-     WHERE s.domain_slug = $1`,
-    [domain],
-  );
-  return result.rows[0] ? mapRelease(result.rows[0]) : null;
+  try {
+    const result = await pool.query(
+      `SELECT ${RELEASE_COLUMNS_WITH_ATTR} FROM agent_config_state s
+       JOIN agent_config_releases r ON r.id = s.active_release_id
+       WHERE s.domain_slug = $1`,
+      [domain],
+    );
+    return result.rows[0] ? mapRelease(result.rows[0]) : null;
+  } catch (error) {
+    if (!isUndefinedColumnError(error)) throw error;
+    const result = await pool.query(
+      `SELECT ${RELEASE_COLUMNS} FROM agent_config_state s
+       JOIN agent_config_releases r ON r.id = s.active_release_id
+       WHERE s.domain_slug = $1`,
+      [domain],
+    );
+    return result.rows[0] ? mapRelease(result.rows[0]) : null;
+  }
 }
 
 const DEFAULT_PRIVATE_UNIT_INSTRUCTIONS =
@@ -210,13 +243,24 @@ export async function ensureInitialPrivateRelease(
 }
 
 export async function listReleases(domain: string): Promise<Release[]> {
-  const result = await pool.query(
-    `SELECT ${RELEASE_COLUMNS} FROM agent_config_releases r
-     LEFT JOIN agent_config_state s ON s.domain_slug = r.domain_slug
-     WHERE r.domain_slug = $1 ORDER BY r.version DESC`,
-    [domain],
-  );
-  return result.rows.map(mapRelease);
+  try {
+    const result = await pool.query(
+      `SELECT ${RELEASE_COLUMNS_WITH_ATTR} FROM agent_config_releases r
+       LEFT JOIN agent_config_state s ON s.domain_slug = r.domain_slug
+       WHERE r.domain_slug = $1 ORDER BY r.version DESC`,
+      [domain],
+    );
+    return result.rows.map(mapRelease);
+  } catch (error) {
+    if (!isUndefinedColumnError(error)) throw error;
+    const result = await pool.query(
+      `SELECT ${RELEASE_COLUMNS} FROM agent_config_releases r
+       LEFT JOIN agent_config_state s ON s.domain_slug = r.domain_slug
+       WHERE r.domain_slug = $1 ORDER BY r.version DESC`,
+      [domain],
+    );
+    return result.rows.map(mapRelease);
+  }
 }
 
 /** Current skill text of a domain, used to seed the draft before the first release. */
@@ -229,20 +273,32 @@ export async function currentSkillInstructions(domain: string): Promise<string> 
 }
 
 export async function getDraft(domain: string): Promise<Draft> {
-  const result = await pool.query(
-    'SELECT domain_slug, revision, instructions, tools_json, rules_json, model_json, updated_at FROM agent_config_drafts WHERE domain_slug = $1',
-    [domain],
-  );
-  const row = result.rows[0];
+  let row: Record<string, unknown> | undefined;
+  try {
+    const result = await pool.query(
+      'SELECT domain_slug, revision, instructions, tools_json, rules_json, model_json, updated_at, changed_via, actor_ref FROM agent_config_drafts WHERE domain_slug = $1',
+      [domain],
+    );
+    row = result.rows[0];
+  } catch (error) {
+    if (!isUndefinedColumnError(error)) throw error;
+    const result = await pool.query(
+      'SELECT domain_slug, revision, instructions, tools_json, rules_json, model_json, updated_at FROM agent_config_drafts WHERE domain_slug = $1',
+      [domain],
+    );
+    row = result.rows[0];
+  }
   if (row) {
     return {
       domainSlug: domain,
       revision: Number(row.revision),
-      instructions: row.instructions ?? '',
+      instructions: String(row.instructions ?? ''),
       tools: normalizeTools(row.tools_json),
       rules: normalizeRules(row.rules_json),
       model: normalizeModel(row.model_json),
       updatedAt: iso(row.updated_at),
+      changedVia: normalizeChangedVia(row.changed_via),
+      actorRef: row.actor_ref == null ? null : String(row.actor_ref),
     };
   }
   const active = await getActiveRelease(domain);
@@ -266,68 +322,115 @@ export async function saveDraft(
   instructions: string,
   baseRevision: number,
   userId: string | null,
-  config?: { tools?: Record<string, boolean>; rules?: Partial<ReleaseRules>; model?: Partial<ReleaseModel> },
+  config?: {
+    tools?: Record<string, boolean>;
+    rules?: Partial<ReleaseRules>;
+    model?: Partial<ReleaseModel>;
+    changedVia?: ReleaseChangeOrigin;
+    actorRef?: string | null;
+  },
 ): Promise<Draft> {
   const seed = await getDraft(domain);
   const nextTools = config?.tools !== undefined ? normalizeTools(config.tools) : seed.tools;
   const nextRules = config?.rules !== undefined ? normalizeRules({ ...seed.rules, ...config.rules }) : seed.rules;
   const nextModel = config?.model !== undefined ? normalizeModel({ ...seed.model, ...config.model }) : seed.model;
+  const changedVia: ReleaseChangeOrigin = config?.changedVia === 'control-plane' ? 'control-plane' : 'local';
+  const actorRef = config?.actorRef ?? null;
 
-  const result = await pool.query(
-    `INSERT INTO agent_config_drafts (domain_slug, revision, instructions, tools_json, rules_json, model_json, updated_by)
-     SELECT $1, 1, $2, $5::jsonb, $6::jsonb, $7::jsonb, $4 WHERE $3 = 0
-     ON CONFLICT (domain_slug) DO UPDATE
-       SET revision = agent_config_drafts.revision + 1,
-           instructions = EXCLUDED.instructions,
-           tools_json = EXCLUDED.tools_json,
-           rules_json = EXCLUDED.rules_json,
-           model_json = EXCLUDED.model_json,
-           updated_by = EXCLUDED.updated_by,
-           updated_at = NOW()
-       WHERE agent_config_drafts.revision = $3
-     RETURNING domain_slug, revision, instructions, tools_json, rules_json, model_json, updated_at`,
-    [domain, instructions, baseRevision, userId, JSON.stringify(nextTools), JSON.stringify(nextRules), JSON.stringify(nextModel)],
-  );
-  if (result.rows[0]) {
-    const row = result.rows[0];
-    return {
-      domainSlug: domain,
-      revision: Number(row.revision),
-      instructions: row.instructions,
-      tools: normalizeTools(row.tools_json),
-      rules: normalizeRules(row.rules_json),
-      model: normalizeModel(row.model_json),
-      updatedAt: iso(row.updated_at),
-    };
+  const mapSavedRow = (row: Record<string, unknown>): Draft => ({
+    domainSlug: domain,
+    revision: Number(row.revision),
+    instructions: String(row.instructions ?? ''),
+    tools: normalizeTools(row.tools_json),
+    rules: normalizeRules(row.rules_json),
+    model: normalizeModel(row.model_json),
+    updatedAt: iso(row.updated_at),
+    changedVia: normalizeChangedVia(row.changed_via ?? changedVia),
+    actorRef: row.actor_ref === undefined ? actorRef : (row.actor_ref == null ? null : String(row.actor_ref)),
+  });
+
+  let upsertRow: Record<string, unknown> | undefined;
+  try {
+    const result = await pool.query(
+      `INSERT INTO agent_config_drafts
+         (domain_slug, revision, instructions, tools_json, rules_json, model_json, updated_by, changed_via, actor_ref)
+       SELECT $1, 1, $2, $5::jsonb, $6::jsonb, $7::jsonb, $4, $8, $9 WHERE $3 = 0
+       ON CONFLICT (domain_slug) DO UPDATE
+         SET revision = agent_config_drafts.revision + 1,
+             instructions = EXCLUDED.instructions,
+             tools_json = EXCLUDED.tools_json,
+             rules_json = EXCLUDED.rules_json,
+             model_json = EXCLUDED.model_json,
+             updated_by = EXCLUDED.updated_by,
+             changed_via = EXCLUDED.changed_via,
+             actor_ref = EXCLUDED.actor_ref,
+             updated_at = NOW()
+         WHERE agent_config_drafts.revision = $3
+       RETURNING domain_slug, revision, instructions, tools_json, rules_json, model_json, updated_at, changed_via, actor_ref`,
+      [domain, instructions, baseRevision, userId, JSON.stringify(nextTools), JSON.stringify(nextRules), JSON.stringify(nextModel), changedVia, actorRef],
+    );
+    upsertRow = result.rows[0];
+  } catch (error) {
+    if (!isUndefinedColumnError(error)) throw error;
+    const result = await pool.query(
+      `INSERT INTO agent_config_drafts (domain_slug, revision, instructions, tools_json, rules_json, model_json, updated_by)
+       SELECT $1, 1, $2, $5::jsonb, $6::jsonb, $7::jsonb, $4 WHERE $3 = 0
+       ON CONFLICT (domain_slug) DO UPDATE
+         SET revision = agent_config_drafts.revision + 1,
+             instructions = EXCLUDED.instructions,
+             tools_json = EXCLUDED.tools_json,
+             rules_json = EXCLUDED.rules_json,
+             model_json = EXCLUDED.model_json,
+             updated_by = EXCLUDED.updated_by,
+             updated_at = NOW()
+         WHERE agent_config_drafts.revision = $3
+       RETURNING domain_slug, revision, instructions, tools_json, rules_json, model_json, updated_at`,
+      [domain, instructions, baseRevision, userId, JSON.stringify(nextTools), JSON.stringify(nextRules), JSON.stringify(nextModel)],
+    );
+    upsertRow = result.rows[0];
   }
+  if (upsertRow) return mapSavedRow(upsertRow);
+
   if (baseRevision === 0 && seed.revision === 0) {
     throw new DraftConflictError(await getDraft(domain));
   }
-  const update = await pool.query(
-    `UPDATE agent_config_drafts
-     SET revision = revision + 1,
-         instructions = $2,
-         tools_json = $5::jsonb,
-         rules_json = $6::jsonb,
-         model_json = $7::jsonb,
-         updated_by = $4,
-         updated_at = NOW()
-     WHERE domain_slug = $1 AND revision = $3
-     RETURNING domain_slug, revision, instructions, tools_json, rules_json, model_json, updated_at`,
-    [domain, instructions, baseRevision, userId, JSON.stringify(nextTools), JSON.stringify(nextRules), JSON.stringify(nextModel)],
-  );
-  if (update.rows[0]) {
-    const row = update.rows[0];
-    return {
-      domainSlug: domain,
-      revision: Number(row.revision),
-      instructions: row.instructions,
-      tools: normalizeTools(row.tools_json),
-      rules: normalizeRules(row.rules_json),
-      model: normalizeModel(row.model_json),
-      updatedAt: iso(row.updated_at),
-    };
+
+  let updateRow: Record<string, unknown> | undefined;
+  try {
+    const update = await pool.query(
+      `UPDATE agent_config_drafts
+       SET revision = revision + 1,
+           instructions = $2,
+           tools_json = $5::jsonb,
+           rules_json = $6::jsonb,
+           model_json = $7::jsonb,
+           updated_by = $4,
+           changed_via = $8,
+           actor_ref = $9,
+           updated_at = NOW()
+       WHERE domain_slug = $1 AND revision = $3
+       RETURNING domain_slug, revision, instructions, tools_json, rules_json, model_json, updated_at, changed_via, actor_ref`,
+      [domain, instructions, baseRevision, userId, JSON.stringify(nextTools), JSON.stringify(nextRules), JSON.stringify(nextModel), changedVia, actorRef],
+    );
+    updateRow = update.rows[0];
+  } catch (error) {
+    if (!isUndefinedColumnError(error)) throw error;
+    const update = await pool.query(
+      `UPDATE agent_config_drafts
+       SET revision = revision + 1,
+           instructions = $2,
+           tools_json = $5::jsonb,
+           rules_json = $6::jsonb,
+           model_json = $7::jsonb,
+           updated_by = $4,
+           updated_at = NOW()
+       WHERE domain_slug = $1 AND revision = $3
+       RETURNING domain_slug, revision, instructions, tools_json, rules_json, model_json, updated_at`,
+      [domain, instructions, baseRevision, userId, JSON.stringify(nextTools), JSON.stringify(nextRules), JSON.stringify(nextModel)],
+    );
+    updateRow = update.rows[0];
   }
+  if (updateRow) return mapSavedRow(updateRow);
   throw new DraftConflictError(await getDraft(domain));
 }
 
@@ -346,8 +449,16 @@ function stableJson(v: unknown): string {
 export async function publishDraft(
   domain: string,
   userId: string | null,
-  options: { idempotencyKey?: string | null; expectedRevision?: number | null; note?: string | null } = {},
+  options: {
+    idempotencyKey?: string | null;
+    expectedRevision?: number | null;
+    note?: string | null;
+    changedVia?: ReleaseChangeOrigin;
+    actorRef?: string | null;
+  } = {},
 ): Promise<Release> {
+  const changedVia: ReleaseChangeOrigin = options.changedVia === 'control-plane' ? 'control-plane' : 'local';
+  const actorRef = options.actorRef ?? null;
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -402,21 +513,47 @@ export async function publishDraft(
       'SELECT COALESCE(MAX(version), 0) + 1 AS v FROM agent_config_releases WHERE domain_slug = $1',
       [domain],
     )).rows[0].v);
-    const inserted = (await client.query(
-      `INSERT INTO agent_config_releases
-         (domain_slug, version, instructions, tools_json, rules_json, model_json, draft_revision, idempotency_key, published_by, note)
-       VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7, $8, $9, $10) RETURNING id`,
-      [domain, next, instructions, JSON.stringify(tools), JSON.stringify(rules), JSON.stringify(model), revision, options.idempotencyKey ?? null, userId, options.note ?? null],
-    )).rows[0];
+    let inserted: { id: string };
+    await client.query('SAVEPOINT sp_publish_attr');
+    try {
+      inserted = (await client.query(
+        `INSERT INTO agent_config_releases
+           (domain_slug, version, instructions, tools_json, rules_json, model_json, draft_revision, idempotency_key, published_by, note, changed_via, actor_ref)
+         VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7, $8, $9, $10, $11, $12) RETURNING id`,
+        [domain, next, instructions, JSON.stringify(tools), JSON.stringify(rules), JSON.stringify(model), revision, options.idempotencyKey ?? null, userId, options.note ?? null, changedVia, actorRef],
+      )).rows[0];
+      await client.query('RELEASE SAVEPOINT sp_publish_attr');
+    } catch (error) {
+      if (!isUndefinedColumnError(error)) throw error;
+      await client.query('ROLLBACK TO SAVEPOINT sp_publish_attr');
+      inserted = (await client.query(
+        `INSERT INTO agent_config_releases
+           (domain_slug, version, instructions, tools_json, rules_json, model_json, draft_revision, idempotency_key, published_by, note)
+         VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7, $8, $9, $10) RETURNING id`,
+        [domain, next, instructions, JSON.stringify(tools), JSON.stringify(rules), JSON.stringify(model), revision, options.idempotencyKey ?? null, userId, options.note ?? null],
+      )).rows[0];
+    }
     await client.query(
       `INSERT INTO agent_config_state (domain_slug, active_release_id, updated_at) VALUES ($1, $2, NOW())
        ON CONFLICT (domain_slug) DO UPDATE SET active_release_id = EXCLUDED.active_release_id, updated_at = NOW()`,
       [domain, inserted.id],
     );
-    await client.query(
-      `INSERT INTO agent_config_release_events (domain_slug, release_id, action, actor_id) VALUES ($1, $2, 'publish', $3)`,
-      [domain, inserted.id, userId],
-    );
+    await client.query('SAVEPOINT sp_publish_event_attr');
+    try {
+      await client.query(
+        `INSERT INTO agent_config_release_events (domain_slug, release_id, action, actor_id, changed_via, actor_ref)
+         VALUES ($1, $2, 'publish', $3, $4, $5)`,
+        [domain, inserted.id, userId, changedVia, actorRef],
+      );
+      await client.query('RELEASE SAVEPOINT sp_publish_event_attr');
+    } catch (error) {
+      if (!isUndefinedColumnError(error)) throw error;
+      await client.query('ROLLBACK TO SAVEPOINT sp_publish_event_attr');
+      await client.query(
+        `INSERT INTO agent_config_release_events (domain_slug, release_id, action, actor_id) VALUES ($1, $2, 'publish', $3)`,
+        [domain, inserted.id, userId],
+      );
+    }
     await (await import('@/app/lib/v1-knowledge')).attachKnowledgeOnPublish(client, domain, inserted.id);
     await client.query('COMMIT');
     invalidateActiveReleaseCache(domain);
@@ -430,7 +567,14 @@ export async function publishDraft(
 }
 
 /** Makes an earlier release active again. Creates no new release; records a rollback event. */
-export async function rollbackTo(domain: string, releaseId: string, userId: string | null): Promise<Release | null> {
+export async function rollbackTo(
+  domain: string,
+  releaseId: string,
+  userId: string | null,
+  attribution?: ReleaseAttribution,
+): Promise<Release | null> {
+  const changedVia: ReleaseChangeOrigin = attribution?.changedVia === 'control-plane' ? 'control-plane' : 'local';
+  const actorRef = attribution?.actorRef ?? null;
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -447,10 +591,22 @@ export async function rollbackTo(domain: string, releaseId: string, userId: stri
        ON CONFLICT (domain_slug) DO UPDATE SET active_release_id = EXCLUDED.active_release_id, updated_at = NOW()`,
       [domain, releaseId],
     );
-    await client.query(
-      `INSERT INTO agent_config_release_events (domain_slug, release_id, action, actor_id) VALUES ($1, $2, 'rollback', $3)`,
-      [domain, releaseId, userId],
-    );
+    await client.query('SAVEPOINT sp_rollback_event_attr');
+    try {
+      await client.query(
+        `INSERT INTO agent_config_release_events (domain_slug, release_id, action, actor_id, changed_via, actor_ref)
+         VALUES ($1, $2, 'rollback', $3, $4, $5)`,
+        [domain, releaseId, userId, changedVia, actorRef],
+      );
+      await client.query('RELEASE SAVEPOINT sp_rollback_event_attr');
+    } catch (error) {
+      if (!isUndefinedColumnError(error)) throw error;
+      await client.query('ROLLBACK TO SAVEPOINT sp_rollback_event_attr');
+      await client.query(
+        `INSERT INTO agent_config_release_events (domain_slug, release_id, action, actor_id) VALUES ($1, $2, 'rollback', $3)`,
+        [domain, releaseId, userId],
+      );
+    }
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);

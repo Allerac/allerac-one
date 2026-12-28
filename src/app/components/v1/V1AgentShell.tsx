@@ -2,7 +2,7 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import type { AgentHeaderData } from '@/app/lib/v1-agent-page';
 import { formatUsd } from './v1-format';
-import { V1Badge, type V1BadgeTone } from './v1-ui';
+import { V1Badge, V1Notice, type V1BadgeTone } from './v1-ui';
 import './v1-ui.css';
 
 export type V1AgentTab = 'overview' | 'test' | 'configure' | 'knowledge' | 'publish' | 'monitor';
@@ -46,6 +46,12 @@ export default function V1AgentShell({ header, activeTab, children }: Props) {
             <V1Badge tone={statusTone} data-testid="v1-agent-status">
               {header.paused ? 'paused' : header.status}
             </V1Badge>
+            {header.bridge?.mode === 'private' && (
+              <V1Badge tone="neutral" data-testid="v1-agent-private-badge">Private</V1Badge>
+            )}
+            {header.bridge?.isRemoteUnit && header.bridge.status === 'connected' && (
+              <V1Badge tone="ok" data-testid="v1-agent-bridge-live">Bridge: Live</V1Badge>
+            )}
             {header.publicUrl && (
               <a href={header.publicUrl} target="_blank" rel="noreferrer" className="v1-link v1-small">
                 {header.publicUrl}
@@ -88,6 +94,15 @@ export default function V1AgentShell({ header, activeTab, children }: Props) {
       </header>
 
       <main className="v1-main">
+        {header.bridge?.isRemoteUnit && header.bridge.status !== 'connected' && (
+          <div data-testid="v1-bridge-unenrolled-banner" style={{ marginBottom: 14 }}>
+            <V1Notice tone="warn" role="alert">
+              <strong>Control Plane Bridge not connected:</strong>{' '}
+              {header.bridge.message ??
+                'This remote Unit is not enrolled in the Control Plane Bridge. Write actions are disabled to prevent editing this installation\'s local database.'}
+            </V1Notice>
+          </div>
+        )}
         {children}
       </main>
     </div>

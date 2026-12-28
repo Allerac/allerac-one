@@ -49,6 +49,7 @@ export function isControlPlaneKind(kind: unknown): boolean {
 }
 
 import pool from '@/app/clients/db';
+import { isControlPlaneBridgeEnabled } from '@/app/lib/control-plane-bridge-config';
 
 export interface ControlPlaneAuditEntry {
   principalId: string | null;
@@ -65,7 +66,7 @@ export interface ControlPlaneAuditEntry {
 
 /** Writes one management audit row. Best effort: never throws. */
 export async function writeControlPlaneAudit(entry: ControlPlaneAuditEntry): Promise<void> {
-  if (!isControlPlaneEnabled()) return;
+  if (!isControlPlaneEnabled() && !isControlPlaneBridgeEnabled()) return;
   try {
     await pool.query(
       `INSERT INTO control_plane_audit_log

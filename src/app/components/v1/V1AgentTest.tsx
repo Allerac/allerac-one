@@ -23,7 +23,23 @@ interface Turn {
   sentToImprovement?: boolean;
 }
 
-export default function V1AgentTest({ domain, tracesEnabled }: { domain: string; tracesEnabled: boolean }) {
+/** V2.1 Batch 2: remote Unit state on the Control Plane (absent for local agents or when the bridge is off). */
+export interface RemoteTestBridge {
+  state: 'live' | 'private' | 'unenrolled' | 'unreachable';
+  message: string;
+}
+
+export default function V1AgentTest({
+  domain,
+  tracesEnabled,
+  remoteBridge = null,
+}: {
+  domain: string;
+  tracesEnabled: boolean;
+  remoteBridge?: RemoteTestBridge | null;
+}) {
+  const remoteBlocked = remoteBridge !== null && remoteBridge.state !== 'live';
+  const isRemote = remoteBridge !== null;
   const [turns, setTurns] = useState<Turn[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [input, setInput] = useState('');
@@ -48,7 +64,7 @@ export default function V1AgentTest({ domain, tracesEnabled }: { domain: string;
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = input.trim();
-    if (!text || busy) return;
+    if (!text || busy || remoteBlocked) return;
     setBusy(true);
     setStatus('');
     const currentMode = mode;
@@ -101,7 +117,7 @@ export default function V1AgentTest({ domain, tracesEnabled }: { domain: string;
     const res = await fetch('/api/v1/monitor/flags', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messageId: turn.messageId, note }),
+      body: JSON.stringify({ messageId: turn.messageId, note, ...(isRemote ? { domain } : {}) }),
     });
     if (!res.ok) {
       setStatusTone('bad');
@@ -119,7 +135,7 @@ export default function V1AgentTest({ domain, tracesEnabled }: { domain: string;
 
   const sendToImprovement = async (turn: Turn) => {
     if (!turn.flagId) return;
-    const res = await fetch(`/api/v1/monitor/flags/${turn.flagId}/improvement`, { method: 'POST' });
+    const res = await fetch(`/api/v1/monitor/flags/${turn.flagId}/improvement${isRemote ? `?domain=${encodeURIComponent(domain)}` : ''}`, { method: 'POST' });
     if (!res.ok) {
       setStatusTone('bad');
       setStatus(`Could not send to improvement (${res.status}).`);
@@ -166,13 +182,36 @@ export default function V1AgentTest({ domain, tracesEnabled }: { domain: string;
         </div>
       </div>
 
+      {remoteBridge?.state === 'private' && (
+        <div data-testid="v1-test-private-wall">
+          <V1Notice tone="info" role="status">
+            <strong>Private Unit:</strong> Private Units cannot be tested remotely from the Control Plane.
+          </V1Notice>
+        </div>
+      )}
+      {(remoteBridge?.state === 'unenrolled' || remoteBridge?.state === 'unreachable') && (
+        <div data-testid="v1-test-remote-unavailable">
+          <V1Notice tone="warn" role="alert">
+            <strong>{remoteBridge.state === 'unenrolled' ? 'Control Plane Bridge not connected' : 'Unit unreachable'}:</strong>{' '}
+            {remoteBridge.message} Test messages are disabled for this Unit.
+          </V1Notice>
+        </div>
+      )}
+      {remoteBridge?.state === 'live' && (
+        <div data-testid="v1-test-remote-live">
+          <V1Notice tone="info">
+            Remote test: messages run on Unit <strong>{domain}</strong> against its own draft or published release (Bridge: Live). Flagging remote answers is not available from the Control Plane yet.
+          </V1Notice>
+        </div>
+      )}
+
       {status && (
         <div data-testid="v1-test-status">
           <V1Notice tone={statusTone} role="status">{status}</V1Notice>
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(360px, 1.5fr) minmax(280px, 1fr)', gap: 14, alignItems: 'start' }}>
+      <div className="v1-test-grid">
         {/* Chat panel */}
         <V1Card title="Test chat" style={{ display: 'flex', flexDirection: 'column', minHeight: 460 }}>
           <div data-testid="v1-test-messages" className="v1-chat-list" style={{ flex: 1, marginBottom: 12 }}>
@@ -206,7 +245,7 @@ export default function V1AgentTest({ domain, tracesEnabled }: { domain: string;
                     <div>{t.content}</div>
                   </div>
 
-                  {!isUser && (
+                  {!isUser && !isRemote && (
                     <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', maxWidth: '82%' }}>
                       {t.flagId ? (
                         <>
@@ -268,9 +307,9 @@ export default function V1AgentTest({ domain, tracesEnabled }: { domain: string;
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Ask the agent something..."
-              disabled={busy}
+              disabled={busy || remoteBlocked}
             />
-            <V1Button type="submit" variant="primary" data-testid="v1-test-send" disabled={busy || !input.trim()}>
+            <V1Button type="submit" variant="primary" data-testid="v1-test-send" disabled={busy || remoteBlocked || !input.trim()}>
               {busy ? 'Sending…' : 'Send'}
             </V1Button>
           </form>

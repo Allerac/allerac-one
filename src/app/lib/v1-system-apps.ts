@@ -12,7 +12,9 @@ import path from 'path';
 import pool from '@/app/clients/db';
 import { fallbackModelId, monthKey, serverTimeZone } from '@/app/lib/v1-budget';
 import { RETENTION_DAYS, isTracesEnabled } from '@/app/lib/v1-traces';
-import { serverDisplayName } from '@/app/lib/units-inventory';
+import { type InventoryUnitMode, readUnitsInventory, serverDisplayName } from '@/app/lib/units-inventory';
+import { isControlPlaneBridgeEnabled } from '@/app/lib/control-plane-bridge-config';
+import { fetchUnitBridgeSpend } from '@/app/lib/control-plane-bridge-client';
 import { MODELS } from '@/app/services/llm/models';
 import { SystemSettingsService } from '@/app/services/system/system-settings.service';
 import { getOllamaInfo } from '@/app/actions/system';
@@ -63,6 +65,20 @@ export interface ReconciliationAdjustment {
   createdAt: string | null;
 }
 
+export interface SpendUnitRow {
+  unit: string;
+  role: 'main' | 'unit';
+  mode: InventoryUnitMode;
+  source: 'local' | 'bridge' | 'snapshot' | 'unavailable';
+  todayUsd: number;
+  monthUsd: number;
+  projectedMonthUsd: number;
+  budgetUsd: number | null;
+  calls: number;
+  snapshotGeneratedAt?: string | null;
+  error?: string | null;
+}
+
 export interface SpendSummary {
   timeZone: string;
   month: string;
@@ -73,6 +89,8 @@ export interface SpendSummary {
   daily: SpendDailyPoint[];
   agents: SpendAgentRow[];
   reconciliation: ReconciliationAdjustment[];
+  /** Present when ALLERAC_CONTROL_PLANE_BRIDGE_ENABLED === "true". */
+  units?: SpendUnitRow[];
 }
 
 function monthProjection(monthUsd: number, now: Date, tz: string): number {
@@ -84,7 +102,7 @@ function monthProjection(monthUsd: number, now: Date, tz: string): number {
   return Number(((monthUsd / day) * daysInMonth).toFixed(4));
 }
 
-export async function getSpendSummary(options: { month?: string | null; now?: Date } = {}): Promise<SpendSummary> {
+export async function getSpendSummary(options: { month?: string | null; now?: Date; adminRef?: string | null } = {}): Promise<SpendSummary> {
   const tz = serverTimeZone();
   const now = options.now ?? new Date();
   const period = options.month && /^\d{4}-\d{2}$/.test(options.month) ? options.month : monthKey(now, tz);
@@ -144,47 +162,156 @@ export async function getSpendSummary(options: { month?: string | null; now?: Da
     [period],
   ).catch(() => ({ rows: [] }))).rows;
 
-  const todayUsd = Number(totals.today_usd ?? 0);
-  const monthUsd = Number(totals.month_usd ?? 0);
+  const localTodayUsd = Number(totals.today_usd ?? 0);
+  const localMonthUsd = Number(totals.month_usd ?? 0);
+  const localUnpricedCalls = Number(totals.unpriced_calls ?? 0);
   const currentMonth = period === monthKey(now, tz);
+  const localProjectedUsd = currentMonth ? monthProjection(localMonthUsd, now, tz) : localMonthUsd;
+
+  const dailyMap = new Map<string, { usd: number; calls: number }>();
+  for (const r of dailyRows as Array<Record<string, unknown>>) {
+    const day = String(r.day);
+    dailyMap.set(day, { usd: Number(r.usd ?? 0), calls: Number(r.calls ?? 0) });
+  }
+
+  const mappedAgents: SpendAgentRow[] = agentRows.map((r: Record<string, unknown>) => {
+    const m = Number(r.month_usd ?? 0);
+    const budget = r.budget_usd == null ? null : Number(r.budget_usd);
+    return {
+      domainSlug: String(r.domain_slug),
+      monthUsd: m,
+      todayUsd: Number(r.today_usd ?? 0),
+      calls: Number(r.calls ?? 0),
+      unpricedCalls: Number(r.unpriced_calls ?? 0),
+      budgetUsd: budget,
+      percentUsed: budget && budget > 0 ? Number(((m / budget) * 100).toFixed(1)) : null,
+      projectedMonthUsd: currentMonth ? monthProjection(m, now, tz) : m,
+    };
+  });
+
+  const mappedRecon: ReconciliationAdjustment[] = reconRows.map((r: Record<string, unknown>) => ({
+    id: String(r.id),
+    periodMonth: String(r.period_month),
+    provider: String(r.provider),
+    domainSlug: r.domain_slug == null ? null : String(r.domain_slug),
+    recordedUsd: Number(r.recorded_usd ?? 0),
+    billedUsd: Number(r.billed_usd ?? 0),
+    adjustmentUsd: Number(r.adjustment_usd ?? 0),
+    note: r.note == null ? null : String(r.note),
+    createdAt: iso(r.created_at),
+  }));
+
+  let totalTodayUsd = localTodayUsd;
+  let totalMonthUsd = localMonthUsd;
+  let totalUnpricedCalls = localUnpricedCalls;
+  let units: SpendUnitRow[] | undefined;
+
+  if (isControlPlaneBridgeEnabled()) {
+    const invResult = await readUnitsInventory();
+    const mainName = invResult.available
+      ? (invResult.inventory.units.find((u) => u.role === 'main')?.name ?? 'main')
+      : 'main';
+    const localBudgetSum = mappedAgents.reduce<number | null>(
+      (acc, a) => (a.budgetUsd == null ? acc : (acc ?? 0) + a.budgetUsd),
+      null,
+    );
+    const localCalls = mappedAgents.reduce((sum, a) => sum + a.calls, 0);
+
+    units = [
+      {
+        unit: mainName,
+        role: 'main',
+        mode: 'public',
+        source: 'local',
+        todayUsd: localTodayUsd,
+        monthUsd: localMonthUsd,
+        projectedMonthUsd: localProjectedUsd,
+        budgetUsd: localBudgetSum,
+        calls: localCalls,
+      },
+    ];
+
+    if (invResult.available) {
+      const remoteUnits = invResult.inventory.units.filter((u) => u.role === 'unit');
+      const adminRef = options.adminRef ?? 'system';
+      const results = await Promise.all(
+        remoteUnits.map(async (u) => ({
+          inv: u,
+          res: await fetchUnitBridgeSpend(u.name, adminRef, { month: period, inventory: invResult }),
+        })),
+      );
+
+      for (const { inv: u, res } of results) {
+        if (res.ok) {
+          totalTodayUsd += res.data.todayUsd;
+          totalMonthUsd += res.data.monthUsd;
+          totalUnpricedCalls += res.data.unpricedCalls;
+          for (const d of res.data.daily) {
+            const existing = dailyMap.get(d.day) ?? { usd: 0, calls: 0 };
+            dailyMap.set(d.day, { usd: existing.usd + d.usd, calls: existing.calls + d.calls });
+          }
+          units.push({
+            unit: u.name,
+            role: 'unit',
+            mode: res.data.mode,
+            source: 'bridge',
+            todayUsd: res.data.todayUsd,
+            monthUsd: res.data.monthUsd,
+            projectedMonthUsd: res.data.projectedMonthUsd,
+            budgetUsd: res.data.budgetUsd,
+            calls: res.data.calls,
+          });
+        } else if (currentMonth && u.spend) {
+          const snapToday = u.spend.todayUsd ?? 0;
+          const snapMonth = u.spend.monthUsd;
+          totalTodayUsd += snapToday;
+          totalMonthUsd += snapMonth;
+          units.push({
+            unit: u.name,
+            role: 'unit',
+            mode: u.mode ?? 'public',
+            source: 'snapshot',
+            todayUsd: snapToday,
+            monthUsd: snapMonth,
+            projectedMonthUsd: monthProjection(snapMonth, now, tz),
+            budgetUsd: null,
+            calls: u.spend.monthRequests,
+            snapshotGeneratedAt: invResult.inventory.generatedAt,
+            error: res.message,
+          });
+        } else {
+          units.push({
+            unit: u.name,
+            role: 'unit',
+            mode: u.mode ?? 'public',
+            source: 'unavailable',
+            todayUsd: 0,
+            monthUsd: 0,
+            projectedMonthUsd: 0,
+            budgetUsd: null,
+            calls: 0,
+            error: res.message,
+          });
+        }
+      }
+    }
+  }
+
+  const daily: SpendDailyPoint[] = Array.from(dailyMap.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([day, val]) => ({ day, usd: Number(val.usd.toFixed(6)), calls: val.calls }));
 
   return {
     timeZone: tz,
     month: period,
-    todayUsd,
-    monthUsd,
-    projectedMonthUsd: currentMonth ? monthProjection(monthUsd, now, tz) : monthUsd,
-    unpricedCalls: Number(totals.unpriced_calls ?? 0),
-    daily: dailyRows.map((r: Record<string, unknown>) => ({
-      day: String(r.day),
-      usd: Number(r.usd ?? 0),
-      calls: Number(r.calls ?? 0),
-    })),
-    agents: agentRows.map((r: Record<string, unknown>) => {
-      const m = Number(r.month_usd ?? 0);
-      const budget = r.budget_usd == null ? null : Number(r.budget_usd);
-      return {
-        domainSlug: String(r.domain_slug),
-        monthUsd: m,
-        todayUsd: Number(r.today_usd ?? 0),
-        calls: Number(r.calls ?? 0),
-        unpricedCalls: Number(r.unpriced_calls ?? 0),
-        budgetUsd: budget,
-        percentUsed: budget && budget > 0 ? Number(((m / budget) * 100).toFixed(1)) : null,
-        projectedMonthUsd: currentMonth ? monthProjection(m, now, tz) : m,
-      };
-    }),
-    reconciliation: reconRows.map((r: Record<string, unknown>) => ({
-      id: String(r.id),
-      periodMonth: String(r.period_month),
-      provider: String(r.provider),
-      domainSlug: r.domain_slug == null ? null : String(r.domain_slug),
-      recordedUsd: Number(r.recorded_usd ?? 0),
-      billedUsd: Number(r.billed_usd ?? 0),
-      adjustmentUsd: Number(r.adjustment_usd ?? 0),
-      note: r.note == null ? null : String(r.note),
-      createdAt: iso(r.created_at),
-    })),
+    todayUsd: Number(totalTodayUsd.toFixed(6)),
+    monthUsd: Number(totalMonthUsd.toFixed(6)),
+    projectedMonthUsd: currentMonth ? monthProjection(totalMonthUsd, now, tz) : Number(totalMonthUsd.toFixed(6)),
+    unpricedCalls: totalUnpricedCalls,
+    daily,
+    agents: mappedAgents,
+    reconciliation: mappedRecon,
+    ...(units ? { units } : {}),
   };
 }
 

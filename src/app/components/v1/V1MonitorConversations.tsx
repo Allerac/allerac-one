@@ -55,6 +55,12 @@ interface MonitorMetrics {
 }
 
 export type MonitorSubView = 'conversations' | 'logs' | 'benchmark';
+
+/** V2.1 Batch 2: remote Unit state on the Control Plane (absent for local agents or when the bridge is off). */
+export interface RemoteMonitorBridge {
+  state: 'live' | 'private' | 'unenrolled' | 'unreachable';
+  message: string;
+}
 type PeriodPreset = '1d' | '7d' | '30d' | 'custom';
 
 function isoDaysAgo(daysAgo: number): string {
@@ -83,13 +89,17 @@ export default function V1MonitorConversations({
   initialConversationId = null,
   initialView = 'conversations',
   initialPrivateMode = false,
+  remoteBridge = null,
 }: {
   domain: string;
   initialConversationId?: string | null;
   initialView?: MonitorSubView;
   /** Server-known private Unit flag, so private-only UI and skipped requests apply from first render. */
   initialPrivateMode?: boolean;
+  remoteBridge?: RemoteMonitorBridge | null;
 }) {
+  const remoteBlocked = remoteBridge !== null && remoteBridge.state !== 'live';
+  const isRemote = remoteBridge !== null;
   const [view, setView] = useState<MonitorSubView>(initialView);
   const [period, setPeriod] = useState<PeriodPreset>('7d');
   const [fromDate, setFromDate] = useState('');
@@ -118,6 +128,10 @@ export default function V1MonitorConversations({
   };
 
   const loadList = useCallback(async () => {
+    if (remoteBlocked) {
+      setList([]);
+      return;
+    }
     const q = new URLSearchParams({ domain });
     if (flagged) q.set('flagged', '1');
     if (errors) q.set('errors', '1');
@@ -141,9 +155,13 @@ export default function V1MonitorConversations({
     const data = (await res.json()).data;
     setPrivateMode(Boolean(data.privateMode));
     setList(data.conversations);
-  }, [domain, flagged, errors, apiKeyId, period, fromDate, toDate]);
+  }, [domain, flagged, errors, apiKeyId, period, fromDate, toDate, remoteBlocked]);
 
   const loadMetrics = useCallback(async () => {
+    if (remoteBlocked) {
+      setMetrics(null);
+      return;
+    }
     const q = new URLSearchParams({ domain });
     if (period === 'custom' && (fromDate || toDate)) {
       if (fromDate) q.set('from', fromDate);
@@ -160,13 +178,14 @@ export default function V1MonitorConversations({
     } catch {
       // Ignore transient network errors.
     }
-  }, [domain, period, fromDate, toDate]);
+  }, [domain, period, fromDate, toDate, remoteBlocked]);
 
   const open = useCallback(async (id: string) => {
+    if (remoteBlocked) return;
     setSelected(id);
     setFlaggingMsgId(null);
     setFlagReason('');
-    const res = await fetch(`/api/v1/monitor/conversations/${id}`, { cache: 'no-store' });
+    const res = await fetch(`/api/v1/monitor/conversations/${id}?domain=${encodeURIComponent(domain)}`, { cache: 'no-store' });
     if (!res.ok) {
       setStatusTone('bad');
       setStatus(`Could not open conversation (${res.status}).`);
@@ -175,14 +194,14 @@ export default function V1MonitorConversations({
     const body = await res.json();
     setMessages(body.data.messages);
     setTraces(body.data.traces);
-  }, []);
+  }, [domain, remoteBlocked]);
 
   useEffect(() => { const t = setTimeout(() => { void loadList(); }, 0); return () => clearTimeout(t); }, [loadList]);
   useEffect(() => { const t = setTimeout(() => { void loadMetrics(); }, 0); return () => clearTimeout(t); }, [loadMetrics]);
 
   useEffect(() => {
     // API keys are disabled in private mode; the endpoint answers 403, so do not call it.
-    if (initialPrivateMode) return;
+    if (initialPrivateMode || isRemote) return;
     const t = setTimeout(() => {
       void fetch(`/api/v1/manage/agents/${encodeURIComponent(domain)}/keys`, { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
@@ -199,7 +218,7 @@ export default function V1MonitorConversations({
         .catch(() => {});
     }, 0);
     return () => clearTimeout(t);
-  }, [domain, initialPrivateMode]);
+  }, [domain, initialPrivateMode, isRemote]);
 
   useEffect(() => {
     if (!initialConversationId) return;
@@ -211,7 +230,7 @@ export default function V1MonitorConversations({
     const res = await fetch('/api/v1/monitor/flags', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messageId, note: flagReason.trim() || null }),
+      body: JSON.stringify({ messageId, note: flagReason.trim() || null, ...(isRemote ? { domain } : {}) }),
     });
     setStatusTone(res.ok ? 'ok' : 'bad');
     setStatus(res.ok ? 'Answer flagged.' : `Flag failed (${res.status}).`);
@@ -223,7 +242,10 @@ export default function V1MonitorConversations({
   };
 
   const improve = async (flagId: string) => {
-    const res = await fetch(`/api/v1/monitor/flags/${flagId}/improvement`, { method: 'POST' });
+    const res = await fetch(
+      `/api/v1/monitor/flags/${flagId}/improvement${isRemote ? `?domain=${encodeURIComponent(domain)}` : ''}`,
+      { method: 'POST' },
+    );
     setStatusTone(res.ok ? 'ok' : 'bad');
     setStatus(res.ok ? 'Sent to the improvement chat.' : `Could not send (${res.status}).`);
     if (selected) await open(selected);
@@ -263,10 +285,39 @@ export default function V1MonitorConversations({
         </button>
       </div>
 
-      {view === 'logs' && <V1AgentLogs domain={domain} />}
-      {view === 'benchmark' && <V1AgentBenchmark domain={domain} />}
+      {view === 'logs' && (isRemote ? (
+        <div data-testid="v1-monitor-remote-logs-notice">
+          <V1Notice tone="info">
+            Technical logs of a remote Unit are not available through the Control Plane Bridge. Open the Unit&apos;s own Monitor to view them.
+          </V1Notice>
+        </div>
+      ) : <V1AgentLogs domain={domain} />)}
+      {view === 'benchmark' && (isRemote ? (
+        <div data-testid="v1-monitor-remote-benchmark-notice">
+          <V1Notice tone="info">
+            Benchmarks of a remote Unit are not available through the Control Plane Bridge. Open the Unit&apos;s own Monitor to run them.
+          </V1Notice>
+        </div>
+      ) : <V1AgentBenchmark domain={domain} />)}
 
-      {view === 'conversations' && (
+      {view === 'conversations' && remoteBridge?.state === 'private' && (
+        <div data-testid="v1-monitor-private-wall">
+          <V1Notice tone="info" role="status">
+            <strong>Private Unit:</strong> Monitor conversation logs and traces are visible only to its members and are never exposed to the Control Plane.
+          </V1Notice>
+        </div>
+      )}
+
+      {view === 'conversations' && (remoteBridge?.state === 'unenrolled' || remoteBridge?.state === 'unreachable') && (
+        <div data-testid="v1-monitor-remote-unavailable">
+          <V1EmptyState
+            title={remoteBridge.state === 'unenrolled' ? 'Remote Monitor unavailable' : 'Unit unreachable'}
+            description="Monitor conversations and metrics for this remote Unit will appear here once the Control Plane Bridge is connected."
+          />
+        </div>
+      )}
+
+      {view === 'conversations' && !remoteBlocked && (
         <>
           {privateMode && (
             <V1Notice tone="info">
@@ -473,7 +524,7 @@ export default function V1MonitorConversations({
                         >
                           <div className="v1-bubble-who">{m.role}</div>
                           <div>{m.content}</div>
-                          {m.role === 'assistant' && (
+                          {m.role === 'assistant' && !isRemote && (
                             <div style={{ marginTop: 8, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
                               {m.flagId ? (
                                 <>

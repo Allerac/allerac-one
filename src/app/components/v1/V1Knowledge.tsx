@@ -50,8 +50,20 @@ function stateInfo(s: Source): { label: string; tone: V1BadgeTone } {
 }
 
 /** V1 Knowledge tab: sources, add, disable/enable, delete with confirmation, retrieval test and local re-index. */
-export default function V1Knowledge({ domain }: { domain: string }) {
+export interface RemoteKnowledgeBridge {
+  state: 'live' | 'private' | 'unenrolled' | 'unreachable';
+  message: string;
+}
+
+export default function V1Knowledge({
+  domain,
+  remoteBridge = null,
+}: {
+  domain: string;
+  remoteBridge?: RemoteKnowledgeBridge | null;
+}) {
   const base = `/api/v1/manage/agents/${encodeURIComponent(domain)}/knowledge`;
+  const remoteBlocked = Boolean(remoteBridge && remoteBridge.state !== 'live');
   const [data, setData] = useState<Knowledge | null>(null);
   const [status, setStatus] = useState('');
   const [statusTone, setStatusTone] = useState<'info' | 'ok' | 'bad'>('info');
@@ -65,6 +77,7 @@ export default function V1Knowledge({ domain }: { domain: string }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const load = useCallback(async () => {
+    if (remoteBlocked) return;
     const res = await fetch(base, { cache: 'no-store' });
     if (!res.ok) {
       setStatusTone('bad');
@@ -72,7 +85,7 @@ export default function V1Knowledge({ domain }: { domain: string }) {
       return;
     }
     setData((await res.json()).data.knowledge);
-  }, [base]);
+  }, [base, remoteBlocked]);
 
   useEffect(() => { const t = setTimeout(() => { void load(); }, 0); return () => clearTimeout(t); }, [load]);
 
@@ -147,8 +160,36 @@ export default function V1Knowledge({ domain }: { domain: string }) {
   const sources = data?.sources ?? [];
   const draftOnlyCount = sources.filter((s) => !s.deleted && s.inDraft && !s.inPublished).length;
 
+  if (remoteBridge?.state === 'private') {
+    return (
+      <div data-testid="v1-knowledge-private-wall" className="v1-col">
+        <V1Notice tone="info" role="status">
+          <strong>Private Unit:</strong> Private Units keep their knowledge strictly private and read-only on the Control Plane Bridge. Manage knowledge directly on the Unit.
+        </V1Notice>
+      </div>
+    );
+  }
+
+  if (remoteBridge && remoteBridge.state !== 'live') {
+    return (
+      <div data-testid="v1-knowledge-remote-unavailable" className="v1-col">
+        <V1EmptyState
+          title={remoteBridge.state === 'unenrolled' ? 'Remote Knowledge unavailable' : 'Unit unreachable'}
+          description="Knowledge sources for this remote Unit will appear here once the Control Plane Bridge is connected. Nothing is read from or written to this installation's local database."
+        />
+      </div>
+    );
+  }
+
   return (
     <div data-testid="v1-knowledge" className="v1-col">
+      {remoteBridge?.state === 'live' && (
+        <div data-testid="v1-knowledge-remote-live">
+          <V1Notice tone="info">
+            Remote Knowledge: managing RAG sources on Unit <strong>{domain}</strong> over the Control Plane Bridge (Bridge: Live).
+          </V1Notice>
+        </div>
+      )}
       <div className="v1-row-wrap" style={{ alignItems: 'center' }}>
         <h2 style={{ margin: 0, fontSize: 15, fontWeight: 'bold' }}>Knowledge sources</h2>
         {draftOnlyCount > 0 && (
