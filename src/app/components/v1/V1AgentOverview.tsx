@@ -25,6 +25,9 @@ export default function V1AgentOverview({ unit, initial, spendHref, tracesEnable
   const [msg, setMsg] = useState<string | null>(null);
 
   const base = `/agents/${encodeURIComponent(unit)}`;
+  const isRemotePrivate = Boolean(initial.bridge?.isRemoteUnit && initial.bridge.mode === 'private');
+  const isBridgeDisconnected = Boolean(initial.bridge?.isRemoteUnit && initial.bridge.status !== 'connected');
+  const writesDisabled = isBridgeDisconnected || isRemotePrivate;
 
   const togglePause = async () => {
     setBusy(true);
@@ -75,7 +78,14 @@ export default function V1AgentOverview({ unit, initial, spendHref, tracesEnable
         </div>
         <V1Button
           data-testid="v1-pause-toggle"
-          disabled={busy}
+          disabled={busy || writesDisabled}
+          title={
+            isBridgeDisconnected
+              ? 'Write actions are disabled until this Unit is connected via the Control Plane Bridge'
+              : isRemotePrivate
+                ? 'Private Units are strictly read-only on the Control Plane Bridge'
+                : undefined
+          }
           onClick={() => { void togglePause(); }}
         >
           {busy ? 'Saving…' : paused ? 'Resume agent' : 'Pause agent'}
@@ -116,6 +126,12 @@ export default function V1AgentOverview({ unit, initial, spendHref, tracesEnable
             </dd>
             <dt>Inventory snapshot</dt>
             <dd>{formatAge(initial.health.snapshotAgeMs)}</dd>
+            {initial.bridge?.activeMemberCount != null && (
+              <>
+                <dt>Active members</dt>
+                <dd data-testid="v1-overview-active-members">{initial.bridge.activeMemberCount}</dd>
+              </>
+            )}
           </dl>
         </V1Card>
 

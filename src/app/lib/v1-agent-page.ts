@@ -20,6 +20,9 @@ import { randomBytes } from 'crypto';
 import { TOOL_REGISTRY } from '@/app/tools/tools';
 import { apiKeyService } from '@/app/services/api-keys/api-key.service';
 import { MANAGE_SCOPES } from '@/app/lib/v1-control-plane';
+import { isControlPlaneBridgeEnabled } from '@/app/lib/control-plane-bridge-config';
+import { fetchUnitBridgeOverview } from '@/app/lib/control-plane-bridge-client';
+import { type InventoryUnitMode, readUnitsInventory } from '@/app/lib/units-inventory';
 
 const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : v ? String(v) : null);
 
@@ -74,6 +77,14 @@ export async function setAgentPause(
   };
 }
 
+export interface AgentBridgeState {
+  isRemoteUnit: boolean;
+  status: 'connected' | 'unenrolled' | 'unreachable';
+  mode?: InventoryUnitMode;
+  message?: string;
+  activeMemberCount?: number | null;
+}
+
 export interface AgentHeaderData {
   unit: string;
   status: string;
@@ -92,9 +103,86 @@ export interface AgentHeaderData {
     traces: boolean;
     systemApps: boolean;
   };
+  /** Present when ALLERAC_CONTROL_PLANE_BRIDGE_ENABLED === "true" for a remote Unit. */
+  bridge?: AgentBridgeState;
 }
 
-export async function loadAgentHeaderData(unit: string, userId: string): Promise<AgentHeaderData> {
+export async function loadAgentHeaderData(
+  unit: string,
+  userId: string,
+  adminRef?: string,
+): Promise<AgentHeaderData> {
+  if (isControlPlaneBridgeEnabled()) {
+    const invResult = await readUnitsInventory();
+    const remoteInv = invResult.available
+      ? invResult.inventory.units.find((u) => u.name === unit && u.role === 'unit')
+      : undefined;
+    if (remoteInv) {
+      const hostname = remoteInv.hostname ?? null;
+      const publicUrl = hostname ? (hostname.startsWith('http') ? hostname : `https://${hostname}`) : null;
+      const bridgeRes = await fetchUnitBridgeOverview(unit, adminRef ?? userId, {
+        domain: unit,
+        inventory: invResult,
+      });
+      const flags = {
+        releases: isReleasesEnabled(),
+        knowledge: isKnowledgeEnabled(),
+        traces: isTracesEnabled(),
+        systemApps: isSystemAppsEnabled(),
+      };
+      const spendHref = isSystemAppsEnabled() ? '/spend' : '/logs';
+
+      if (bridgeRes.ok) {
+        const remote = bridgeRes.data;
+        return {
+          unit,
+          status: remote.pause.paused ? 'paused' : remote.health.status,
+          reachable: remote.health.reachable,
+          profile: remoteInv.profile ?? null,
+          hostname,
+          publicUrl,
+          currentModel: remote.currentModel,
+          monthUsd: remote.spend.monthUsd,
+          budgetUsd: remote.spend.budgetUsd,
+          paused: remote.pause.paused,
+          spendHref,
+          flags,
+          bridge: {
+            isRemoteUnit: true,
+            status: 'connected',
+            mode: remote.mode,
+            activeMemberCount: remote.activeMemberCount,
+          },
+        };
+      }
+
+      const bridgeStatus = bridgeRes.kind === 'unenrolled' ? 'unenrolled' : 'unreachable';
+      return {
+        unit,
+        status: remoteInv.status,
+        reachable: remoteInv.probe.reachable,
+        profile: remoteInv.profile ?? null,
+        hostname,
+        publicUrl,
+        currentModel: null,
+        monthUsd: remoteInv.spend?.monthUsd ?? 0,
+        budgetUsd: null,
+        paused: false,
+        spendHref,
+        flags,
+        bridge: {
+          isRemoteUnit: true,
+          status: bridgeStatus,
+          mode: remoteInv.mode ?? 'public',
+          message:
+            bridgeStatus === 'unenrolled'
+              ? `Unit "${unit}" is not enrolled in the Control Plane Bridge yet. Write actions are disabled to prevent editing this installation's local database.`
+              : `Unit "${unit}" is currently unreachable over the Control Plane Bridge (${bridgeRes.message}). Write actions are disabled.`,
+        },
+      };
+    }
+  }
+
   const desktop = await loadV1DesktopData();
   const agent = [...desktop.agents, ...(desktop.main ? [desktop.main] : [])].find((a) => a.name === unit);
   const tz = serverTimeZone();
@@ -182,9 +270,93 @@ export interface AgentOverviewData {
     flagged: boolean;
   }>;
   alerts: string[];
+  /** Present when ALLERAC_CONTROL_PLANE_BRIDGE_ENABLED === "true" for a remote Unit. */
+  bridge?: AgentBridgeState;
 }
 
-export async function loadAgentOverviewData(unit: string): Promise<AgentOverviewData> {
+export async function loadAgentOverviewData(
+  unit: string,
+  adminRef?: string,
+): Promise<AgentOverviewData> {
+  if (isControlPlaneBridgeEnabled()) {
+    const invResult = await readUnitsInventory();
+    const remoteInv = invResult.available
+      ? invResult.inventory.units.find((u) => u.name === unit && u.role === 'unit')
+      : undefined;
+    if (remoteInv) {
+      const desktop = await loadV1DesktopData();
+      const tz = serverTimeZone();
+      const bridgeRes = await fetchUnitBridgeOverview(unit, adminRef ?? 'admin', {
+        domain: unit,
+        inventory: invResult,
+      });
+
+      if (bridgeRes.ok) {
+        const remote = bridgeRes.data;
+        return {
+          pause: remote.pause,
+          health: {
+            status: remote.health.status,
+            reachable: remote.health.reachable,
+            snapshotAgeMs: desktop.snapshotAgeMs,
+            activeReleaseVersion: remote.health.activeReleaseVersion,
+          },
+          spend: remote.spend,
+          activity: remote.activity,
+          recentConversations: remote.recentConversations,
+          alerts: remote.alerts,
+          bridge: {
+            isRemoteUnit: true,
+            status: 'connected',
+            mode: remote.mode,
+            activeMemberCount: remote.activeMemberCount,
+          },
+        };
+      }
+
+      const bridgeStatus = bridgeRes.kind === 'unenrolled' ? 'unenrolled' : 'unreachable';
+      const snapMonth = remoteInv.spend?.monthUsd ?? 0;
+      const snapToday = remoteInv.spend?.todayUsd ?? 0;
+      const message =
+        bridgeStatus === 'unenrolled'
+          ? `Unit "${unit}" is not enrolled in the Control Plane Bridge yet. Run control-plane-enroll.sh to connect it. Write actions are disabled.`
+          : `Unit "${unit}" could not be reached over the Control Plane Bridge (${bridgeRes.message}). Write actions are disabled.`;
+
+      return {
+        pause: { paused: false, customMessage: null, updatedAt: null },
+        health: {
+          status: remoteInv.status,
+          reachable: remoteInv.probe.reachable,
+          snapshotAgeMs: desktop.snapshotAgeMs,
+          activeReleaseVersion: null,
+        },
+        spend: {
+          todayUsd: snapToday,
+          monthUsd: snapMonth,
+          budgetUsd: null,
+          projectedMonthUsd: snapMonth,
+          avgCostPerConversation: null,
+          timeZone: tz,
+        },
+        activity: {
+          conversationsToday: 0,
+          conversations7d: 0,
+          daily7d: [],
+          avgResponseMs: null,
+          errorRatePct: null,
+        },
+        recentConversations: [],
+        alerts: [message],
+        bridge: {
+          isRemoteUnit: true,
+          status: bridgeStatus,
+          mode: remoteInv.mode ?? 'public',
+          message,
+        },
+      };
+    }
+  }
+
   const desktop = await loadV1DesktopData();
   const agent = [...desktop.agents, ...(desktop.main ? [desktop.main] : [])].find((a) => a.name === unit);
   const pause = await getAgentPause(unit);

@@ -16,9 +16,10 @@ export default async function V1AgentOverviewPage({ params }: { params: Promise<
   const { unit } = await params;
   if (!UNIT_NAME.test(unit)) notFound();
 
+  const adminRef = user.email || user.id;
   const [header, overview] = await Promise.all([
-    loadAgentHeaderData(unit, user.id),
-    loadAgentOverviewData(unit),
+    loadAgentHeaderData(unit, user.id, adminRef),
+    loadAgentOverviewData(unit, adminRef),
   ]);
 
   return (

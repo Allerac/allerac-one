@@ -14,7 +14,7 @@ export async function GET(request: Request): Promise<Response> {
     if (domain) {
       return apiData({ drilldown: await getSpendDrilldown(domain, month) });
     }
-    return apiData({ spend: await getSpendSummary({ month }) });
+    return apiData({ spend: await getSpendSummary({ month, adminRef: admin.id }) });
   } catch (error) {
     return apiAuthError(error) ?? apiInternalError('GET spend failed', error);
   }
