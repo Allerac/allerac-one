@@ -136,7 +136,7 @@ export async function runBridgeTestTurn(input: BridgeTestInput): Promise<BridgeT
     runWithTrace(domain, () =>
       runWithReleaseContext({ previewInstructions, previewConfig, releaseId: null }, () =>
         executeChatMessage({
-          user: { id: userId, email: '', name: '', is_admin: true, created_at: new Date() },
+          user: { id: userId, email: '', name: '', is_admin: false, created_at: new Date() },
           conversationId: conversationId!,
           domain,
           message: input.message,
@@ -159,7 +159,7 @@ export async function runBridgeTestTurn(input: BridgeTestInput): Promise<BridgeT
   const traceRow = (await pool.query(
     `SELECT id, message_id, request_id, release_id, preview, mode, model, provider,
             model_attempts, tool_steps, duration_ms, prompt_tokens, completion_tokens,
-            estimated_cost_usd, error
+            cost_usd, error
      FROM message_traces
      WHERE conversation_id = $1
      ORDER BY created_at DESC LIMIT 1`,
@@ -180,7 +180,7 @@ export async function runBridgeTestTurn(input: BridgeTestInput): Promise<BridgeT
     durationMs: traceRow.duration_ms == null ? null : Number(traceRow.duration_ms),
     promptTokens: traceRow.prompt_tokens == null ? null : Number(traceRow.prompt_tokens),
     completionTokens: traceRow.completion_tokens == null ? null : Number(traceRow.completion_tokens),
-    costUsd: traceRow.estimated_cost_usd == null ? null : Number(traceRow.estimated_cost_usd),
+    costUsd: traceRow.cost_usd == null ? null : Number(traceRow.cost_usd),
     error: traceRow.error ? String(traceRow.error) : null,
   } : null;
 

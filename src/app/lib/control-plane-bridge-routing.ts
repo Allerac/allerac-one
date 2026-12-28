@@ -51,6 +51,19 @@ export function unreachableMessage(unit: string, detail?: string): string {
 }
 
 /**
+ * True when `unit` names this installation itself: ALLERAC_UNIT (if set),
+ * 'allerac' or 'main', compared case-insensitively after trimming.
+ */
+export function isLocalInstallationSlug(
+  unit: string,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const slug = unit.trim().toLowerCase();
+  const own = env.ALLERAC_UNIT?.trim().toLowerCase();
+  return slug === 'allerac' || slug === 'main' || (!!own && slug === own);
+}
+
+/**
  * Resolves the remote bridge access for a unit/domain slug without contacting
  * the Unit. Enrollment is decided from the Control Plane keyring (read token).
  */
@@ -58,7 +71,19 @@ export async function resolveRemoteBridgeAccess(unit: string): Promise<RemoteBri
   if (!isControlPlaneBridgeEnabled()) return { kind: 'local' };
   if (!UNIT_NAME_RE.test(unit)) return { kind: 'local' };
   const inv = await readUnitsInventory();
-  if (!inv.available) return { kind: 'local' };
+  if (!inv.available) {
+    // Fail closed: without the inventory we cannot tell a remote Unit from a
+    // local agent, so only this installation's own slug stays local.
+    if (isLocalInstallationSlug(unit)) return { kind: 'local' };
+    return {
+      kind: 'remote',
+      unit,
+      mode: 'public',
+      state: 'unreachable',
+      hostname: null,
+      message: unreachableMessage(unit, 'Units inventory unavailable'),
+    };
+  }
   const row = inv.inventory.units.find((u) => u.name === unit && u.role === 'unit');
   if (!row) return { kind: 'local' };
 

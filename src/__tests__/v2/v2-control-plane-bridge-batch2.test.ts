@@ -40,6 +40,12 @@ jest.mock('@/app/lib/units-inventory', () => {
   };
 });
 
+const mockExecuteChatMessage = jest.fn();
+jest.mock('@/app/services/chat/chat-execution.service', () => ({
+  __esModule: true,
+  executeChatMessage: (...args: unknown[]) => mockExecuteChatMessage(...args),
+}));
+
 const mockSessionAdmin = jest.fn();
 jest.mock('@/app/api/v1/_lib/auth', () => ({
   __esModule: true,
@@ -54,7 +60,8 @@ import {
   fetchUnitBridgeMonitorMetrics,
   runUnitBridgeTest,
 } from '@/app/lib/control-plane-bridge-client';
-import { resolveRemoteBridgeAccess } from '@/app/lib/control-plane-bridge-routing';
+import { probeRemoteBridgeAccess, resolveRemoteBridgeAccess } from '@/app/lib/control-plane-bridge-routing';
+import { runBridgeTestTurn } from '@/app/lib/control-plane-bridge-test';
 import type { ControlPlaneAuditEntry } from '@/app/lib/v1-control-plane';
 import { GET as listConversationsRoute } from '@/app/api/v1/monitor/conversations/route';
 import { GET as conversationDetailRoute } from '@/app/api/v1/monitor/conversations/[id]/route';
@@ -156,6 +163,7 @@ describe('V2.1 Control Plane Bridge — Batch 2', () => {
     mockPoolQuery.mockReset();
     mockInventory.mockReset();
     mockSessionAdmin.mockReset();
+    mockExecuteChatMessage.mockReset();
     mockSessionAdmin.mockResolvedValue({ id: 'admin-1', email: 'owner@allerac.ai', name: 'Owner', isAdmin: true, authMode: 'session' });
     process.env = { ...origEnv };
     delete process.env.ALLERAC_UNIT_MODE;
@@ -606,6 +614,146 @@ describe('V2.1 Control Plane Bridge — Batch 2', () => {
       const body = await res.json();
       expect(body.data.bridge).toBeUndefined();
       expect(mockInventory).not.toHaveBeenCalled();
+    });
+  });
+
+
+  describe('Batch 2 review fixes', () => {
+    const SERVICE_USER_ID = '99999999-8888-4777-8666-555555555555';
+    const TEST_CONV_ID = '22222222-3333-4444-8555-666666666666';
+    const TEST_MSG_ID = '33333333-4444-4555-8666-777777777777';
+
+    function mockTestTurnQueries() {
+      mockPoolQuery.mockImplementation(async (sql: unknown) => {
+        const text = String(sql);
+        if (text.includes('FROM users WHERE email')) {
+          return { rows: [{ id: SERVICE_USER_ID, is_service_account: true, is_admin: false }] };
+        }
+        if (text.includes('FROM agent_config_drafts')) {
+          return {
+            rows: [{
+              domain_slug: 'openworld',
+              revision: 1,
+              instructions: 'Be helpful',
+              tools_json: null,
+              rules_json: null,
+              model_json: { primaryModelId: 'qwen2.5:3b' },
+              updated_at: '2026-12-28T10:00:00.000Z',
+            }],
+          };
+        }
+        if (text.includes('INSERT INTO chat_conversations')) return { rows: [{ id: TEST_CONV_ID }] };
+        if (text.includes('FROM chat_messages')) return { rows: [{ id: TEST_MSG_ID }] };
+        if (text.includes('FROM message_traces')) {
+          // Mirror Postgres: selecting a column that does not exist fails.
+          if (text.includes('estimated_cost_usd')) {
+            throw new Error('column "estimated_cost_usd" does not exist');
+          }
+          return {
+            rows: [{
+              id: 'trace-1',
+              message_id: TEST_MSG_ID,
+              request_id: 'req-1',
+              release_id: null,
+              preview: true,
+              mode: 'draft',
+              model: 'qwen2.5:3b',
+              provider: 'ollama',
+              model_attempts: [],
+              tool_steps: [],
+              duration_ms: 58,
+              prompt_tokens: 24,
+              completion_tokens: 16,
+              cost_usd: '0.001200',
+              error: null,
+            }],
+          };
+        }
+        return { rows: [] };
+      });
+    }
+
+    it('runs the remote Test turn as a non-admin user', async () => {
+      mockTestTurnQueries();
+      mockExecuteChatMessage.mockResolvedValue({ conversationId: TEST_CONV_ID, content: 'hello from unit' });
+
+      const outcome = await runBridgeTestTurn({ domain: 'openworld', message: 'Hi', mode: 'draft' });
+
+      expect(outcome.ok).toBe(true);
+      expect(mockExecuteChatMessage).toHaveBeenCalledTimes(1);
+      const call = mockExecuteChatMessage.mock.calls[0][0] as { user: { id: string; is_admin: boolean } };
+      expect(call.user.is_admin).toBe(false);
+      expect(call.user.id).toBe(SERVICE_USER_ID);
+    });
+
+    it('reads message_traces.cost_usd and returns a populated trace', async () => {
+      mockTestTurnQueries();
+      mockExecuteChatMessage.mockResolvedValue({ conversationId: TEST_CONV_ID, content: 'hello from unit' });
+
+      const outcome = await runBridgeTestTurn({ domain: 'openworld', message: 'Hi', mode: 'draft' });
+
+      const traceSql = mockPoolQuery.mock.calls.map((c) => String(c[0])).filter((sql) => sql.includes('FROM message_traces'));
+      expect(traceSql).toHaveLength(1);
+      expect(traceSql[0]).toMatch(/\bcost_usd\b/);
+      expect(traceSql[0]).not.toContain('estimated_cost_usd');
+
+      expect(outcome.ok).toBe(true);
+      if (!outcome.ok) throw new Error('expected ok');
+      expect(outcome.preview.trace).toMatchObject({
+        id: 'trace-1',
+        messageId: TEST_MSG_ID,
+        model: 'qwen2.5:3b',
+        provider: 'ollama',
+        durationMs: 58,
+        promptTokens: 24,
+        completionTokens: 16,
+        costUsd: 0.0012,
+      });
+    });
+
+    it('fails closed for non-local slugs when the bridge is enabled and the inventory is unavailable', async () => {
+      process.env.ALLERAC_CONTROL_PLANE_BRIDGE_ENABLED = 'true';
+      delete process.env.ALLERAC_UNIT;
+      mockInventory.mockResolvedValue({ available: false, path: '/tmp/units-inventory.json', reason: 'unreadable' });
+      mockPoolQuery.mockResolvedValue({ rows: [] });
+
+      expect(await resolveRemoteBridgeAccess('allerac')).toEqual({ kind: 'local' });
+      expect(await resolveRemoteBridgeAccess('main')).toEqual({ kind: 'local' });
+
+      process.env.ALLERAC_UNIT = 'One';
+      expect(await resolveRemoteBridgeAccess('one')).toEqual({ kind: 'local' });
+      delete process.env.ALLERAC_UNIT;
+
+      expect(await resolveRemoteBridgeAccess('openworld')).toMatchObject({
+        kind: 'remote',
+        unit: 'openworld',
+        state: 'unreachable',
+      });
+      expect(await probeRemoteBridgeAccess('openworld', 'admin-1')).toMatchObject({
+        kind: 'remote',
+        state: 'unreachable',
+      });
+
+      const list = await listConversationsRoute(new Request('http://one.local/api/v1/monitor/conversations?domain=openworld'));
+      expect(list.status).toBe(502);
+      const metrics = await metricsRoute(new Request('http://one.local/api/v1/monitor/metrics?domain=openworld&days=7'));
+      expect(metrics.status).toBe(502);
+      const test = await previewRoute(
+        new Request('http://one.local/api/v1/manage/agents/openworld/preview', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'sec-fetch-site': 'same-origin' },
+          body: JSON.stringify({ message: 'Hello', mode: 'draft' }),
+        }),
+        { params: Promise.resolve({ domain: 'openworld' }) },
+      );
+      expect(test.status).toBe(502);
+
+      const localQueries = mockPoolQuery.mock.calls.map((c) => String(c[0]));
+      expect(localQueries.some((sql) => sql.includes('chat_conversations') || sql.includes('agent_config_drafts'))).toBe(false);
+      expect(mockExecuteChatMessage).not.toHaveBeenCalled();
+
+      process.env.ALLERAC_CONTROL_PLANE_BRIDGE_ENABLED = 'false';
+      expect(await resolveRemoteBridgeAccess('openworld')).toEqual({ kind: 'local' });
     });
   });
 });
