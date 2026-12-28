@@ -265,13 +265,22 @@ print(f"Main keyring updated: {main_file}")
 print(f"Unit hashes updated:  {unit_file}")
 PY
 
-if [[ "$DO_CHOWN" == "true" && ( "$ACTION" == "enroll" || "$ACTION" == "rotate" ) ]]; then
-  if chown 1001:1001 "$MAIN_KEYRING_DIR" "$MAIN_KEYRING_DIR/control-plane-tokens.json" "$UNIT_KEYRING_DIR" "$UNIT_KEYRING_DIR/unit-bridge-hashes.json" 2>/dev/null; then
+if [[ "$DO_CHOWN" == "true" && ( "$ACTION" == "enroll" || "$ACTION" == "rotate" || "$ACTION" == "revoke" ) ]]; then
+  # Only touch paths that exist: revoke deletes the Unit hashes file.
+  OWN_PATHS=()
+  for p in "$MAIN_KEYRING_DIR" "$MAIN_KEYRING_DIR/control-plane-tokens.json" "$UNIT_KEYRING_DIR" "$UNIT_KEYRING_DIR/unit-bridge-hashes.json"; do
+    [[ -e "$p" ]] && OWN_PATHS+=("$p")
+  done
+  OWN_FILES=()
+  for p in "$MAIN_KEYRING_DIR/control-plane-tokens.json" "$UNIT_KEYRING_DIR/unit-bridge-hashes.json"; do
+    [[ -e "$p" ]] && OWN_FILES+=("$p")
+  done
+  if [[ ${#OWN_PATHS[@]} -gt 0 ]] && chown 1001:1001 "${OWN_PATHS[@]}" 2>/dev/null; then
     chmod 0750 "$MAIN_KEYRING_DIR" "$UNIT_KEYRING_DIR"
-    chmod 0640 "$MAIN_KEYRING_DIR/control-plane-tokens.json" "$UNIT_KEYRING_DIR/unit-bridge-hashes.json"
-  elif chgrp 1001 "$MAIN_KEYRING_DIR" "$MAIN_KEYRING_DIR/control-plane-tokens.json" "$UNIT_KEYRING_DIR" "$UNIT_KEYRING_DIR/unit-bridge-hashes.json" 2>/dev/null; then
+    [[ ${#OWN_FILES[@]} -gt 0 ]] && chmod 0640 "${OWN_FILES[@]}"
+  elif [[ ${#OWN_PATHS[@]} -gt 0 ]] && chgrp 1001 "${OWN_PATHS[@]}" 2>/dev/null; then
     chmod 0750 "$MAIN_KEYRING_DIR" "$UNIT_KEYRING_DIR"
-    chmod 0640 "$MAIN_KEYRING_DIR/control-plane-tokens.json" "$UNIT_KEYRING_DIR/unit-bridge-hashes.json"
+    [[ ${#OWN_FILES[@]} -gt 0 ]] && chmod 0640 "${OWN_FILES[@]}"
   else
     echo ""
     echo "Note: Container 'app' runs as uid/gid 1001 (nextjs). Run as root to grant read access:"

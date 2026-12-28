@@ -18,6 +18,8 @@ export const BRIDGE_KNOWLEDGE_MAX_BYTES = 22 * 1024 * 1024;
 export const BRIDGE_RESPONSE_MAX_BYTES = 2 * 1024 * 1024;
 
 export const BRIDGE_CLIENT_TIMEOUT_MS = 5_000;
+/** Bounded timeout for remote Test inference turns (Batch 2). */
+export const BRIDGE_TEST_TIMEOUT_MS = 45_000;
 export const BRIDGE_SERVER_HEADERS_TIMEOUT_MS = 10_000;
 export const BRIDGE_SERVER_REQUEST_TIMEOUT_MS = 15_000;
 export const BRIDGE_SERVER_KEEPALIVE_TIMEOUT_MS = 5_000;
@@ -38,6 +40,7 @@ export const FORBIDDEN_PROXY_HEADERS = [
   'x-forwarded-for',
   'x-forwarded-host',
   'x-forwarded-proto',
+  'x-real-ip',
   'forwarded',
 ] as const;
 

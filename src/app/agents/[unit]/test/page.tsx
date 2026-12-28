@@ -4,7 +4,8 @@ import { isV1UiEnabled } from '@/app/lib/v1-ui';
 import { isReleasesEnabled } from '@/app/lib/v1-releases';
 import { loadAgentHeaderData } from '@/app/lib/v1-agent-page';
 import V1AgentShell from '@/app/components/v1/V1AgentShell';
-import V1AgentTest from '@/app/components/v1/V1AgentTest';
+import V1AgentTest, { type RemoteTestBridge } from '@/app/components/v1/V1AgentTest';
+import { probeRemoteBridgeAccess } from '@/app/lib/control-plane-bridge-routing';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,9 +18,14 @@ export default async function V1AgentTestPage({ params }: { params: Promise<{ un
   const { unit } = await params;
   if (!UNIT_NAME.test(unit)) notFound();
   const header = await loadAgentHeaderData(unit, user.id);
+  // V2.1 Batch 2: remote Units are tested through the Control Plane Bridge; null keeps local behavior.
+  const access = await probeRemoteBridgeAccess(unit, user.email || user.id);
+  const remoteBridge: RemoteTestBridge | null = access.kind === 'remote'
+    ? { state: access.state, message: access.message }
+    : null;
   return (
     <V1AgentShell header={header} activeTab="test">
-      <V1AgentTest domain={unit} tracesEnabled={header.flags.traces} />
+      <V1AgentTest domain={unit} tracesEnabled={header.flags.traces} remoteBridge={remoteBridge} />
     </V1AgentShell>
   );
 }

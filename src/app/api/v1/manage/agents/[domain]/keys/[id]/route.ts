@@ -1,3 +1,4 @@
+import { resolveRemoteBridgeAccess } from '@/app/lib/control-plane-bridge-routing';
 import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { apiAuthError, apiData, apiError, apiInternalError } from '@/app/api/v1/_lib/responses';
 import { requireSessionAdmin } from '@/app/api/v1/_lib/auth';
@@ -19,6 +20,9 @@ export async function DELETE(
     await requireSessionAdmin();
     const { domain, id } = await ctx.params;
     if (!DOMAIN_RE.test(domain) || !UUID_RE.test(id)) return apiError('validation_error', 'Invalid parameters', 400);
+    if ((await resolveRemoteBridgeAccess(domain)).kind === 'remote') {
+      return apiError('remote_unit_unsupported', 'API keys of a remote Unit cannot be revoked from the Control Plane yet.', 409);
+    }
     const revoked = await revokeAgentPublicApiKey(domain, id);
     if (!revoked) return apiError('not_found', 'Agent API key not found', 404);
     return apiData({ revoked: true });

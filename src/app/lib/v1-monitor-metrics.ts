@@ -1,0 +1,143 @@
+import pool from '@/app/clients/db';
+import { serverTimeZone } from '@/app/lib/v1-budget';
+
+export interface MonitorMetricsResult {
+  domain: string;
+  days: number | null;
+  from: string | null;
+  to: string | null;
+  timeZone: string;
+  conversations: number;
+  spendWindowUsd: number;
+  spend30dUsd: number;
+  avgResponseMs: number | null;
+  p95ResponseMs: number | null;
+  errors: number;
+  errorRatePct: number | null;
+  flagged: number;
+  daily: Array<{ day: string; conversations: number; spendUsd: number; avgResponseMs: number | null; errors: number }>;
+}
+
+/**
+ * Computes the per-agent Monitor metrics (conversations, spend, latency, errors, flags).
+ * Shared by the local Monitor metrics route and the Control Plane Bridge monitor metrics endpoint,
+ * so both return the exact same shape. Inputs must already be validated by the caller.
+ */
+export async function computeMonitorMetrics(input: {
+  domain: string;
+  rawFrom: string | null;
+  rawTo: string | null;
+  daysParam: string | null;
+}): Promise<MonitorMetricsResult> {
+  const { domain, rawFrom, rawTo } = input;
+    const useCustomRange = Boolean(rawFrom || rawTo);
+    const days = Math.min(30, Math.max(1, Number(input.daysParam) || 7));
+    const tz = serverTimeZone();
+
+    const rangeWhere = (col: string) =>
+      useCustomRange
+        ? `($2::date IS NULL OR ${col} >= ($2::date::timestamp AT TIME ZONE $4)) AND ($3::date IS NULL OR ${col} < (($3::date + interval '1 day')::timestamp AT TIME ZONE $4))`
+        : `${col} >= NOW() - make_interval(days => $2)`;
+
+    const summaryParams: unknown[] = useCustomRange
+      ? [domain, rawFrom ?? null, rawTo ?? null, tz]
+      : [domain, days];
+
+    const dailyParams: unknown[] = useCustomRange
+      ? [domain, rawFrom ?? null, rawTo ?? null, tz]
+      : [domain, days, tz];
+
+    const tzParam = useCustomRange ? '$4' : '$3';
+
+    const [convSummary, spendSummary, traceSummary, flagSummary, dailyConv, dailySpend, dailyTrace] = await Promise.all([
+      pool.query<Record<string, unknown>>(
+        `SELECT COUNT(*) AS n FROM chat_conversations
+         WHERE domain_slug = $1 AND ${rangeWhere('created_at')}`,
+        summaryParams,
+      ),
+      pool.query<Record<string, unknown>>(
+        `SELECT
+           COALESCE(SUM(estimated_cost_usd) FILTER (WHERE ${rangeWhere('timestamp')}), 0) AS spend_window,
+           COALESCE(SUM(estimated_cost_usd) FILTER (WHERE timestamp >= NOW() - interval '30 days'), 0) AS spend_30d
+         FROM tokens_usage WHERE domain_slug = $1`,
+        summaryParams,
+      ),
+      pool.query<Record<string, unknown>>(
+        `SELECT
+           COUNT(*) AS total,
+           COUNT(*) FILTER (WHERE error IS NOT NULL) AS errs,
+           AVG(duration_ms) AS avg_ms,
+           PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS p95_ms
+         FROM message_traces
+         WHERE domain_slug = $1 AND ${rangeWhere('created_at')}`,
+        summaryParams,
+      ),
+      pool.query<Record<string, unknown>>(
+        `SELECT COUNT(*) AS n FROM message_flags f
+         JOIN chat_conversations c ON c.id = f.conversation_id
+         WHERE c.domain_slug = $1 AND ${rangeWhere('f.created_at')}`,
+        summaryParams,
+      ),
+      pool.query<Record<string, unknown>>(
+        `SELECT to_char(created_at AT TIME ZONE ${tzParam}, 'YYYY-MM-DD') AS day, COUNT(*) AS n
+         FROM chat_conversations
+         WHERE domain_slug = $1 AND ${rangeWhere('created_at')}
+         GROUP BY 1 ORDER BY 1`,
+        dailyParams,
+      ),
+      pool.query<Record<string, unknown>>(
+        `SELECT to_char(timestamp AT TIME ZONE ${tzParam}, 'YYYY-MM-DD') AS day, COALESCE(SUM(estimated_cost_usd), 0) AS usd
+         FROM tokens_usage
+         WHERE domain_slug = $1 AND ${rangeWhere('timestamp')}
+         GROUP BY 1 ORDER BY 1`,
+        dailyParams,
+      ),
+      pool.query<Record<string, unknown>>(
+        `SELECT to_char(created_at AT TIME ZONE ${tzParam}, 'YYYY-MM-DD') AS day,
+                AVG(duration_ms) AS avg_ms,
+                COUNT(*) FILTER (WHERE error IS NOT NULL) AS errs
+         FROM message_traces
+         WHERE domain_slug = $1 AND ${rangeWhere('created_at')}
+         GROUP BY 1 ORDER BY 1`,
+        dailyParams,
+      ),
+    ]);
+
+    const tRow = traceSummary.rows[0] ?? {};
+    const totalTraces = Number(tRow.total ?? 0);
+    const errors = Number(tRow.errs ?? 0);
+
+    const byDay = new Map<string, { day: string; conversations: number; spendUsd: number; avgResponseMs: number | null; errors: number }>();
+    const ensure = (d: string) => {
+      let entry = byDay.get(d);
+      if (!entry) {
+        entry = { day: d, conversations: 0, spendUsd: 0, avgResponseMs: null, errors: 0 };
+        byDay.set(d, entry);
+      }
+      return entry;
+    };
+    for (const r of dailyConv.rows) ensure(String(r.day)).conversations = Number(r.n ?? 0);
+    for (const r of dailySpend.rows) ensure(String(r.day)).spendUsd = Number(r.usd ?? 0);
+    for (const r of dailyTrace.rows) {
+      const e = ensure(String(r.day));
+      e.avgResponseMs = r.avg_ms == null ? null : Math.round(Number(r.avg_ms));
+      e.errors = Number(r.errs ?? 0);
+    }
+
+  return {
+    domain,
+    days: useCustomRange ? null : days,
+    from: rawFrom ?? null,
+    to: rawTo ?? null,
+    timeZone: tz,
+    conversations: Number(convSummary.rows[0]?.n ?? 0),
+    spendWindowUsd: Number(spendSummary.rows[0]?.spend_window ?? 0),
+    spend30dUsd: Number(spendSummary.rows[0]?.spend_30d ?? 0),
+    avgResponseMs: tRow.avg_ms == null ? null : Math.round(Number(tRow.avg_ms)),
+    p95ResponseMs: tRow.p95_ms == null ? null : Math.round(Number(tRow.p95_ms)),
+    errors,
+    errorRatePct: totalTraces > 0 ? Number(((errors / totalTraces) * 100).toFixed(1)) : null,
+    flagged: Number(flagSummary.rows[0]?.n ?? 0),
+    daily: [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)),
+  };
+}

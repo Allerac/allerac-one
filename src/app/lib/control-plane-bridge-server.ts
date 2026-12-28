@@ -14,7 +14,9 @@
  * - Hard-coded isPrivateOrMisconfigured() guard at the top of the dispatcher:
  *   Private Units allow ONLY GET /bridge/v1/health, /bridge/v1/spend, and
  *   /bridge/v1/overview (aggregate telemetry + active member count; zero
- *   conversations/messages/traces/RAG; zero write methods).
+ *   conversations/messages/traces/RAG; zero write methods). Batch 2 Monitor
+ *   (conversations, detail, metrics) and Test endpoints are public-Unit only
+ *   and return 403 on Private Units through the same allowlist guard.
  * - Audits every bridge call (allowed or denied) to control_plane_audit_log.
  */
 
@@ -29,6 +31,7 @@ import {
   BRIDGE_SERVER_KEEPALIVE_TIMEOUT_MS,
   BRIDGE_SERVER_REQUEST_TIMEOUT_MS,
   DOMAIN_SLUG_RE,
+  UUID_RE,
   FORBIDDEN_PROXY_HEADERS,
   controlPlaneBridgeHost,
   controlPlaneBridgePort,
@@ -44,6 +47,13 @@ import {
   writeControlPlaneAudit,
 } from '@/app/lib/v1-control-plane';
 import { getActiveRelease, isReleasesEnabled } from '@/app/lib/v1-releases';
+import { getMonitorConversation, listMonitorConversations } from '@/app/lib/v1-traces';
+import { computeMonitorMetrics } from '@/app/lib/v1-monitor-metrics';
+import {
+  type BridgeTestInput,
+  type BridgeTestOutcome,
+  runBridgeTestTurn,
+} from '@/app/lib/control-plane-bridge-test';
 import { isPrivateOrMisconfigured } from '@/app/lib/v2-private-units';
 import { findModel } from '@/app/services/llm/chat-model-resolver';
 
@@ -133,6 +143,10 @@ export interface BridgeServerHandlers {
   getHealth: (env: Record<string, string | undefined>) => Promise<BridgeHealthPayload>;
   getSpend: (month: string | null, env: Record<string, string | undefined>) => Promise<BridgeSpendPayload>;
   getOverview: (domain: string | null, env: Record<string, string | undefined>) => Promise<BridgeOverviewPayload>;
+  listMonitorConversations: typeof listMonitorConversations;
+  getMonitorConversation: typeof getMonitorConversation;
+  getMonitorMetrics: typeof computeMonitorMetrics;
+  runTest: (input: BridgeTestInput) => Promise<BridgeTestOutcome>;
   writeAudit: (entry: ControlPlaneAuditEntry) => Promise<void>;
 }
 
@@ -149,7 +163,12 @@ const PRIVATE_ALLOWED_PATHS: ReadonlySet<string> = new Set([
   '/bridge/v1/overview',
 ]);
 
-const MONTH_RE = /^\d{4}-\d{2}$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MONITOR_DETAIL_RE = /^\/bridge\/v1\/monitor\/conversations\/([^/]+)$/;
+/** Max test message length, matching the local preview route schema. */
+const TEST_MESSAGE_MAX = 20_000;
+const TEST_INSTRUCTIONS_MAX = 200_000;
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 const iso = (v: unknown): string | null => (v instanceof Date ? v.toISOString() : v ? String(v) : null);
 
@@ -452,7 +471,7 @@ async function defaultGetOverview(
   let activeMemberCount: number | null = null;
   if (privateMode) {
     const memberRow = (await pool.query(
-      'SELECT COUNT(*) AS n FROM users WHERE is_active = true',
+      'SELECT COUNT(*) AS n FROM users WHERE is_active = true AND is_service_account = false',
     ).catch(() => ({ rows: [{ n: 0 }] }))).rows[0];
     activeMemberCount = Number(memberRow?.n ?? 0);
   }
@@ -553,6 +572,35 @@ async function defaultGetOverview(
   };
 }
 
+function parseBridgeTestPayload(payload: unknown): { ok: true; input: BridgeTestInput } | { ok: false } {
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return { ok: false };
+  const p = payload as Record<string, unknown>;
+  if (typeof p.domain !== 'string' || !DOMAIN_SLUG_RE.test(p.domain)) return { ok: false };
+  if (typeof p.message !== 'string') return { ok: false };
+  const message = p.message.trim();
+  if (message.length < 1 || message.length > TEST_MESSAGE_MAX) return { ok: false };
+  if (p.mode !== undefined && p.mode !== 'draft' && p.mode !== 'published') return { ok: false };
+  if (p.instructions !== undefined && (typeof p.instructions !== 'string' || p.instructions.length > TEST_INSTRUCTIONS_MAX)) {
+    return { ok: false };
+  }
+  if (p.locale !== undefined && (typeof p.locale !== 'string' || p.locale.length > 10)) return { ok: false };
+  if (p.conversationId !== undefined && p.conversationId !== null
+    && (typeof p.conversationId !== 'string' || !UUID_RE.test(p.conversationId))) {
+    return { ok: false };
+  }
+  return {
+    ok: true,
+    input: {
+      domain: p.domain,
+      message,
+      mode: p.mode as 'draft' | 'published' | undefined,
+      instructions: p.instructions as string | undefined,
+      locale: p.locale as string | undefined,
+      conversationId: typeof p.conversationId === 'string' ? p.conversationId : undefined,
+    },
+  };
+}
+
 export function createControlPlaneBridgeServer(options: BridgeServerOptions = {}): http.Server {
   const env = options.env ?? process.env;
   const maxBodyBytes = options.maxBodyBytes ?? BRIDGE_JSON_MAX_BYTES;
@@ -560,6 +608,10 @@ export function createControlPlaneBridgeServer(options: BridgeServerOptions = {}
     getHealth: options.handlers?.getHealth ?? defaultGetHealth,
     getSpend: options.handlers?.getSpend ?? defaultGetSpend,
     getOverview: options.handlers?.getOverview ?? defaultGetOverview,
+    listMonitorConversations: options.handlers?.listMonitorConversations ?? listMonitorConversations,
+    getMonitorConversation: options.handlers?.getMonitorConversation ?? getMonitorConversation,
+    getMonitorMetrics: options.handlers?.getMonitorMetrics ?? computeMonitorMetrics,
+    runTest: options.handlers?.runTest ?? runBridgeTestTurn,
     writeAudit: options.handlers?.writeAudit ?? writeControlPlaneAudit,
   };
 
@@ -695,6 +747,136 @@ async function handleBridgeRequest(
       const data = await ctx.handlers.getOverview(domainParam, ctx.env);
       await audit('ok', 200, domainParam ?? data.unit);
       sendJson(res, 200, { ok: true, data });
+      return;
+    }
+
+    // 6. Batch 2: public Unit Monitor (read scope) — conversations, detail, metrics.
+    if (method === 'GET' && pathname === '/bridge/v1/monitor/conversations') {
+      const q = parsedUrl.searchParams;
+      const domain = q.get('domain');
+      if (domain !== null && !DOMAIN_SLUG_RE.test(domain)) {
+        await audit('denied', 400, 'invalid_domain');
+        sendJson(res, 400, { error: 'Invalid domain parameter' });
+        return;
+      }
+      const apiKeyId = q.get('apiKeyId');
+      if (apiKeyId !== null && apiKeyId !== '' && !UUID_RE.test(apiKeyId)) {
+        await audit('denied', 400, 'invalid_api_key_id');
+        sendJson(res, 400, { error: 'Invalid apiKeyId parameter' });
+        return;
+      }
+      const from = q.get('from');
+      const to = q.get('to');
+      if ((from !== null && from !== '' && !DATE_RE.test(from)) || (to !== null && to !== '' && !DATE_RE.test(to))) {
+        await audit('denied', 400, 'invalid_date');
+        sendJson(res, 400, { error: 'Invalid date parameter (expected YYYY-MM-DD)' });
+        return;
+      }
+      const limitRaw = q.get('limit');
+      if (limitRaw !== null && !/^\d{1,3}$/.test(limitRaw)) {
+        await audit('denied', 400, 'invalid_limit');
+        sendJson(res, 400, { error: 'Invalid limit parameter' });
+        return;
+      }
+      const conversations = await ctx.handlers.listMonitorConversations({
+        domain: domain || null,
+        apiKeyId: apiKeyId && UUID_RE.test(apiKeyId) ? apiKeyId : null,
+        flaggedOnly: q.get('flagged') === '1',
+        errorsOnly: q.get('errors') === '1',
+        from: from && DATE_RE.test(from) ? from : null,
+        to: to && DATE_RE.test(to) ? to : null,
+        limit: Number(limitRaw) || 50,
+      });
+      await audit('ok', 200, domain || null);
+      sendJson(res, 200, { ok: true, data: { conversations, privateMode: false } });
+      return;
+    }
+
+    const detailMatch = method === 'GET' ? MONITOR_DETAIL_RE.exec(pathname) : null;
+    if (detailMatch) {
+      let id: string;
+      try {
+        id = decodeURIComponent(detailMatch[1]);
+      } catch {
+        id = '';
+      }
+      if (!UUID_RE.test(id)) {
+        await audit('denied', 400, 'invalid_conversation_id');
+        sendJson(res, 400, { error: 'Invalid conversation id' });
+        return;
+      }
+      const domain = parsedUrl.searchParams.get('domain');
+      if (domain !== null && !DOMAIN_SLUG_RE.test(domain)) {
+        await audit('denied', 400, 'invalid_domain');
+        sendJson(res, 400, { error: 'Invalid domain parameter' });
+        return;
+      }
+      const detail = await ctx.handlers.getMonitorConversation(id);
+      if (!detail || (domain && detail.conversation?.domainSlug != null && detail.conversation.domainSlug !== domain)) {
+        await audit('denied', 404, id);
+        sendJson(res, 404, { error: 'Conversation not found' });
+        return;
+      }
+      await audit('ok', 200, id);
+      sendJson(res, 200, { ok: true, data: detail });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/bridge/v1/monitor/metrics') {
+      const q = parsedUrl.searchParams;
+      const domain = q.get('domain') ?? '';
+      if (!DOMAIN_SLUG_RE.test(domain)) {
+        await audit('denied', 400, 'invalid_domain');
+        sendJson(res, 400, { error: 'Invalid domain parameter' });
+        return;
+      }
+      const rawFrom = q.get('from') || null;
+      const rawTo = q.get('to') || null;
+      if ((rawFrom && !DATE_RE.test(rawFrom)) || (rawTo && !DATE_RE.test(rawTo))) {
+        await audit('denied', 400, 'invalid_date');
+        sendJson(res, 400, { error: 'Invalid date parameter (expected YYYY-MM-DD)' });
+        return;
+      }
+      if (rawFrom && rawTo && rawFrom > rawTo) {
+        await audit('denied', 400, 'invalid_range');
+        sendJson(res, 400, { error: 'from date must be on or before to date' });
+        return;
+      }
+      const metrics = await ctx.handlers.getMonitorMetrics({ domain, rawFrom, rawTo, daysParam: q.get('days') });
+      await audit('ok', 200, domain);
+      sendJson(res, 200, { ok: true, data: { metrics } });
+      return;
+    }
+
+    // 7. Batch 2: public Unit Test (write scope — runs inference and writes a trace on the Unit).
+    if (method === 'POST' && pathname === '/bridge/v1/test') {
+      if (!adminRef) {
+        await audit('denied', 400, 'missing_admin_ref');
+        sendJson(res, 400, { error: 'X-Allerac-Admin is required for remote test turns' });
+        return;
+      }
+      let payload: unknown;
+      try {
+        payload = JSON.parse(bodyResult.body.toString('utf8'));
+      } catch {
+        await audit('denied', 400, 'invalid_json');
+        sendJson(res, 400, { error: 'Invalid JSON body' });
+        return;
+      }
+      const parsed = parseBridgeTestPayload(payload);
+      if (!parsed.ok) {
+        await audit('denied', 400, 'invalid_payload');
+        sendJson(res, 400, { error: 'Invalid test payload' });
+        return;
+      }
+      const outcome = await ctx.handlers.runTest(parsed.input);
+      if (!outcome.ok) {
+        await audit(outcome.status === 404 ? 'denied' : 'error', outcome.status, parsed.input.domain);
+        sendJson(res, outcome.status, { error: outcome.message, code: outcome.code });
+        return;
+      }
+      await audit('ok', 200, parsed.input.domain);
+      sendJson(res, 200, { ok: true, data: { preview: outcome.preview } });
       return;
     }
 
