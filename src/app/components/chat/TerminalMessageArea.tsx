@@ -16,8 +16,9 @@
  *  - Per-domain color themes (code, health, finance, recipes, write)
  */
 
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import type { Message } from '@/app/types';
+import { useStickToBottom } from '@/app/hooks/useStickToBottom';
 
 // ── Theme definitions ─────────────────────────────────────────────────────────
 
@@ -291,7 +292,8 @@ export default function TerminalMessageArea({
   documentFileInputRef,
 }: TerminalMessageAreaProps) {
   const theme = THEMES[themeName];
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const { onScroll, pinToBottom } = useStickToBottom(messagesContainerRef, true);
   const inputRef  = useRef<HTMLTextAreaElement>(null);
   const [cursorOn, setCursorOn] = useState(true);
 
@@ -300,9 +302,7 @@ export default function TerminalMessageArea({
     return () => clearInterval(t);
   }, []);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+  useLayoutEffect(() => pinToBottom('auto'), [messages, pinToBottom]);
 
   useEffect(() => { inputRef.current?.focus(); }, []);
 
@@ -332,7 +332,7 @@ export default function TerminalMessageArea({
       }}
     >
       {/* ── Scrollable message area ── */}
-      <div style={{ flex: 1, overflowY: 'auto', padding: '16px 20px 8px' }}>
+      <div ref={messagesContainerRef} onScroll={onScroll} style={{ flex: 1, overflowY: 'auto', padding: '16px 20px 8px' }}>
 
         {/* Boot header */}
         <div style={{ color: theme.dim, marginBottom: 16, fontSize: '12px' }}>
@@ -382,7 +382,6 @@ export default function TerminalMessageArea({
           <div style={{ color: theme.primary, opacity: cursorOn ? 1 : 0 }}>▋</div>
         )}
 
-        <div ref={bottomRef} />
       </div>
 
       {/* ── Input area ── */}

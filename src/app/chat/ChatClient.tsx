@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { useEffect, useLayoutEffect, useState, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTheme } from '@/app/context/ThemeContext';
+import { useStickToBottom } from '@/app/hooks/useStickToBottom';
 import { useTranslations, useLocale } from 'next-intl';
 import { Message, Conversation } from '../types';
 import { TOOLS } from '../tools/tools';
@@ -301,6 +302,10 @@ export default function AdminChat({
   const [highlightMessageId, setHighlightMessageId] = useState<string | null>(null);
   const suppressAutoScrollRef = useRef(false);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const { scrollToBottom, onScroll, pinToBottom, stickToBottomRef } = useStickToBottom(
+    messagesContainerRef,
+    messages.length > 0,
+  );
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [currentConversationId, setCurrentConversationId] = useState<string | null>(null);
   const [inputMessage, setInputMessage] = useState('');
@@ -475,13 +480,13 @@ export default function AdminChat({
     }
   }, [userId, domainSlug]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (suppressAutoScrollRef.current) {
       suppressAutoScrollRef.current = false;
       return;
     }
-    scrollToBottom();
-  }, [messages]);
+    return pinToBottom('auto');
+  }, [messages, pinToBottom]);
 
   // Load Ollama status on mount and periodically
   useEffect(() => {
@@ -520,7 +525,7 @@ export default function AdminChat({
             const known = new Set(prev.map(m => m.id).filter(Boolean));
             const fresh = latest.filter(m => m.id && !known.has(m.id));
             if (fresh.length === 0 || prev.some(m => !m.id && m.role !== 'system')) return prev;
-            setTimeout(() => scrollToBottom(), 100);
+            if (stickToBottomRef.current) setTimeout(() => scrollToBottom('auto'), 100);
             return [...prev, ...fresh];
           });
           return;
@@ -532,7 +537,7 @@ export default function AdminChat({
         if (loadedMessages.length > messages.length) {
           setMessages(loadedMessages);
           // Scroll to bottom when new messages arrive
-          setTimeout(() => scrollToBottom(), 100);
+          if (stickToBottomRef.current) setTimeout(() => scrollToBottom('auto'), 100);
         }
       } catch (error) {
         console.error('[Polling] Failed to fetch messages:', error);
@@ -542,11 +547,8 @@ export default function AdminChat({
     // Poll every 20 seconds — frequent enough for Telegram sync, not disruptive while typing
     const interval = setInterval(pollMessages, 20000);
     return () => clearInterval(interval);
-  }, [currentConversationId, messages.length, isSending, inputMessage, embedded, newerCursor]);
+  }, [currentConversationId, messages.length, isSending, inputMessage, embedded, newerCursor, scrollToBottom, stickToBottomRef]);
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
 
   /** Agent chat: fetch the previous page when scrolled to the top, keeping the view in place. */
   const loadOlderMessages = async () => {
@@ -557,6 +559,7 @@ export default function AdminChat({
     try {
       const page = await chatActions.loadMessagePage(currentConversationId, olderCursor);
       suppressAutoScrollRef.current = true;
+      stickToBottomRef.current = false;
       setMessages(prev => [...page.messages.map(toUiMessage), ...prev]);
       setOlderCursor(page.olderCursor);
       requestAnimationFrame(() => {
@@ -585,6 +588,7 @@ export default function AdminChat({
   };
 
   const handleMessagesScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    onScroll(e);
     if (!embedded) return;
     const el = e.currentTarget;
     if (el.scrollTop < 80) void loadOlderMessages();
@@ -596,6 +600,7 @@ export default function AdminChat({
     const page = await chatActions.loadMessagePageAround(hit.conversationId, hit.messageId);
     if (!page) return;
     suppressAutoScrollRef.current = true;
+    stickToBottomRef.current = false;
     setMessages(page.messages.map(toUiMessage));
     setOlderCursor(page.olderCursor);
     setNewerCursor(page.newerCursor);
