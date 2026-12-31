@@ -290,19 +290,41 @@ export async function POST(request: Request): Promise<Response> {
         // 8. Load RAG context (domain-scoped)
         let relevantContext = '';
         try {
-          // The chat agent has one memory: reads are not filtered by domain.
-          // A bot reads by its memory mode (multi-bot PR 3).
-          const scope = bot ? botMemoryScope(bot) : domainMemoryScope(effectiveDomain);
-          relevantContext = await loadChatKnowledgeContext({
-            userId,
-            isAdmin: user.is_admin === true,
-            query: message,
-            domainSlug: scope.domainSlug,
-            ...(bot && { includeShared: scope.includeShared, includeNotes: scope.includeNotes, memories: scope.memories }),
-            publicDomain: PUBLIC_DOMAINS.includes(effectiveDomain),
-          });
+          if (effectiveDomain === 'career') {
+            // Same scope as the Control API: published career Knowledge documents only.
+            relevantContext = await loadChatKnowledgeContext({
+              userId,
+              isAdmin: false,
+              query: message,
+              domainSlug: 'career',
+              includeShared: false,
+              includeNotes: false,
+              memories: false,
+              publicDomain: true,
+              documentsOnly: true,
+              sharedUnitScope: true,
+              careerPublishedOnly: true,
+            });
+          } else {
+            // The chat agent has one memory: reads are not filtered by domain.
+            // A bot reads by its memory mode (multi-bot PR 3).
+            const scope = bot ? botMemoryScope(bot) : domainMemoryScope(effectiveDomain);
+            relevantContext = await loadChatKnowledgeContext({
+              userId,
+              isAdmin: user.is_admin === true,
+              query: message,
+              domainSlug: scope.domainSlug,
+              ...(bot && { includeShared: scope.includeShared, includeNotes: scope.includeNotes, memories: scope.memories }),
+              publicDomain: PUBLIC_DOMAINS.includes(effectiveDomain),
+            });
+          }
         } catch (e) {
-          console.log('[ChatRoute] RAG search failed:', e);
+          if (effectiveDomain === 'career') {
+            relevantContext = '';
+            console.warn('[ChatRoute] Career Knowledge search failed; answering without context.');
+          } else {
+            console.log('[ChatRoute] RAG search failed:', e);
+          }
         }
 
         // 9. Build enriched system message
