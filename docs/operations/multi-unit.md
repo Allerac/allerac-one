@@ -40,13 +40,13 @@ Units through the host, like from the rest of your network.
 ## Modules and profiles per Unit
 
 Each Unit can run a different set of optional modules with `ALLERAC_PROFILE`
-(`all`, `personal`, `openworld`, `alleracweb`, `academy`) or an explicit `ALLERAC_MODULES`
+(`all`, `personal`, `openworld`, `alleracweb`, `academy`, `career`) or an explicit `ALLERAC_MODULES`
 list. `install.sh`, `update.sh` and `allerac.sh` derive the module Compose
 profiles from it (e.g. `health` for health-worker) and merge them with the
 Unit's own `COMPOSE_PROFILES`; a `COMPOSE_PROFILES` set in the calling shell
 wins as is. Plain `docker compose --env-file .env.<unit> up -d` does not do
 this, so add `health` to `COMPOSE_PROFILES` there yourself. Public Units
-should set `ALLERAC_PROFILE=openworld`, `alleracweb` or `academy` (nothing set means `all`,
+should set `ALLERAC_PROFILE=openworld`, `alleracweb`, `academy` or `career` (nothing set means `all`,
 which starts health-worker). Example env files live in `deploy/profiles/`.
 See [modules-and-profiles.md](modules-and-profiles.md).
 
@@ -80,7 +80,7 @@ registry (see below), and never starts or pushes anything. It:
   `ALLERAC_UNIT`, `ALLERAC_PROFILE`, `DEPLOY_BRANCH=unit/<name>`, `APP_URL`,
   closed registration, and every host port shifted by the first free offset
   (`APP_PORT=8081`, `8082`, ...; executor dev ports in blocks of 20);
-- selects the lean public override, and for `openworld`/`alleracweb`/`academy` also
+- selects the lean public override, and for `openworld`/`alleracweb`/`academy`/`career` also
   `docker-compose.no-ollama.yml` (see below; `--with-ollama` to keep it,
   `--full` for every service).
 

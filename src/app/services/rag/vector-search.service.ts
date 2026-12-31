@@ -29,6 +29,8 @@ export interface SearchOptions {
    * tombstones.
    */
   sharedUnitScope?: boolean;
+  /** Career public chat: return nothing unless a knowledge revision is available. */
+  requireRevision?: boolean;
 }
 
 export class VectorSearchService {
@@ -81,6 +83,8 @@ export class VectorSearchService {
       // V1 knowledge: a managed domain searches its release's knowledge revision.
       const sharedUnitScope = options.sharedUnitScope === true && domainSlug !== null;
       const revision = await searchableRevision(domainSlug);
+      // Never fall back to live chunks, which may contain unpublished documents.
+      if (options.requireRevision && !revision) return [];
       const res = revision
         ? sharedUnitScope
           ? await pool.query(

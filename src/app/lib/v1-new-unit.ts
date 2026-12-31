@@ -8,6 +8,7 @@ export const ALLOWED_UNIT_PROFILES = [
   'openworld',
   'alleracweb',
   'academy',
+  'career',
   'personal',
   'all',
 ] as const;

@@ -147,7 +147,7 @@ describe('SSRF domain allowlist and IP filter', () => {
 
 describe('command builders', () => {
   it('builds real scripts/units/new-unit.sh and Cloudflare instructions', () => {
-    expect(ALLOWED_UNIT_PROFILES).toEqual(['openworld', 'alleracweb', 'academy', 'personal', 'all']);
+    expect(ALLOWED_UNIT_PROFILES).toEqual(['openworld', 'alleracweb', 'academy', 'career', 'personal', 'all']);
 
     const cmds = buildHostUnitCommands({
       slug: 'website',

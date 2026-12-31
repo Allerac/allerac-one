@@ -7,6 +7,7 @@ import { botMemoryScope, memoryReadDomain } from '@/app/services/memory/memory-s
 import type { User } from '@/app/services/auth/auth.service';
 import { ChatService } from '@/app/services/database/chat.service';
 import { loadChatKnowledgeContext } from '@/app/services/knowledge/chat-knowledge-context';
+import { REDACTION_UNAVAILABLE_PLACEHOLDER } from '@/app/services/privacy/piino-client';
 import { loadChatSoulIdentity, loadUnitProfile } from '@/federation/unit-profile.repository';
 import type { UnitAgent } from '@/app/services/agent/unit-agents';
 import { botSoulIdentity, explicitBotToolSettings } from '@/app/services/agent/bot-runtime';
@@ -208,6 +209,34 @@ async function executeChatTurn(
     }
   }
 
+  // Career answers public visitors only from its published Knowledge documents.
+  // Runs after the release is resolved so both use the same published revision.
+  let publicKnowledgeContext: string | undefined;
+  if (
+    input.domain === 'career'
+    && releaseRuntime !== null
+    && input.persistedMessage !== REDACTION_UNAVAILABLE_PLACEHOLDER
+  ) {
+    try {
+      publicKnowledgeContext = await loadChatKnowledgeContext({
+        userId: input.user.id,
+        isAdmin: false,
+        query: input.message,
+        domainSlug: 'career',
+        includeShared: false,
+        includeNotes: false,
+        memories: false,
+        publicDomain: true,
+        documentsOnly: true,
+        sharedUnitScope: true,
+        careerPublishedOnly: true,
+      });
+    } catch {
+      console.warn('[ChatExecution] Career Knowledge search failed; answering without context.');
+      publicKnowledgeContext = undefined;
+    }
+  }
+
   const federationOffered = !bot && canUseFederationTools({
     isAdmin: input.user.is_admin === true,
     domain: input.domain,
@@ -227,6 +256,7 @@ async function executeChatTurn(
     skillContent,
     releaseInstructions: releaseInstructions !== null,
     relevantContext,
+    ...(input.domain === 'career' ? { publicKnowledgeContext } : {}),
     unitIdentity: bot
       ? botSoulIdentity(bot, await loadUnitProfile(), await listUnitAgents())
       : await loadChatSoulIdentity(input.domain, federationOffered, listActivePeerLabels),

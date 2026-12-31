@@ -144,6 +144,18 @@ describe('executeChatTool in public (website-facing) domains', () => {
   });
 });
 
+describe('executeChatTool in the career domain', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  test.each(['execute_shell', 'edit_file', 'github_create_pr', 'read_logs'])('denies %s even for an admin account', async (tool) => {
+    await expect(executeChatTool(tool, {}, {
+      ...adminContext,
+      domain: 'career',
+    })).resolves.toEqual({ error: `Tool ${tool} is not available in this domain.` });
+    expect(ShellTool).not.toHaveBeenCalled();
+  });
+});
+
 describe('executeChatTool on a Unit without the executor', () => {
   const original = process.env.EXECUTOR_ENABLED;
 

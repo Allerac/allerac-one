@@ -194,7 +194,7 @@ export async function resolveChatTools(
   domain: string,
   options: ResolveChatToolsOptions = {},
 ): Promise<any[]> {
-  // alleracweb and academy are deliberately text-only. Check the domain before
+  // alleracweb, academy and career are deliberately text-only. Check the domain before
   // querying the skill: missing tool rows must not fall through to the
   // unrestricted base registry below.
   if (isTextOnlyPublicDomain(domain)) {

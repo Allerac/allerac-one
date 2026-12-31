@@ -121,6 +121,42 @@ describe('V1 UX screens & binding decisions', () => {
     ));
   });
 
+  test.each(['career', 'alleracweb', 'openworld'])('Publish tab sample curl for %s creates a conversation with domainSlug', (domain) => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ data: {} }) }) as unknown as typeof fetch;
+    const view = render(
+      <V1AgentPublish
+        initial={{
+          domain,
+          publicUrl: null,
+          endpointBase: 'http://localhost:3000',
+          publishedVersion: 1,
+          publishedAt: '2026-12-20T12:00:00Z',
+          publishedInstructions: 'Old',
+          draftRevision: 2,
+          draftInstructions: 'New',
+          hasUnpublishedChanges: true,
+          configDiffSummary: ['instructions'],
+          apiKeys: [{
+            id: 'key-1',
+            name: 'Website',
+            prefix: 'ak_1234',
+            scopes: ['chat:read', 'chat:write'],
+            lastUsedAt: null,
+            revokedAt: null,
+            createdAt: '2026-12-20T12:00:00Z',
+            domainCalls: 5,
+            domainUsd: 0.01,
+          }],
+          pause: { paused: false, customMessage: null, updatedAt: null },
+        }}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Show example curls/i }));
+    const samples = Array.from(view.container.querySelectorAll('pre')).map((pre) => pre.textContent ?? '').join('\n');
+    expect(samples).toContain(JSON.stringify({ domainSlug: domain, title: 'Website chat' }));
+    expect(samples).not.toContain('"domain":');
+  });
+
   test('Knowledge Delete asks for inline confirmation before calling DELETE (Decision 2)', async () => {
     const fetchMock = jest.fn(async (_url: string, init?: RequestInit) => {
       if (init?.method === 'DELETE') {

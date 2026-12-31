@@ -118,6 +118,7 @@ const BLOCKED_LEGACY_ACTIONS = [
 const LEGACY_REDIRECT_PAGES = [
   'openworld/page.tsx',
   'academy/page.tsx',
+  'career/page.tsx',
   'alleracweb/page.tsx',
   'bridge/page.tsx',
   'cli/page.tsx',
