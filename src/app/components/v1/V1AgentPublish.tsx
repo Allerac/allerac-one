@@ -201,7 +201,7 @@ curl -X POST "${endpointUrl}/<CONVERSATION_ID>/messages" \\
       )}
     <div data-testid="v1-agent-publish" className="v1-row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
       {/* Left column: Published version & API access */}
-      <div className="v1-col v1-grow" style={{ minWidth: 380 }}>
+      <div className="v1-col v1-grow v1-publish-main">
         <V1Card
           title="Published version"
           badge={
@@ -312,7 +312,7 @@ curl -X POST "${endpointUrl}/<CONVERSATION_ID>/messages" \\
             </div>
           )}
 
-          <div style={{ overflowX: 'auto' }}>
+          <div className="v1-publish-keys-scroll" style={{ overflowX: 'auto' }}>
             <table data-testid="v1-publish-keys" className="v1-table">
               <thead>
                 <tr>
@@ -358,7 +358,7 @@ curl -X POST "${endpointUrl}/<CONVERSATION_ID>/messages" \\
       </div>
 
       {/* Right column: Public address + On / Off (pause) */}
-      <div className="v1-col" style={{ width: 360, flex: '0 0 auto', maxWidth: '100%' }}>
+      <div className="v1-col v1-publish-side" style={{ width: 360, flex: '0 0 auto', maxWidth: '100%' }}>
         <V1Card title="Public address">
           <div className="v1-small" style={{ marginBottom: 10 }}>
             <strong>Public URL:</strong>{' '}

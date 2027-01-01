@@ -219,42 +219,44 @@ export default function V1AgentOverview({ unit, initial, spendHref, tracesEnable
             }
           />
         ) : (
-          <table className="v1-table">
-            <thead>
-              <tr>
-                <th>Title</th>
-                <th className="v1-num">Messages</th>
-                <th>Last activity</th>
-                <th className="v1-num">Monitor</th>
-              </tr>
-            </thead>
-            <tbody>
-              {initial.recentConversations.map((c) => (
-                <tr key={c.id}>
-                  <td>
-                    <span style={{ fontWeight: 500 }}>{c.title || '(untitled)'}</span>{' '}
-                    {c.flagged && <V1Badge tone="warn">Flagged</V1Badge>}
-                  </td>
-                  <td className="v1-num">{c.messageCount}</td>
-                  <td className="v1-muted">
-                    {c.lastMessageAt ? new Date(c.lastMessageAt).toLocaleString() : 'n/a'}
-                  </td>
-                  <td className="v1-num">
-                    {tracesEnabled ? (
-                      <Link
-                        href={`${base}/monitor?conversation=${encodeURIComponent(c.id)}`}
-                        className="v1-link"
-                      >
-                        Inspect
-                      </Link>
-                    ) : (
-                      <span className="v1-muted">Monitor off</span>
-                    )}
-                  </td>
+          <div className="v1-mobile-table-scroll">
+            <table className="v1-table">
+              <thead>
+                <tr>
+                  <th>Title</th>
+                  <th className="v1-num">Messages</th>
+                  <th>Last activity</th>
+                  <th className="v1-num">Monitor</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {initial.recentConversations.map((c) => (
+                  <tr key={c.id}>
+                    <td>
+                      <span style={{ fontWeight: 500 }}>{c.title || '(untitled)'}</span>{' '}
+                      {c.flagged && <V1Badge tone="warn">Flagged</V1Badge>}
+                    </td>
+                    <td className="v1-num">{c.messageCount}</td>
+                    <td className="v1-muted">
+                      {c.lastMessageAt ? new Date(c.lastMessageAt).toLocaleString() : 'n/a'}
+                    </td>
+                    <td className="v1-num">
+                      {tracesEnabled ? (
+                        <Link
+                          href={`${base}/monitor?conversation=${encodeURIComponent(c.id)}`}
+                          className="v1-link"
+                        >
+                          Inspect
+                        </Link>
+                      ) : (
+                        <span className="v1-muted">Monitor off</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </V1Card>
 

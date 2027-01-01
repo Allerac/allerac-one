@@ -472,28 +472,30 @@ export default function V1MonitorConversations({
                   <summary className="v1-link v1-small" style={{ cursor: 'pointer' }}>
                     Daily breakdown ({metrics.daily.length} {metrics.daily.length === 1 ? 'day' : 'days'})
                   </summary>
-                  <table className="v1-table" style={{ marginTop: 8 }}>
-                    <thead>
-                      <tr>
-                        <th>Day</th>
-                        <th className="v1-num">Convs</th>
-                        <th className="v1-num">Spend</th>
-                        <th className="v1-num">Avg ms</th>
-                        <th className="v1-num">Errs</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {metrics.daily.map((d) => (
-                        <tr key={d.day}>
-                          <td>{d.day}</td>
-                          <td className="v1-num">{d.conversations}</td>
-                          <td className="v1-num">${d.spendUsd.toFixed(4)}</td>
-                          <td className="v1-num">{d.avgResponseMs != null ? `${d.avgResponseMs} ms` : 'n/a'}</td>
-                          <td className="v1-num">{d.errors}</td>
+                  <div className="v1-mobile-table-scroll">
+                    <table className="v1-table" style={{ marginTop: 8 }}>
+                      <thead>
+                        <tr>
+                          <th>Day</th>
+                          <th className="v1-num">Convs</th>
+                          <th className="v1-num">Spend</th>
+                          <th className="v1-num">Avg ms</th>
+                          <th className="v1-num">Errs</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {metrics.daily.map((d) => (
+                          <tr key={d.day}>
+                            <td>{d.day}</td>
+                            <td className="v1-num">{d.conversations}</td>
+                            <td className="v1-num">${d.spendUsd.toFixed(4)}</td>
+                            <td className="v1-num">{d.avgResponseMs != null ? `${d.avgResponseMs} ms` : 'n/a'}</td>
+                            <td className="v1-num">{d.errors}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </details>
               )}
             </V1Card>
@@ -501,8 +503,7 @@ export default function V1MonitorConversations({
             <V1Card
               title={selectedConv ? (selectedConv.title || selectedConv.id.slice(0, 8)) : 'Conversation detail'}
               subtitle={selected ? `${messages.length} ${messages.length === 1 ? 'message' : 'messages'}` : undefined}
-              className="v1-grow"
-              style={{ minWidth: 360 }}
+              className="v1-grow v1-agent-fluid-panel"
             >
               <div data-testid="v1-monitor-detail">
                 {!selected ? (

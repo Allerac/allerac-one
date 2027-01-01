@@ -350,7 +350,7 @@ export default function V1Configure({
   }
 
   return (
-    <div data-testid="v1-configure" className="v1-col">
+    <div data-testid="v1-configure" className="v1-col v1-configure">
       {remoteBridge?.state === 'live' && (
         <div data-testid="v1-configure-remote-live">
           <V1Notice tone="info">
@@ -367,7 +367,7 @@ export default function V1Configure({
         <span className="v1-muted v1-xs">
           Instructions, Tools, Model and Rules are saved together and go live together on Publish.
         </span>
-        <div className="v1-ml-auto" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="v1-ml-auto v1-configure-actions" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <V1Button data-testid="v1-save-draft" onClick={() => void saveDraft()}>
             Save draft
           </V1Button>
@@ -387,7 +387,7 @@ export default function V1Configure({
       )}
 
       {/* 1. Instructions + Improvement Chat */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(360px, 1.4fr) minmax(300px, 1fr)', gap: 14, alignItems: 'stretch' }}>
+      <div className="v1-configure-prompts">
         <V1Card title="1. Instructions" subtitle="draft" style={{ display: 'flex', flexDirection: 'column' }}>
           <label htmlFor="v1-instructions" className="v1-label" style={{ display: 'none' }}>
             Agent instructions (draft)
@@ -487,7 +487,7 @@ export default function V1Configure({
       </div>
 
       {/* 2. Tools, 3. Model, 4. Rules side by side */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 14, alignItems: 'start' }}>
+      <div className="v1-configure-settings">
         <div data-testid="v1-configure-tools">
           <V1Card
             title="2. Tools"
@@ -500,7 +500,7 @@ export default function V1Configure({
             <div className="v1-xs v1-muted" style={{ marginBottom: 10 }}>
               No tool selected: the agent keeps its domain defaults. Select tools to set an explicit tool policy on publish.
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 8 }}>
+            <div className="v1-configure-tools-grid">
               {visibleTools.map((t) => (
                 <div key={t.name} className="v1-tool-card">
                   <V1Switch
@@ -675,38 +675,40 @@ export default function V1Configure({
         {releases.length === 0 ? (
           <div className="v1-small v1-muted">No published releases yet.</div>
         ) : (
-          <table data-testid="v1-configure-history" className="v1-table">
-            <thead>
-              <tr>
-                <th>Version</th>
-                <th>Published</th>
-                <th>Model</th>
-                <th className="v1-num">Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {releases.map((r) => (
-                <tr key={r.id}>
-                  <td>
-                    <strong>Version {r.version}</strong>{' '}
-                    {r.active && <V1Badge tone="ok">Live</V1Badge>}
-                  </td>
-                  <td className="v1-muted">{new Date(r.publishedAt).toISOString().slice(0, 16).replace('T', ' ')}</td>
-                  <td className="v1-muted">{r.model?.primaryModelId ? r.model.primaryModelId : 'default model'}</td>
-                  <td className="v1-num">
-                    {!r.active && (
-                      <V1ConfirmButton
-                        label="Roll back"
-                        confirmPrompt={`Roll back to v${r.version}?`}
-                        confirmLabel="Roll back"
-                        onConfirm={() => rollback(r.id)}
-                      />
-                    )}
-                  </td>
+          <div className="v1-mobile-table-scroll">
+            <table data-testid="v1-configure-history" className="v1-table">
+              <thead>
+                <tr>
+                  <th>Version</th>
+                  <th>Published</th>
+                  <th>Model</th>
+                  <th className="v1-num">Action</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {releases.map((r) => (
+                  <tr key={r.id}>
+                    <td>
+                      <strong>Version {r.version}</strong>{' '}
+                      {r.active && <V1Badge tone="ok">Live</V1Badge>}
+                    </td>
+                    <td className="v1-muted">{new Date(r.publishedAt).toISOString().slice(0, 16).replace('T', ' ')}</td>
+                    <td className="v1-muted">{r.model?.primaryModelId ? r.model.primaryModelId : 'default model'}</td>
+                    <td className="v1-num">
+                      {!r.active && (
+                        <V1ConfirmButton
+                          label="Roll back"
+                          confirmPrompt={`Roll back to v${r.version}?`}
+                          confirmLabel="Roll back"
+                          onConfirm={() => rollback(r.id)}
+                        />
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </V1Card>
     </div>
