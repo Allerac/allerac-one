@@ -43,7 +43,7 @@ jest.mock('@/app/services/chat/chat-pipeline', () => ({ runChatPipeline: (input:
 const mockResolveTools = jest.fn();
 const mockCanUseFederation = jest.fn();
 jest.mock('@/app/services/chat/chat-tool-registry', () => ({
-  PUBLIC_DOMAINS: ['alleracweb', 'openworld'],
+  PUBLIC_DOMAINS: ['alleracweb', 'openworld', 'academy', 'career'],
   canUseFederationTools: (...args: unknown[]) => mockCanUseFederation(...args),
   canUseManagerTools: (...args: unknown[]) => mockCanUseFederation(...args),
   resolveChatTools: (...args: unknown[]) => mockResolveTools(...args),
@@ -77,6 +77,7 @@ import { POST } from '@/app/api/chat/route';
 import type { UnitAgent } from '@/app/services/agent/unit-agents';
 import { ChatService } from '@/app/services/database/chat.service';
 import { NoChatModelError, resolveChatModel } from '@/app/services/llm/chat-model-resolver';
+import { loadChatKnowledgeContext } from '@/app/services/knowledge/chat-knowledge-context';
 
 const doctor = (patch: Partial<UnitAgent> = {}): UnitAgent => ({
   id: 'id', slug: 'doctor', displayName: 'Gian Doctor', emoji: null, avatarUrl: null, role: 'your health',
@@ -239,5 +240,76 @@ describe('/api/chat model', () => {
     expect(error).toMatchObject({ type: 'error' });
     expect(error.message).toContain('gpt-5.6-luna');
     expect(mockPipeline).not.toHaveBeenCalled();
+  });
+});
+
+describe('/api/chat Knowledge scope', () => {
+  const knowledge = jest.mocked(loadChatKnowledgeContext);
+
+  beforeEach(() => {
+    knowledge.mockReset().mockResolvedValue('Retrieved career document');
+    mockUser.mockResolvedValue({ id: 'admin-1', is_admin: true, name: 'Gian' });
+    mockAssertDomainAccess.mockReset().mockResolvedValue(undefined);
+    mockGetUnitAgent.mockReset().mockResolvedValue(null);
+    mockResolveTools.mockReset().mockResolvedValue([]);
+    mockResolveSkill.mockReset().mockResolvedValue(null);
+    mockPipeline.mockReset().mockResolvedValue('answer');
+    mockLoadChatSoulIdentity.mockReset().mockResolvedValue({ displayName: 'Napols' });
+  });
+
+  it.each([true, false])('uses only the published career scope for career (admin: %s)', async (isAdmin) => {
+    mockUser.mockResolvedValue({ id: 'session-user', is_admin: isAdmin, name: 'User' });
+    const response = await post('career');
+    expect(response.status).toBe(200);
+    await drain(response);
+
+    expect(knowledge).toHaveBeenCalledTimes(1);
+    expect(knowledge).toHaveBeenCalledWith({
+      userId: 'session-user',
+      isAdmin: false,
+      query: 'hi',
+      domainSlug: 'career',
+      includeShared: false,
+      includeNotes: false,
+      memories: false,
+      publicDomain: true,
+      documentsOnly: true,
+      sharedUnitScope: true,
+      careerPublishedOnly: true,
+    });
+    expect(mockPipeline.mock.calls[0][0].messages[0].content).toContain('Retrieved career document');
+  });
+
+  it('answers without Knowledge when career retrieval fails', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    knowledge.mockRejectedValue(new Error('internal retrieval details'));
+    try {
+      const response = await post('career');
+      const body = await drain(response);
+      expect(response.status).toBe(200);
+      expect(body).not.toContain('internal retrieval details');
+      expect(mockPipeline.mock.calls[0][0].messages[0].content).not.toContain('internal retrieval details');
+      expect(warn).toHaveBeenCalledWith('[ChatRoute] Career Knowledge search failed; answering without context.');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it.each([
+    ['alleracweb', 'alleracweb', true],
+    ['openworld', 'openworld', true],
+    ['academy', 'academy', true],
+    ['health', 'health', false],
+    ['chat', null, false],
+  ])('keeps the existing Knowledge scope for %s', async (domain, domainSlug, publicDomain) => {
+    await drain(await post(domain as string));
+    expect(knowledge).toHaveBeenCalledTimes(1);
+    expect(knowledge).toHaveBeenCalledWith({
+      userId: 'admin-1',
+      isAdmin: true,
+      query: 'hi',
+      domainSlug,
+      publicDomain,
+    });
   });
 });

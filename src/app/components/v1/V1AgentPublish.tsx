@@ -71,7 +71,7 @@ export default function V1AgentPublish({
 curl -X POST "${endpointUrl}" \\
   -H "Authorization: Bearer <YOUR_API_KEY>" \\
   -H "Content-Type: application/json" \\
-  -d '{"domain":"${initial.domain}","title":"Website chat"}'
+  -d '{"domainSlug":"${initial.domain}","title":"Website chat"}'
 
 # 2. Send a message
 curl -X POST "${endpointUrl}/<CONVERSATION_ID>/messages" \\

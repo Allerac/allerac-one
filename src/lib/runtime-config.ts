@@ -29,6 +29,7 @@ export const ALLERAC_PROFILES = {
   openworld: ['openworld'],
   alleracweb: ['alleracweb'],
   academy: ['academy'],
+  career: ['career'],
 } as const satisfies Record<string, '*' | readonly string[]>;
 
 export type AlleracProfile = keyof typeof ALLERAC_PROFILES;

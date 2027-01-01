@@ -34,10 +34,12 @@ export interface ChatKnowledgeContextInput {
   documentsOnly?: boolean;
   /** Private Units V2.0: search all Unit documents by domain + active revision regardless of uploader. */
   sharedUnitScope?: boolean;
+  /** Career public chat only: published documents from an admin or the Control Plane admin bridge. */
+  careerPublishedOnly?: boolean;
 }
 
 export async function loadChatKnowledgeContext(input: ChatKnowledgeContextInput): Promise<string> {
-  if (isUnifiedRagEnabled() && !input.publicDomain) {
+  if (isUnifiedRagEnabled() && !input.publicDomain && !input.careerPublishedOnly) {
     try {
       const result = await getKnowledgeSearchService().search(
         { id: input.userId, is_admin: input.isAdmin === true },
@@ -81,19 +83,37 @@ async function loadDocumentsOnlyFallbackContext(
   vectorService: VectorSearchService,
   input: ChatKnowledgeContextInput,
 ): Promise<string> {
+  const careerOnly = input.careerPublishedOnly === true;
   const results = await vectorService.searchSimilarChunks(input.query, input.userId, {
     domainSlug: input.domainSlug,
     ...(input.sharedUnitScope === true ? { sharedUnitScope: true } : {}),
+    ...(careerOnly ? { requireRevision: true } : {}),
   });
   if (results.length === 0) return NO_CONTEXT;
 
   let allowedIds: Set<string>;
   try {
     const documentIds = [...new Set(results.map((result) => result.documentId))];
-    const rows = await pool.query(
-      'SELECT id, source_type FROM documents WHERE id = ANY($1::uuid[])',
-      [documentIds],
-    );
+    const rows = careerOnly
+      ? await pool.query(
+        `SELECT d.id, d.source_type
+         FROM documents d
+         JOIN users u ON u.id = d.uploaded_by
+         WHERE d.id = ANY($1::uuid[])
+           AND d.domain_slug = 'career'
+           AND d.status = 'completed'
+           AND d.source_type IN ('upload', 'crawler')
+           AND NOT EXISTS (SELECT 1 FROM knowledge_source_tombstones t WHERE t.document_id = d.id)
+           AND (
+             u.is_admin = true
+             OR (u.is_service_account = true AND u.email = 'control-plane-test@service.allerac.invalid')
+           )`,
+        [documentIds],
+      )
+      : await pool.query(
+        'SELECT id, source_type FROM documents WHERE id = ANY($1::uuid[])',
+        [documentIds],
+      );
     allowedIds = new Set(
       rows.rows
         .filter((row: { source_type?: string | null }) => row.source_type === 'upload' || row.source_type === 'crawler')
@@ -111,9 +131,13 @@ async function loadDocumentsOnlyFallbackContext(
 ${result.content}`;
   });
 
+  const instruction = careerOnly
+    ? "Please use the above context to answer the user's question. If the context doesn't contain relevant information, say that you do not know."
+    : "Please use the above context to answer the user's question. If the context doesn't contain relevant information, acknowledge that and use your general knowledge.";
+
   return `RELEVANT KNOWLEDGE BASE CONTEXT:
 
 ${contextParts.join('\n\n---\n\n')}
 
-Please use the above context to answer the user's question. If the context doesn't contain relevant information, acknowledge that and use your general knowledge.`;
+${instruction}`;
 }
