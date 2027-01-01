@@ -59,7 +59,7 @@ check "nothing changed: no lines" "" "$(cd "$repo" && allerac_update_changes "$t
 check "unknown start: no lines" "" "$(cd "$repo" && allerac_update_changes "" "$to")"
 check "a commit git does not know: no lines, no error" "" "$(cd "$repo" && allerac_update_changes 0123456789abcdef0123456789abcdef01234567 "$to")"
 
-check "trigger: manual by default" "manual" "$(unset ALLERAC_UPDATE_TRIGGER SKIP_WEBHOOK_RESTART; allerac_update_trigger)"
+check "trigger: manual by default" "manual" "$(unset ALLERAC_UPDATE_TRIGGER SKIP_WEBHOOK_RESTART INVOCATION_ID; allerac_update_trigger)"
 check "trigger: a self-triggered deploy is the webhook" "webhook" "$(unset ALLERAC_UPDATE_TRIGGER; SKIP_WEBHOOK_RESTART=true allerac_update_trigger)"
 check "trigger: ALLERAC_UPDATE_TRIGGER wins, cleaned" "nightly" "$(ALLERAC_UPDATE_TRIGGER='Night ly!' SKIP_WEBHOOK_RESTART=true allerac_update_trigger)"
 
