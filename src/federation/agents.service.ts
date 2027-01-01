@@ -58,7 +58,7 @@ export interface AgentsRuntime {
   }): Promise<{ content: string; messageId?: string | null }>;
 }
 
-type Acquire = (operation: 'federation-ask' | 'chat', subject: string) => OperationLimitResult;
+type Acquire = (operation: 'federation-ask' | 'chat', subject: string) => OperationLimitResult | Promise<OperationLimitResult>;
 
 export interface AgentsServiceDeps {
   runtime: AgentsRuntime;
@@ -284,13 +284,13 @@ export class AgentsService {
       await this.deps.audit.record({ ...audit, outcome: 'denied', httpStatus: 429, errorCode: 'rate_limited' });
       throw new FederationRateLimitedError(30, { 'Retry-After': '30' });
     }
-    const peerLimit = this.deps.acquire('federation-ask', `principal:${params.principalId}`);
+    const peerLimit = await this.deps.acquire('federation-ask', `principal:${params.principalId}`);
     if (!peerLimit.allowed) {
       await this.fail(prepared, 'rate_limited');
       await this.deps.audit.record({ ...audit, outcome: 'denied', httpStatus: 429, errorCode: 'rate_limited' });
       throw new FederationRateLimitedError(peerLimit.retryAfterSeconds, peerLimit.headers);
     }
-    const chatLimit = this.deps.acquire('chat', user.id);
+    const chatLimit = await this.deps.acquire('chat', user.id);
     if (!chatLimit.allowed) {
       peerLimit.lease.release();
       await this.fail(prepared, 'rate_limited');

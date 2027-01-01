@@ -6,6 +6,13 @@ import crypto from 'crypto';
 import pool from '@/app/clients/db';
 import { apiKeyService } from '@/app/services/api-keys/api-key.service';
 import { isOpenRegistrationEnabled, REGISTRATION_CLOSED_MESSAGE } from '@/app/lib/registration-policy';
+import {
+  isPrivateOrMisconfigured,
+  isPrivateUnit,
+  PRIVATE_SESSION_IDLE_MS,
+  PRIVATE_SESSION_MAX_AGE_MS,
+  PRIVATE_SESSION_TOUCH_INTERVAL_MS,
+} from '@/app/lib/v2-private-units';
 
 const BCRYPT_COST_FACTOR = 12;
 const SESSION_EXPIRY_DAYS = 7;
@@ -25,6 +32,14 @@ export interface Session {
   token: string;
   expires_at: Date;
   created_at: Date;
+}
+
+/**
+ * Compute the SHA-256 hex digest for a raw session token.
+ * Only the digest is persisted in or queried against user_sessions.token.
+ */
+export function hashSessionToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
 }
 
 export class AuthService {
@@ -51,6 +66,13 @@ export class AuthService {
   }
 
   /**
+   * Compute the SHA-256 hex digest stored in user_sessions.token.
+   */
+  hashSessionToken(token: string): string {
+    return hashSessionToken(token);
+  }
+
+  /**
    * Generate a cryptographically secure session token
    */
   generateSessionToken(): string {
@@ -65,10 +87,11 @@ export class AuthService {
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + SESSION_EXPIRY_DAYS);
 
+    const tokenHash = hashSessionToken(token);
     await pool.query(
       `INSERT INTO user_sessions (user_id, token, expires_at)
        VALUES ($1, $2, $3)`,
-      [userId, token, expiresAt]
+      [userId, tokenHash, expiresAt]
     );
 
     return { token, expiresAt };
@@ -102,6 +125,11 @@ export class AuthService {
       // created by init.sql so first-run setup works on fresh Docker installs.
       const isFirstUser = await this.isFirstRealUser();
 
+      // Private mode: open registration and legacy invite registration are disabled.
+      if (!isFirstUser && isPrivateOrMisconfigured()) {
+        return { success: false, error: 'Registration is closed in private mode' };
+      }
+
       // Public sign-up is closed by default (ALLOW_REGISTRATION). The first
       // user (setup) and holders of a validated invite can still register.
       if (!isFirstUser && !options.invited && !isOpenRegistrationEnabled()) {
@@ -132,6 +160,7 @@ export class AuthService {
       }
 
       // Create session
+      await this.revokeAllUserSessions(user.id);
       const session = await this.createSession(user.id);
 
       return { success: true, user, session };
@@ -206,15 +235,21 @@ export class AuthService {
 
   /**
    * Migrate a v1 (plaintext-bcrypt) account to v2 (sha256-bcrypt).
-   * This is an unauthenticated one-time operation — only available for v1 accounts.
+   * Only available for v1 accounts, and only after the account's current
+   * password has been verified against the stored v1 hash.
+   *
+   * @param currentPassword - the account's current password, as plain text
+   *   (v1 hashes were computed from the plain text password)
+   * @param newHashedPassword - SHA-256 pre-hash of the new password
    */
   async migratePassword(
     email: string,
+    currentPassword: string,
     newHashedPassword: string
   ): Promise<{ success: true; user: User; session: { token: string; expiresAt: Date } } | { success: false; error: string }> {
     try {
       const result = await pool.query(
-        'SELECT id, email, name, password_hash_version, created_at FROM users WHERE email = $1',
+        'SELECT id, email, name, password_hash, password_hash_version, created_at FROM users WHERE email = $1',
         [email.toLowerCase()]
       );
 
@@ -225,16 +260,29 @@ export class AuthService {
       const row = result.rows[0];
 
       // Only allow migration for v1 accounts
-      if (row.password_hash_version !== 1) {
+      if (row.password_hash_version !== 1 || !row.password_hash) {
+        return { success: false, error: 'Invalid email or password' };
+      }
+
+      // The caller must know the current password before it can be replaced.
+      if (!currentPassword || !(await this.verifyPassword(currentPassword, row.password_hash))) {
         return { success: false, error: 'Invalid email or password' };
       }
 
       const newHash = await this.hashPassword(newHashedPassword);
 
-      await pool.query(
-        'UPDATE users SET password_hash = $1, password_hash_version = 2 WHERE id = $2',
+      // Guard against a concurrent migration: only a row still on v1 is updated.
+      const update = await pool.query(
+        'UPDATE users SET password_hash = $1, password_hash_version = 2 WHERE id = $2 AND password_hash_version = 1',
         [newHash, row.id]
       );
+      if (update.rowCount === 0) {
+        return { success: false, error: 'Invalid email or password' };
+      }
+
+      // Changing the password invalidates every older session (e.g. a stolen one).
+      // Done before creating the new session so this login stays signed in.
+      await this.revokeAllUserSessions(row.id);
 
       const user: User = {
         id: row.id,
@@ -258,24 +306,70 @@ export class AuthService {
    */
   async validateSession(token: string): Promise<User | null> {
     try {
-      const result = await pool.query(
-        `SELECT u.id, u.email, u.name, u.is_admin, u.created_at
-         FROM user_sessions s
-         JOIN users u ON s.user_id = u.id
-         WHERE s.token = $1 AND s.expires_at > NOW() AND u.is_active = true
-           AND u.is_service_account = false`,
-        [token]
-      );
+      const privateMode = isPrivateUnit();
+      const query = privateMode
+        ? `SELECT u.id, u.email, u.name, u.is_admin, u.created_at,
+                  s.id AS session_id, s.created_at AS session_created_at, s.last_seen_at AS session_last_seen_at
+           FROM user_sessions s
+           JOIN users u ON s.user_id = u.id
+           WHERE s.token = $1 AND s.expires_at > NOW() AND u.is_active = true
+             AND u.is_service_account = false`
+        : `SELECT u.id, u.email, u.name, u.is_admin, u.created_at
+           FROM user_sessions s
+           JOIN users u ON s.user_id = u.id
+           WHERE s.token = $1 AND s.expires_at > NOW() AND u.is_active = true
+             AND u.is_service_account = false`;
+
+      const result = await pool.query(query, [hashSessionToken(token)]);
 
       if (result.rows.length === 0) {
         return null;
       }
 
-      return result.rows[0] as User;
+      const row = result.rows[0];
+      if (privateMode) {
+        const now = Date.now();
+        const createdAtMs = row.session_created_at ? new Date(row.session_created_at).getTime() : now;
+        const lastSeenMs = row.session_last_seen_at ? new Date(row.session_last_seen_at).getTime() : createdAtMs;
+
+        if (now - createdAtMs > PRIVATE_SESSION_MAX_AGE_MS || now - lastSeenMs > PRIVATE_SESSION_IDLE_MS) {
+          if (row.session_id) {
+            await pool.query('DELETE FROM user_sessions WHERE id = $1', [row.session_id]).catch(() => undefined);
+          }
+          return null;
+        }
+
+        if (row.session_id && now - lastSeenMs >= PRIVATE_SESSION_TOUCH_INTERVAL_MS) {
+          await pool.query(
+            'UPDATE user_sessions SET last_seen_at = NOW() WHERE id = $1',
+            [row.session_id],
+          ).catch(() => undefined);
+        }
+      }
+
+      return {
+        id: row.id,
+        email: row.email,
+        name: row.name,
+        is_admin: row.is_admin,
+        created_at: row.created_at,
+      };
     } catch (error) {
       console.error('Session validation error:', error);
       return null;
     }
+  }
+
+  /**
+   * Delete all active sessions for a user (used on deactivation, password change/reset,
+   * admin revoke-all-sessions, and sign-out-everywhere).
+   */
+  async revokeAllUserSessions(userId: string): Promise<number> {
+    const result = await pool.query(
+      'DELETE FROM user_sessions WHERE user_id = $1',
+      [userId],
+    );
+    return result.rowCount ?? 0;
   }
 
   /**
@@ -301,7 +395,7 @@ export class AuthService {
   async getSessionCreatedAt(token: string, userId: string): Promise<Date | null> {
     const result = await pool.query(
       'SELECT created_at FROM user_sessions WHERE token = $1 AND user_id = $2 AND expires_at > NOW()',
-      [token, userId]
+      [hashSessionToken(token), userId]
     );
     return result.rows[0]?.created_at ? new Date(result.rows[0].created_at) : null;
   }
@@ -313,7 +407,7 @@ export class AuthService {
     try {
       await pool.query(
         'DELETE FROM user_sessions WHERE token = $1',
-        [token]
+        [hashSessionToken(token)]
       );
       return { success: true };
     } catch (error) {
@@ -386,6 +480,9 @@ export class AuthService {
     { success: true; user: User; session: { token: string; expiresAt: Date } } |
     { success: false; error: string }
   > {
+    if (isPrivateOrMisconfigured()) {
+      return { success: false, error: 'Google sign-in is disabled in private mode' };
+    }
     try {
       // Try by google_id first
       let row = (await pool.query(
@@ -469,6 +566,9 @@ export class AuthService {
   ): Promise<
     { success: true; domainSlug: string; apiKeySecret?: string } | { success: false; error: string }
   > {
+    if (isPrivateOrMisconfigured()) {
+      return { success: false, error: 'Legacy invites are disabled in private mode' };
+    }
     try {
       const res = await pool.query(
         `SELECT email, domain_slug, used_at, expires_at, issue_api_key

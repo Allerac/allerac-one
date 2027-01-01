@@ -1,3 +1,10 @@
+// LLM calls record metrics through the DB; keep those queries out of this test's DB mock.
+jest.mock('@/app/services/infrastructure/metrics.service', () => ({
+  MetricsService: jest.fn().mockImplementation(() => ({
+    logApiCall: jest.fn().mockResolvedValue(undefined),
+    logTokenUsage: jest.fn().mockResolvedValue(undefined),
+  })),
+}));
 jest.mock('@/app/clients/db', () => ({
   __esModule: true,
   default: { query: jest.fn() },
@@ -57,7 +64,7 @@ describe('InstructionDistillerService', () => {
     const result = await new InstructionDistillerService().distill({
       userId: 'user-1',
       domainSlug: 'write',
-      llmConfig: { endpoint: 'https://example.test', apiKey: 'key', model: 'model' },
+      llmConfig: { provider: 'github', apiKey: 'key', model: 'model' },
       sourceSummaryId: 'summary-1',
     });
 

@@ -162,10 +162,10 @@ describePg('bot memory scope against Postgres', () => {
   });
 
   it('conversation summaries of a bot are private unless it shares by default', async () => {
-    const service = new ConversationMemoryService({ endpoint: '', apiKey: '', model: '' }, 'pgdoc');
+    const service = new ConversationMemoryService({ provider: 'github', apiKey: '', model: '' }, 'pgdoc');
     const row = await service.createManualMemory(userId, { content: 'summary of a doctor chat' });
     expect((await pool.query('SELECT shared FROM conversation_summaries WHERE id = $1', [row.id])).rows[0].shared).toBe(false);
-    const chatRow = await new ConversationMemoryService({ endpoint: '', apiKey: '', model: '' }, 'chat')
+    const chatRow = await new ConversationMemoryService({ provider: 'github', apiKey: '', model: '' }, 'chat')
       .createManualMemory(userId, { content: 'summary of a chat' });
     expect((await pool.query('SELECT shared FROM conversation_summaries WHERE id = $1', [chatRow.id])).rows[0].shared).toBe(true);
   });

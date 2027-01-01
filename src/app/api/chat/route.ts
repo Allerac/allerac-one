@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 /**
  * /api/chat — SSE streaming chat Route Handler
  *
@@ -50,7 +51,7 @@ import {
 } from '@/app/services/chat/chat-runtime-context';
 import { processChatImages } from '@/app/services/chat/chat-image-processor';
 import {
-  acquireOperationLimit,
+  acquireOperationLimitAsync,
   operationLimitResponse,
 } from '@/app/lib/operation-limiter';
 import { describeModel, NoChatModelError, resolveChatModel, type ResolvedChatModel } from '@/app/services/llm/chat-model-resolver';
@@ -61,6 +62,8 @@ import { listUnitAgents } from '@/app/services/agent/unit-agents.repository';
 
 const chatService = new ChatService();
 export async function POST(request: Request): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   let user;
   try {
     user = await requireCurrentUser();
@@ -177,7 +180,7 @@ export async function POST(request: Request): Promise<Response> {
     }
   }
 
-  const limitResult = acquireOperationLimit('chat', userId);
+  const limitResult = await acquireOperationLimitAsync('chat', userId);
   if (!limitResult.allowed) {
     return operationLimitResponse(limitResult);
   }
@@ -287,19 +290,41 @@ export async function POST(request: Request): Promise<Response> {
         // 8. Load RAG context (domain-scoped)
         let relevantContext = '';
         try {
-          // The chat agent has one memory: reads are not filtered by domain.
-          // A bot reads by its memory mode (multi-bot PR 3).
-          const scope = bot ? botMemoryScope(bot) : domainMemoryScope(effectiveDomain);
-          relevantContext = await loadChatKnowledgeContext({
-            userId,
-            isAdmin: user.is_admin === true,
-            query: message,
-            domainSlug: scope.domainSlug,
-            ...(bot && { includeShared: scope.includeShared, includeNotes: scope.includeNotes, memories: scope.memories }),
-            publicDomain: PUBLIC_DOMAINS.includes(effectiveDomain),
-          });
+          if (effectiveDomain === 'career') {
+            // Same scope as the Control API: published career Knowledge documents only.
+            relevantContext = await loadChatKnowledgeContext({
+              userId,
+              isAdmin: false,
+              query: message,
+              domainSlug: 'career',
+              includeShared: false,
+              includeNotes: false,
+              memories: false,
+              publicDomain: true,
+              documentsOnly: true,
+              sharedUnitScope: true,
+              careerPublishedOnly: true,
+            });
+          } else {
+            // The chat agent has one memory: reads are not filtered by domain.
+            // A bot reads by its memory mode (multi-bot PR 3).
+            const scope = bot ? botMemoryScope(bot) : domainMemoryScope(effectiveDomain);
+            relevantContext = await loadChatKnowledgeContext({
+              userId,
+              isAdmin: user.is_admin === true,
+              query: message,
+              domainSlug: scope.domainSlug,
+              ...(bot && { includeShared: scope.includeShared, includeNotes: scope.includeNotes, memories: scope.memories }),
+              publicDomain: PUBLIC_DOMAINS.includes(effectiveDomain),
+            });
+          }
         } catch (e) {
-          console.log('[ChatRoute] RAG search failed:', e);
+          if (effectiveDomain === 'career') {
+            relevantContext = '';
+            console.warn('[ChatRoute] Career Knowledge search failed; answering without context.');
+          } else {
+            console.log('[ChatRoute] RAG search failed:', e);
+          }
         }
 
         // 9. Build enriched system message
@@ -325,6 +350,7 @@ export async function POST(request: Request): Promise<Response> {
           : [];
         const chatIdentity = bot ? null : await loadChatSoulIdentity(effectiveDomain, federationOffered, listActivePeerLabels);
 
+        const isPublicDomain = PUBLIC_DOMAINS.includes(effectiveDomain);
         const enrichedSystemMessage = buildChatSystemPrompt({
           user,
           locale,
@@ -336,7 +362,7 @@ export async function POST(request: Request): Promise<Response> {
           postContext,
           activeSkill,
           skillContent,
-          relevantContext,
+          ...(isPublicDomain ? { publicKnowledgeContext: relevantContext } : { relevantContext }),
           unitIdentity: bot
             ? botSoulIdentity(bot, await loadUnitProfile(), await listUnitAgents())
             : chatIdentity && managedBots.length > 0
@@ -443,6 +469,9 @@ export async function POST(request: Request): Promise<Response> {
             geminiToken: googleApiKey,
             anthropicToken: anthropicApiKey,
             openaiToken: openaiApiKey,
+            userId,
+            conversationId: convId,
+            domain: effectiveDomain,
           }));
         }
 

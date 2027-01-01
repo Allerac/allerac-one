@@ -1,3 +1,5 @@
+import { observeTraceEvent, saveTrace } from '@/app/lib/v1-traces';
+import { currentReleaseContext, filterToolsByReleasePolicy, formatReleaseRulesBlock, recordMessageRelease, resolveReleaseRuntime } from '@/app/lib/v1-releases';
 import { resolveTimeZone } from '@/app/lib/timezone';
 import { acquireConversationLock, loadPrimaryPromptHistory, scheduleCompaction, type Summarize } from './primary-conversation';
 import { makeSegmentSummarizer } from './segment-summarizer';
@@ -5,6 +7,7 @@ import { botMemoryScope, memoryReadDomain } from '@/app/services/memory/memory-s
 import type { User } from '@/app/services/auth/auth.service';
 import { ChatService } from '@/app/services/database/chat.service';
 import { loadChatKnowledgeContext } from '@/app/services/knowledge/chat-knowledge-context';
+import { REDACTION_UNAVAILABLE_PLACEHOLDER } from '@/app/services/privacy/piino-client';
 import { loadChatSoulIdentity, loadUnitProfile } from '@/federation/unit-profile.repository';
 import type { UnitAgent } from '@/app/services/agent/unit-agents';
 import { botSoulIdentity, explicitBotToolSettings } from '@/app/services/agent/bot-runtime';
@@ -27,6 +30,12 @@ export interface ChatExecutionInput {
   conversationId: string;
   domain: string;
   message: string;
+  /**
+   * Optional override for the user message text persisted to PostgreSQL.
+   * Used when local Ollama answers during a PIIno outage so raw PII is never
+   * stored in 30-day public conversation history.
+   */
+  persistedMessage?: string;
   modelId: string;
   provider: ChatProvider;
   locale: string;
@@ -104,6 +113,7 @@ async function executeChatTurn(
   const emit = (event: Record<string, any>) => {
     if (event.type === 'model_fallback' && typeof event.model === 'string') answeredBy = { id: event.model, fallback: true };
     events.push(event);
+    observeTraceEvent(event);
     input.emit?.(event);
   };
 
@@ -152,9 +162,11 @@ async function executeChatTurn(
     finalMessage += `\n\n[Image URLs: ${imageUrls.join(', ')}]`;
   }
 
-  const messageToSave = processedImages && processedImages.length > 0
-    ? `${finalMessage} [Image attached: ${processedImages.length} file(s)]`
-    : input.message;
+  const messageToSave = input.persistedMessage !== undefined
+    ? input.persistedMessage
+    : processedImages && processedImages.length > 0
+      ? `${finalMessage} [Image attached: ${processedImages.length} file(s)]`
+      : input.message;
   const savedUserMessage = await chatService.saveMessage(input.conversationId, 'user', messageToSave, { userId: input.user.id });
   if (!savedUserMessage.success) {
     throw new ChatMessagePersistenceError('Failed to save user message');
@@ -179,7 +191,13 @@ async function executeChatTurn(
   }
 
   let skillContent = '';
-  if (activeSkill) {
+  // V1 releases: a managed domain answers with its active release (or an admin
+  // preview), never with the skill file content. Null while the flag is off.
+  const releaseRuntime = await resolveReleaseRuntime(input.domain);
+  const releaseInstructions = releaseRuntime ? releaseRuntime.instructions : null;
+  if (releaseRuntime !== null) {
+    skillContent = releaseRuntime.instructions + formatReleaseRulesBlock(releaseRuntime.rules);
+  } else if (activeSkill) {
     try {
       // Public skills get only their reviewed static content. Enrichment can
       // append account-scoped learned memories or documents.
@@ -188,6 +206,34 @@ async function executeChatTurn(
         : await skillsService.getEnrichedSkillContent(activeSkill.id, input.user.id, input.message);
     } catch (error) {
       console.error('[ChatExecution] Skill content failed:', error);
+    }
+  }
+
+  // Career answers public visitors only from its published Knowledge documents.
+  // Runs after the release is resolved so both use the same published revision.
+  let publicKnowledgeContext: string | undefined;
+  if (
+    input.domain === 'career'
+    && releaseRuntime !== null
+    && input.persistedMessage !== REDACTION_UNAVAILABLE_PLACEHOLDER
+  ) {
+    try {
+      publicKnowledgeContext = await loadChatKnowledgeContext({
+        userId: input.user.id,
+        isAdmin: false,
+        query: input.message,
+        domainSlug: 'career',
+        includeShared: false,
+        includeNotes: false,
+        memories: false,
+        publicDomain: true,
+        documentsOnly: true,
+        sharedUnitScope: true,
+        careerPublishedOnly: true,
+      });
+    } catch {
+      console.warn('[ChatExecution] Career Knowledge search failed; answering without context.');
+      publicKnowledgeContext = undefined;
     }
   }
 
@@ -208,15 +254,20 @@ async function executeChatTurn(
     postContext: isPublicDomain ? undefined : input.postContext,
     activeSkill,
     skillContent,
+    releaseInstructions: releaseInstructions !== null,
     relevantContext,
+    ...(input.domain === 'career' ? { publicKnowledgeContext } : {}),
     unitIdentity: bot
       ? botSoulIdentity(bot, await loadUnitProfile(), await listUnitAgents())
       : await loadChatSoulIdentity(input.domain, federationOffered, listActivePeerLabels),
   });
 
-  const activeTools = await resolveChatTools(activeSkill?.id, input.domain, bot
+  const resolvedTools = await resolveChatTools(activeSkill?.id, input.domain, bot
     ? { allowShell: false, allowFederation: false, bot: true, agentToolSettings: botToolSettings, toolPolicy: input.toolPolicy }
     : { allowShell: isShellAllowedFor(input.user), toolPolicy: input.toolPolicy, allowFederation: federationOffered });
+  const activeTools = releaseRuntime !== null
+    ? filterToolsByReleasePolicy(resolvedTools, releaseRuntime.tools)
+    : resolvedTools;
   const conversationMessages: Array<{
     role: string;
     content: string | any[];
@@ -245,6 +296,8 @@ async function executeChatTurn(
     provider: input.provider,
     modelBaseUrl,
     modelId: input.modelId,
+    ...(releaseRuntime?.model?.temperature != null ? { temperature: releaseRuntime.model.temperature } : {}),
+    ...(releaseRuntime?.model?.maxTokens != null ? { maxTokens: releaseRuntime.model.maxTokens } : {}),
     githubToken,
     googleApiKey,
     anthropicApiKey,
@@ -269,6 +322,9 @@ async function executeChatTurn(
     throw new ChatMessagePersistenceError('Failed to save assistant message');
   }
 
+  await recordMessageRelease(input.conversationId, currentReleaseContext()?.releaseId ?? null);
+  await saveTrace(input.conversationId, input.domain, answeredBy.id, input.provider);
+
   if (activeSkill) {
     try {
       await skillsService.completeSkillUsage(input.conversationId, true, undefined, 0);
@@ -285,6 +341,9 @@ async function executeChatTurn(
     geminiToken: googleApiKey,
     anthropicToken: anthropicApiKey,
     openaiToken: openaiApiKey,
+    userId: input.user.id,
+    conversationId: input.conversationId,
+    domain: input.domain,
   }));
 
   return {

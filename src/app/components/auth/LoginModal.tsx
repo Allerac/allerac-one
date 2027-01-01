@@ -36,6 +36,9 @@ export default function LoginModal({
   const [isLoading, setIsLoading] = useState(false);
   const [isMigrating, setIsMigrating] = useState(false);
   const [migrationEmail, setMigrationEmail] = useState('');
+  // Password typed on the login form; the migration step sends it so the
+  // server can check it before replacing the legacy password.
+  const [migrationCurrentPassword, setMigrationCurrentPassword] = useState('');
 
   if (!isOpen) return null;
 
@@ -47,6 +50,7 @@ export default function LoginModal({
     setError('');
     setIsMigrating(false);
     setMigrationEmail('');
+    setMigrationCurrentPassword('');
   };
 
   const switchTab = (tab: Tab) => {
@@ -111,6 +115,7 @@ export default function LoginModal({
       } else if ('needsMigration' in result && result.needsMigration) {
         setIsMigrating(true);
         setMigrationEmail(email);
+        setMigrationCurrentPassword(password);
         setPassword('');
         setConfirmPassword('');
         setError('');
@@ -143,7 +148,7 @@ export default function LoginModal({
 
     try {
       const hashedPassword = await prehashPassword(password);
-      const result = await authActions.migratePassword(migrationEmail, hashedPassword);
+      const result = await authActions.migratePassword(migrationEmail, migrationCurrentPassword, hashedPassword);
 
       if (result.success) {
         onAuthSuccess(result.user);
@@ -286,7 +291,7 @@ export default function LoginModal({
 
             <button
               type="button"
-              onClick={() => { setIsMigrating(false); setPassword(''); setConfirmPassword(''); setError(''); }}
+              onClick={() => { setIsMigrating(false); setPassword(''); setConfirmPassword(''); setError(''); setMigrationCurrentPassword(''); }}
               className={`w-full py-2 px-4 rounded-lg font-medium transition-colors ${
                 isDarkMode
                   ? 'text-gray-400 hover:text-gray-300'

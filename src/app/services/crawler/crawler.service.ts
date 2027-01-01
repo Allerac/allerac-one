@@ -235,7 +235,10 @@ export class CrawlerService {
               item.publishedAt ?? null,item.modifiedAt ?? null,item.retrievedAt]);
           await new DocumentService(new EmbeddingService()).processDocumentContent(createdDocumentId, item.content);
         } else {
-          await new DocumentService(new EmbeddingService()).reprocessDocumentContent(documentId, item.content);
+          // V1 knowledge: a managed domain stores the update in the draft revision; live chunks stay.
+          if (!(await stageCrawlerUpdateInDraft(documentId, item.content))) {
+            await new DocumentService(new EmbeddingService()).reprocessDocumentContent(documentId, item.content);
+          }
           await pool.query(
             `UPDATE crawler_documents SET canonical_url=$3,title=$4,content_hash=$5,content_type=$6,
              language=$7,attribution=$8,source_metadata=$9,published_at=$10,modified_at=$11,retrieved_at=$12,last_seen_at=NOW()
@@ -258,4 +261,27 @@ export class CrawlerService {
       [headerKey, JSON.stringify(response)]);
     return response;
   }
+}
+
+/**
+ * V1 knowledge: stores a crawler update of an existing document as a new
+ * version in the draft revision of a knowledge-managed domain. Returns false
+ * when the flag is off or the domain is not managed, so ingestion stays live.
+ */
+async function stageCrawlerUpdateInDraft(documentId: string, text: string): Promise<boolean> {
+  const knowledge = await import('@/app/lib/v1-knowledge');
+  if (!knowledge.isKnowledgeEnabled()) return false;
+  const doc = (await pool.query('SELECT domain_slug FROM documents WHERE id = $1', [documentId])).rows[0];
+  const domain = doc?.domain_slug as string | undefined;
+  if (!domain || !(await knowledge.isKnowledgeManaged(domain))) return false;
+  const documentService = new DocumentService(new EmbeddingService());
+  const chunks = documentService.splitTextIntoChunks(text);
+  const embeddings = await new EmbeddingService().generateEmbeddingsBatch(chunks.map((chunk) => chunk.content));
+  return knowledge.stageDraftVersion(documentId, domain, chunks.map((chunk, index) => ({
+    chunkIndex: chunk.chunkIndex,
+    content: chunk.content,
+    embedding: `[${embeddings[index].embedding.join(',')}]`,
+    tokenCount: Math.ceil(chunk.content.length / 4),
+    metadata: chunk.metadata,
+  })), 'crawler');
 }

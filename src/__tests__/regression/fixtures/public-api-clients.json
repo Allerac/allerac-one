@@ -1,0 +1,53 @@
+{
+  "_comment": "Request shapes sent by the public website clients, taken from their source code (not from live traffic). Response fields are the ones those clients read.",
+  "openworld": {
+    "source": "Allerac/allerac-openworld frontend/api/function_app.py",
+    "domainSlug": "openworld",
+    "createConversation": {
+      "method": "POST",
+      "path": "/api/v1/conversations",
+      "headers": { "authorization": "Bearer <public key>", "content-type": "application/json" },
+      "body": { "title": "How do I join the beta?", "domainSlug": "openworld" }
+    },
+    "contactHandoff": {
+      "method": "POST",
+      "path": "/api/v1/conversations",
+      "body": { "title": "Contact handoff", "domainSlug": "openworld" }
+    },
+    "sendMessageWithLocale": {
+      "method": "POST",
+      "path": "/api/v1/conversations/{id}/messages",
+      "body": { "message": "How do I join the beta?", "locale": "pt" }
+    },
+    "sendMessageWithoutLocale": {
+      "method": "POST",
+      "path": "/api/v1/conversations/{id}/messages",
+      "body": { "message": "How do I join the beta?" }
+    }
+  },
+  "alleracWeb": {
+    "source": "Allerac/allerac-web src/worker.ts",
+    "domainSlug": "alleracweb",
+    "createConversation": {
+      "method": "POST",
+      "path": "/api/v1/conversations",
+      "headers": { "authorization": "Bearer <public key>", "content-type": "application/json" },
+      "body": { "title": "What does Allerac One do?", "domainSlug": "alleracweb" }
+    },
+    "leadHandoff": {
+      "method": "POST",
+      "path": "/api/v1/conversations",
+      "body": { "title": "Sales handoff summary", "domainSlug": "alleracweb" }
+    },
+    "sendMessage": {
+      "method": "POST",
+      "path": "/api/v1/conversations/{id}/messages",
+      "body": { "message": "What does Allerac One do?", "locale": "es" }
+    }
+  },
+  "clientReads": {
+    "createConversation": ["data.conversation.id"],
+    "sendMessage": ["data.message.content"],
+    "errors": ["error.code", "error.details.retryAfterSeconds"]
+  }
+}

@@ -64,6 +64,36 @@ describe('runChatPipeline', () => {
     expect(emit).toHaveBeenCalledWith({ type: 'token', content: 'hello' });
   });
 
+  test('uses a first answer that asks for no tool instead of generating it again', async () => {
+    chatCompletion.mockResolvedValue({ choices: [{ message: { role: 'assistant', content: 'Olá!' } }] });
+    const emit = jest.fn();
+
+    await expect(runChatPipeline({
+      provider: 'anthropic',
+      modelBaseUrl: 'https://anthropic.example',
+      modelId: 'claude-sonnet-4-6',
+      githubToken: '',
+      googleApiKey: '',
+      anthropicApiKey: 'k',
+      openaiApiKey: '',
+      user,
+      conversationId: 'conv-1',
+      domain: 'openworld',
+      message: 'oi',
+      locale: 'pt',
+      activeSkill: null,
+      activeTools: [{ type: 'function', function: { name: 'search_web', parameters: {} } }],
+      messages: [{ role: 'user', content: 'oi' }],
+      emit,
+      keepalive: jest.fn(),
+    })).resolves.toBe('Olá!');
+
+    expect(chatCompletion).toHaveBeenCalledTimes(1);
+    expect(chatCompletion).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'chat', domain: 'openworld' }));
+    expect(streamChatCompletion).not.toHaveBeenCalled();
+    expect(emit).toHaveBeenCalledWith({ type: 'token', content: 'Olá!' });
+  });
+
   test('never sends tool_choice when there are no tools available (e.g. NO_TOOL_DOMAINS)', async () => {
     // OpenAI rejects the whole request with 'tool_choice is only allowed when tools are
     // specified' if tool_choice is present without tools — regressed for domains with

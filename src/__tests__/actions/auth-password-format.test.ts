@@ -62,7 +62,7 @@ describe('auth actions reject passwords that were not pre-hashed', () => {
   });
 
   it('migratePassword', async () => {
-    const result = await migratePassword('a@example.com', 'password123');
+    const result = await migratePassword('a@example.com', 'legacy-password', 'password123');
     expect(result).toEqual({ success: false, error: expect.stringMatching(/password format/i) });
     expect(mockMigrate).not.toHaveBeenCalled();
   });

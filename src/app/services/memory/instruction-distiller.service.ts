@@ -1,27 +1,14 @@
 import pool from '@/app/clients/db';
 import { domainInstructionsService } from '@/app/services/instructions/domain-instructions.service';
-
-interface DistillerLlmConfig {
-  endpoint: string;
-  apiKey: string;
-  model: string;
-}
+import { llmServiceForKey } from '@/app/services/llm/llm.service';
+import { memoryLlmFromGithubToken, type MemoryLlmConfig } from './memory-llm-config';
 
 interface DistillInput {
   userId: string;
   domainSlug: string;
-  llmConfig: DistillerLlmConfig | string;
+  /** The memory model, or a legacy GitHub token. */
+  llmConfig: MemoryLlmConfig | string;
   sourceSummaryId?: string | null;
-}
-
-function normalizeConfig(config: DistillerLlmConfig | string): DistillerLlmConfig {
-  return typeof config === 'string'
-    ? {
-        endpoint: 'https://models.inference.ai.azure.com/chat/completions',
-        apiKey: config,
-        model: 'gpt-4o',
-      }
-    : config;
 }
 
 function parseInstructions(content: string): string[] {
@@ -66,20 +53,17 @@ export class InstructionDistillerService {
     const memoryContext = memoriesResult.rows.map((memory, index) => (
       `${index + 1}. [importance ${memory.importance_score}; topics ${(memory.key_topics || []).join(', ')}] ${memory.summary}`
     )).join('\n');
-    const config = normalizeConfig(input.llmConfig);
-    const response = await fetch(config.endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.apiKey}`,
-      },
-      body: JSON.stringify({
-        model: config.model,
-        temperature: 0.1,
-        max_tokens: 600,
-        messages: [{
-          role: 'user',
-          content: `Extract only durable standing instructions that should guide future conversations in the "${domainSlug}" domain.
+    const config = typeof input.llmConfig === 'string' ? memoryLlmFromGithubToken(input.llmConfig) : input.llmConfig;
+    const data = await llmServiceForKey(config.provider, config.apiKey).chatCompletion({
+      model: config.model,
+      temperature: 0.1,
+      max_tokens: 600,
+      purpose: 'distill',
+      userId: input.userId,
+      domain: domainSlug,
+      messages: [{
+        role: 'user',
+        content: `Extract only durable standing instructions that should guide future conversations in the "${domainSlug}" domain.
 
 Use explicit corrections, stable preferences, recurring constraints, and enduring personal context. Ignore one-off requests, temporary facts, completed tasks, assistant behavior, and anything already represented in the current instruction document.
 
@@ -91,11 +75,8 @@ ${currentContent || '(empty)'}
 
 RECENT MEMORIES:
 ${memoryContext}`,
-        }],
-      }),
+      }],
     });
-    if (!response.ok) throw new Error(`Instruction distillation failed: ${response.status}`);
-    const data = await response.json();
     const learned = parseInstructions(data.choices?.[0]?.message?.content ?? '');
     if (learned.length === 0) return { updated: false };
     const result = await domainInstructionsService.learn({

@@ -53,7 +53,7 @@ export function resolveJobModel(
       modelProvider: requestedProvider as JobModelProvider,
       modelBaseUrl: requestedProvider === 'ollama'
         ? JOB_OLLAMA_BASE_URL()
-        : configured.baseUrl || (requestedProvider === 'anthropic' ? 'https://api.anthropic.com' : ''),
+        : configured.baseUrl || providerBaseUrl(requestedProvider as JobModelProvider),
     };
   }
   return null;
@@ -66,16 +66,16 @@ export function resolveJobModel(
  */
 export function legacyAutomaticJobModel(credentials: JobModelCredentials): ResolvedJobModel {
   if (credentials.googleApiKey) {
-    return { selectedModel: 'gemini-2.5-flash', modelProvider: 'gemini', modelBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' };
+    return { selectedModel: 'gemini-2.5-flash', modelProvider: 'gemini', modelBaseUrl: providerBaseUrl('gemini') };
   }
   if (credentials.githubToken) {
-    return { selectedModel: 'gpt-4o-mini', modelProvider: 'github', modelBaseUrl: 'https://models.inference.ai.azure.com' };
+    return { selectedModel: 'gpt-4o-mini', modelProvider: 'github', modelBaseUrl: providerBaseUrl('github') };
   }
   if (credentials.anthropicApiKey) {
-    return { selectedModel: 'claude-haiku-4-5-20251001', modelProvider: 'anthropic', modelBaseUrl: 'https://api.anthropic.com' };
+    return { selectedModel: 'claude-haiku-4-5-20251001', modelProvider: 'anthropic', modelBaseUrl: providerBaseUrl('anthropic') };
   }
   if (credentials.openaiApiKey) {
-    return { selectedModel: 'gpt-5.6-luna', modelProvider: 'openai', modelBaseUrl: 'https://api.openai.com/v1' };
+    return { selectedModel: 'gpt-5.6-luna', modelProvider: 'openai', modelBaseUrl: providerBaseUrl('openai') };
   }
   return { selectedModel: 'qwen2.5:3b', modelProvider: 'ollama', modelBaseUrl: JOB_OLLAMA_BASE_URL() };
 }

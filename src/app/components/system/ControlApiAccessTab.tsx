@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { V1ConfirmButton } from '@/app/components/v1/v1-ui';
 
 interface ControlApiKeyDto {
   id: string;
@@ -15,6 +16,9 @@ interface ControlApiKeyDto {
 
 interface ControlApiAccessTabProps {
   isDarkMode: boolean;
+  hideHeader?: boolean;
+  /** V1 screens: confirm Revoke inline instead of the browser confirm dialog. */
+  inlineConfirm?: boolean;
 }
 
 const SCOPE_GROUPS = [
@@ -162,7 +166,7 @@ function formatDate(value: string | null): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
-export default function ControlApiAccessTab({ isDarkMode }: ControlApiAccessTabProps) {
+export default function ControlApiAccessTab({ isDarkMode, hideHeader = false, inlineConfirm = false }: ControlApiAccessTabProps) {
   const [keys, setKeys] = useState<ControlApiKeyDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -262,7 +266,7 @@ export default function ControlApiAccessTab({ isDarkMode }: ControlApiAccessTabP
   };
 
   const revokeKey = async (key: ControlApiKeyDto) => {
-    if (!window.confirm(`Revoke access key “${key.name}”? Connected clients will stop working.`)) {
+    if (!inlineConfirm && !window.confirm(`Revoke access key “${key.name}”? Connected clients will stop working.`)) {
       return;
     }
 
@@ -287,13 +291,15 @@ export default function ControlApiAccessTab({ isDarkMode }: ControlApiAccessTabP
 
   return (
     <div className={`space-y-6 ${text}`}>
-      <div>
-        <h3 className={`text-base font-semibold ${text}`}>Allerac API Access</h3>
-        <p className={`mt-1 text-sm ${muted}`}>
-          Connect devices, applications, CLI clients, and automations to your account.
-          Each key belongs to you and can be revoked independently.
-        </p>
-      </div>
+      {!hideHeader && (
+        <div>
+          <h3 className={`text-base font-semibold ${text}`}>Allerac API Access</h3>
+          <p className={`mt-1 text-sm ${muted}`}>
+            Connect devices, applications, CLI clients, and automations to your account.
+            Each key belongs to you and can be revoked independently.
+          </p>
+        </div>
+      )}
 
       {error && (
         <div className={`rounded-md border p-3 text-sm ${isDarkMode ? 'border-red-500/40 bg-red-900/20 text-red-300' : 'border-red-200 bg-red-50 text-red-700'}`}>
@@ -397,7 +403,7 @@ export default function ControlApiAccessTab({ isDarkMode }: ControlApiAccessTabP
                       onChange={() => toggleScope(scope)}
                     />
                     <span>{label}</span>
-                    <code className="ml-auto text-[10px] opacity-60">{scope}</code>
+                    <code className={`ml-auto text-[10px] ${inlineConfirm ? (isDarkMode ? 'text-gray-300' : 'text-gray-600') : 'opacity-60'}`}>{scope}</code>
                   </label>
                 ))}
               </fieldset>
@@ -441,13 +447,22 @@ export default function ControlApiAccessTab({ isDarkMode }: ControlApiAccessTabP
                     <p className={`text-sm font-semibold ${text}`}>{key.name}</p>
                     <code className={`text-xs ${muted}`}>{key.prefix}…</code>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void revokeKey(key)}
-                    className={`text-xs font-medium ${isDarkMode ? 'text-red-400 hover:text-red-300' : 'text-red-600 hover:text-red-700'}`}
-                  >
-                    Revoke
-                  </button>
+                  {inlineConfirm ? (
+                    <V1ConfirmButton
+                      label="Revoke"
+                      confirmPrompt={`Revoke access key “${key.name}”? Connected clients will stop working.`}
+                      confirmLabel="Revoke"
+                      onConfirm={() => revokeKey(key)}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void revokeKey(key)}
+                      className={`text-xs font-medium ${isDarkMode ? 'text-red-400 hover:text-red-300' : 'text-red-600 hover:text-red-700'}`}
+                    >
+                      Revoke
+                    </button>
+                  )}
                 </div>
                 <div className={`mt-2 grid gap-1 text-xs sm:grid-cols-3 ${muted}`}>
                   <span>Created: {formatDate(key.createdAt)}</span>

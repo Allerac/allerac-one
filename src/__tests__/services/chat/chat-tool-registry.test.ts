@@ -9,7 +9,7 @@ jest.mock('@/app/services/agent/agent-tool-settings.repository', () => ({
 }));
 
 import { skillsService } from '@/app/services/skills/skills.service';
-import { resolveChatTools } from '@/app/services/chat/chat-tool-registry';
+import { PUBLIC_DOMAIN_FORBIDDEN_TOOL_NAMES, isToolForbiddenInDomain, resolveChatTools } from '@/app/services/chat/chat-tool-registry';
 
 const mockedGetSkillTools = jest.mocked(skillsService.getSkillTools);
 
@@ -81,6 +81,24 @@ describe('resolveChatTools', () => {
 
     expect(tools).toEqual([]);
     expect(mockedGetSkillTools).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['missing skill', null, []],
+    ['no skill tools', 'career-skill', []],
+    ['explicit tool assignments', 'career-skill', ['create_ticket', 'create_memory', 'learn_instruction', 'schedule_task', 'save_note', 'execute_shell', 'search_web']],
+  ] as [string, string | null, string[]][])('gives career exactly zero tools with %s', async (_label, skillId, assigned) => {
+    mockedGetSkillTools.mockResolvedValue(assigned);
+    const tools = await resolveChatTools(skillId, 'career', { allowShell: true, allowFederation: true, allowManager: true });
+    expect(tools).toEqual([]);
+    expect(mockedGetSkillTools).not.toHaveBeenCalled();
+  });
+
+  test('career keeps the forbidden-tool backstop', () => {
+    expect(PUBLIC_DOMAIN_FORBIDDEN_TOOL_NAMES).toEqual(expect.arrayContaining(['execute_shell', 'edit_file', 'github_create_pr', 'read_logs']));
+    for (const tool of PUBLIC_DOMAIN_FORBIDDEN_TOOL_NAMES) {
+      expect(isToolForbiddenInDomain(tool, 'career')).toBe(true);
+    }
   });
 
   test('omits executor-backed tools unless shell access is explicitly allowed', async () => {

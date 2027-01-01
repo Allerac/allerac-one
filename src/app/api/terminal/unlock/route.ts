@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { authenticationErrorResponse, ForbiddenError, requireCurrentUser } from '@/app/lib/auth-session';
+import { isPrivateOrMisconfigured } from '@/app/lib/v2-private-units';
 import { availableTerminalProviders } from '@/app/lib/unit-terminal';
-import { acquireOperationLimit } from '@/app/lib/operation-limiter';
+import { acquireOperationLimitAsync } from '@/app/lib/operation-limiter';
 import { isPrehashedPassword } from '@/app/lib/password-prehash';
 import {
   checkTerminalUnlock, currentSessionToken, grantTerminalUnlock, revokeTerminalUnlock, TERMINAL_RECENT_SIGN_IN_MS,
@@ -19,6 +20,7 @@ const failure = (code: string, error: string, status: number, headers: Record<st
 async function handle(request: Request) {
   try {
     const user = await requireCurrentUser();
+    if (isPrivateOrMisconfigured() && !user.is_admin) throw new ForbiddenError('Terminal is not available for members in private mode');
     if ((await availableTerminalProviders(user)).length === 0) throw new ForbiddenError('Terminal access is not enabled for this user');
     const token = await currentSessionToken();
     if (!token) return failure('reauth_required', 'Recent sign-in required', 401);
@@ -39,7 +41,7 @@ async function handle(request: Request) {
     try { body = unlockSchema.safeParse(JSON.parse(text || '{}')); } catch { return failure('invalid_request', 'Invalid request', 400); }
     if (!body.success || (body.data.password !== undefined && !isPrehashedPassword(body.data.password))) return failure('invalid_request', 'Invalid request', 400);
 
-    const limit = acquireOperationLimit('terminal-unlock', user.id);
+    const limit = await acquireOperationLimitAsync('terminal-unlock', user.id);
     if (!limit.allowed) return failure('rate_limited', 'Too many attempts. Try again later.', 429, limit.headers);
     try {
       const auth = new AuthService();

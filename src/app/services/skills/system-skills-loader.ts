@@ -1,3 +1,4 @@
+import { isManagedDomain } from '@/app/lib/v1-releases';
 /**
  * SystemSkillsLoader
  *
@@ -64,6 +65,12 @@ export async function syncSystemSkills(): Promise<void> {
 
       if (!meta.name || !meta.display_name || !meta.description) {
         console.warn(`[SystemSkills] Skipping ${file}: missing required frontmatter fields`);
+        continue;
+      }
+
+      // V1 releases: a managed domain's skill file is only a seed; never overwrite it.
+      if (meta.domain && await isManagedDomain(meta.domain)) {
+        console.log(`[SystemSkills] Skipping ${file}: domain ${meta.domain} is managed by a published release`);
         continue;
       }
 

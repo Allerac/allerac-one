@@ -1,4 +1,5 @@
 import { dataPageLinkForTool } from '@/lib/legacy-domains';
+import { formatWebSearchToolResult } from './prompt-delimiters';
 import type { User } from '@/app/services/auth/auth.service';
 import { LLMService } from '@/app/services/llm/llm.service';
 import type { Skill } from '@/app/services/skills/skills.service';
@@ -17,6 +18,15 @@ import type { ChatProvider } from './chat-request-parser';
 import { MODELS } from '@/app/services/llm/models';
 import { providerBaseUrl } from '@/app/services/llm/provider-credentials';
 import { EMPTY_REPLY_MESSAGE } from './empty-reply';
+import {
+  FALLBACK_ALLOWED_TOOL_NAMES,
+  FALLBACK_SYSTEM_NOTE,
+  alertBudgetMode,
+  fallbackAllowedHere,
+  fallbackModelId as budgetFallbackModelId,
+  isMonthlySpendError,
+  setBudgetMode,
+} from '@/app/lib/v1-budget';
 
 /** Tool-call rounds per turn before the model is made to answer with what it has. */
 export const MAX_TOOL_ROUNDS = 8;
@@ -120,6 +130,44 @@ export async function runChatPipeline(input: RunChatPipelineInput): Promise<stri
     openaiToken: input.openaiApiKey,
   });
   let fallbackActivated = false;
+  // V1 budget fallback: once the monthly budget is reached on the public API
+  // path, the rest of the turn runs on the shared local Ollama model.
+  let budgetFallback = false;
+  const activateBudgetFallback = (error: unknown): boolean => {
+    if (!isMonthlySpendError(error) || !fallbackAllowedHere() || budgetFallback) return false;
+    const modelId = budgetFallbackModelId();
+    if (!modelId) return false;
+    budgetFallback = true;
+    fallbackActivated = true;
+    const failedModelId = activeModelId;
+    activeModelId = modelId;
+    llmService = new LLMService('ollama', providerBaseUrl('ollama'), {});
+    // RAG-only: keep knowledge retrieval, drop every other tool.
+    input.activeTools = input.activeTools.filter(
+      tool => FALLBACK_ALLOWED_TOOL_NAMES.has(tool?.function?.name),
+    );
+    for (const name of [...allowedToolNames]) {
+      if (!FALLBACK_ALLOWED_TOOL_NAMES.has(name)) allowedToolNames.delete(name);
+    }
+    input.messages = [
+      ...input.messages,
+      { role: 'system', content: FALLBACK_SYSTEM_NOTE },
+    ];
+    setBudgetMode('fallback');
+    void alertBudgetMode(input.domain ?? 'unknown', 'fallback');
+    logChatEvent('model_fallback', { from: failedModelId, to: modelId, provider: 'ollama', reason: 'monthly_budget' });
+    input.emit({
+      type: 'model_fallback',
+      model: modelId,
+      name: modelId,
+      provider: 'ollama',
+      local: true,
+      failedModel: failedModelId,
+      reason: 'monthly_budget',
+    });
+    return true;
+  };
+  const budgetMaxTokens = (requested: number) => (budgetFallback ? Math.min(requested, 400) : requested);
   const activateFallback = () => {
     const fallback = input.fallbackModelId
       ? MODELS.find(model => model.id === input.fallbackModelId)
@@ -151,12 +199,27 @@ export async function runChatPipeline(input: RunChatPipelineInput): Promise<stri
     });
     return true;
   };
-  const complete = async (request: Parameters<LLMService['chatCompletion']>[0]) => {
+  type ChatRequest = Omit<Parameters<LLMService['chatCompletion']>[0], 'purpose' | 'domain'>;
+  const complete = async (request: ChatRequest) => {
     try {
-      return await llmService.chatCompletion({ ...request, model: activeModelId });
+      return await llmService.chatCompletion({ ...request, model: activeModelId, purpose: 'chat', domain: input.domain });
     } catch (error) {
+      if (activateBudgetFallback(error)) {
+        return llmService.chatCompletion({
+          ...request,
+          messages: input.messages,
+          max_tokens: budgetMaxTokens(request.max_tokens ?? input.maxTokens ?? 2000),
+          // The request was built before the fallback: keep retrieval tools only.
+          ...('tools' in request
+            ? (input.activeTools.length > 0 ? { tools: input.activeTools, tool_choice: undefined } : { tools: undefined, tool_choice: undefined })
+            : {}),
+          model: activeModelId,
+          purpose: 'chat',
+          domain: input.domain,
+        });
+      }
       if (!activateFallback()) throw error;
-      return llmService.chatCompletion({ ...request, model: activeModelId });
+      return llmService.chatCompletion({ ...request, model: activeModelId, purpose: 'chat', domain: input.domain });
     }
   };
   // Only force a tool the model was actually offered (e.g. execute_shell is
@@ -271,7 +334,9 @@ export async function runChatPipeline(input: RunChatPipelineInput): Promise<stri
         input.messages.push({
           role: 'tool',
           tool_call_id: toolCallId,
-          content: JSON.stringify(toolResult),
+          content: toolName === 'search_web'
+            ? formatWebSearchToolResult(toolResult)
+            : JSON.stringify(toolResult),
         });
       } catch (error: any) {
         logChatEvent('tool_call', {
@@ -300,14 +365,17 @@ export async function runChatPipeline(input: RunChatPipelineInput): Promise<stri
     assistantMessage = data.choices[0].message;
   }
 
-  // After tools ran, the model's last message usually already holds the answer:
-  // use it rather than asking again (a second call could come back empty).
-  const toolLoopText = toolRounds > 0 && !((assistantMessage.tool_calls?.length ?? 0) > 0)
+  // When the model's last message asks for no tool, it already holds the
+  // answer, with or without a tool round before it: use it rather than asking
+  // again. Asking again paid for the whole answer twice and made the person
+  // wait for both calls; it could also come back empty. Only an empty text
+  // falls through to the streamed call below.
+  const answerText = !((assistantMessage.tool_calls?.length ?? 0) > 0)
     ? messageText(assistantMessage.content)
     : '';
-  if (toolLoopText.trim()) {
-    input.emit({ type: 'token', content: toolLoopText });
-    return toolLoopText;
+  if (answerText.trim()) {
+    input.emit({ type: 'token', content: answerText });
+    return answerText;
   }
 
   // Final answer. Once tools ran, keep the same tool list (some providers reject
@@ -325,17 +393,23 @@ export async function runChatPipeline(input: RunChatPipelineInput): Promise<stri
         messages: input.messages,
         model: activeModelId,
         temperature: input.temperature ?? 0.7,
-        max_tokens: input.maxTokens ?? 2000,
-        ...finalToolOptions,
+        max_tokens: budgetMaxTokens(input.maxTokens ?? 2000),
+        ...(budgetFallback
+          ? (input.activeTools.length > 0 ? { tools: input.activeTools } : {})
+          : finalToolOptions),
+        purpose: 'chat',
         userId: input.user.id,
         conversationId: input.conversationId,
+        domain: input.domain,
       })) {
         fullContent += token;
         input.emit({ type: 'token', content: token });
       }
       break;
     } catch (error) {
-      if (fullContent || !activateFallback()) throw error;
+      if (fullContent) throw error;
+      if (activateBudgetFallback(error)) continue;
+      if (!activateFallback()) throw error;
     }
   }
 

@@ -18,6 +18,7 @@ import {
   type UnitBackup,
   type UnitContainer,
   type UnitRole,
+  type UnitSpend,
   type UnitStatus,
   type UnitsInventoryUnavailableReason,
 } from '@/app/lib/units-inventory';
@@ -56,6 +57,8 @@ export interface UnitsApiUnit {
   /** null when there is no snapshot for this row. */
   containers: UnitContainersSummary | null;
   lastBackup: UnitBackup | null;
+  /** LLM spend from the snapshot; null when there is none for this row. */
+  spend: UnitSpend | null;
 }
 
 export interface UnitsApiData {
@@ -110,6 +113,9 @@ function fromInventory(unit: InventoryUnit): UnitsApiUnit {
     reachability: reachabilityOf(unit),
     containers: summarize(unit.containers),
     lastBackup: unit.lastBackup ? { ...unit.lastBackup } : null,
+    spend: unit.spend
+      ? { ...unit.spend, providers: unit.spend.providers.map((p) => ({ ...p })) }
+      : null,
   };
 }
 
@@ -131,6 +137,7 @@ function mainFromBuildInfo(version: UnitVersion, env: Record<string, string | un
     reachability: 'unknown',
     containers: null,
     lastBackup: null,
+    spend: null,
   };
 }
 

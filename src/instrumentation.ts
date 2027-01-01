@@ -10,6 +10,10 @@ export async function register() {
     const { syncSystemSkills } = await import('./app/services/skills/system-skills-loader');
     await syncSystemSkills();
 
+    // V2.1: unpublished internal Control Plane Bridge listener (flag-gated).
+    const { startControlPlaneBridgeServer } = await import('./app/lib/control-plane-bridge-server');
+    startControlPlaneBridgeServer();
+
     // DISABLE_BACKGROUND_WORKERS (legacy) disables both the in-app agent runner and
     // the scheduler logger. DISABLE_AGENT_RUNNER disables only the runner — set by
     // docker-compose on `app` now that the runner lives in the agent-worker container.
@@ -45,6 +49,14 @@ export async function register() {
       // Control Tower heartbeat: liveness and status of paired Units (federation P4d).
       const { startControlTowerHeartbeat } = await import('./federation/control-tower.heartbeat');
       void startControlTowerHeartbeat();
+
+      // V1: daily 30-day purge of public conversations (flag-gated).
+      const { startConversationPurge } = await import('./app/lib/v1-traces');
+      startConversationPurge();
+
+      // V1: local re-index jobs for knowledge (flag-gated).
+      const { startReindexWorker } = await import('./app/lib/v1-knowledge');
+      startReindexWorker();
     }
   }
 }

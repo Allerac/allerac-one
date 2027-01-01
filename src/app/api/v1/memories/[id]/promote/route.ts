@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { z } from 'zod';
 import { PromoteMemoryError, PromoteMemoryService } from '@/app/services/knowledge/promote-memory.service';
 import { NoteMoveError } from '@/app/services/notes/note-pages.service';
@@ -21,6 +22,8 @@ interface RouteContext {
  * (API keys), notes domain access, and access to the memory's own domain.
  */
 export async function POST(request: Request, { params }: RouteContext): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const user = await requireApiDomainUser('notes:write', 'notes', request);
     await requireApiUser('memory:read', request);

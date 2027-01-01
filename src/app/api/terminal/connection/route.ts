@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { requireCurrentUser, authenticationErrorResponse, ForbiddenError } from '@/app/lib/auth-session';
+import { isPrivateOrMisconfigured } from '@/app/lib/v2-private-units';
 import { countOtherTerminalUsers, isTerminalConfigured, terminalConfiguration } from '@/app/lib/unit-terminal';
 import { requireTerminalUnlock, terminalReauthResponse } from '@/app/lib/terminal-unlock';
 import { isTerminalProvider } from '@/app/terminal/providers';
@@ -32,6 +33,7 @@ function actingAs(key: ManagedTerminalKey, userId: string) {
 async function handle(request: Request) {
   try {
     const user = await requireCurrentUser();
+    if (isPrivateOrMisconfigured() && !user.is_admin) throw new ForbiddenError('Terminal is not available for members in private mode');
     const provider = new URL(request.url).searchParams.get('provider');
     if (!isTerminalProvider(provider)) return failure('unknown_provider', 'Unknown terminal provider', 400);
     if (!user.is_admin) throw new ForbiddenError('Only admins configure the terminal API connection');

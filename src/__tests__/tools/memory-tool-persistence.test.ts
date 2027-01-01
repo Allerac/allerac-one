@@ -75,6 +75,13 @@ function fakeQuery(sql: string, params: unknown[] = []) {
   throw new Error(`Unexpected query in test: ${text.slice(0, 80)}`);
 }
 
+// LLM calls record metrics through the DB; keep those queries out of this test's DB mock.
+jest.mock('@/app/services/infrastructure/metrics.service', () => ({
+  MetricsService: jest.fn().mockImplementation(() => ({
+    logApiCall: jest.fn().mockResolvedValue(undefined),
+    logTokenUsage: jest.fn().mockResolvedValue(undefined),
+  })),
+}));
 jest.mock('@/app/clients/db', () => ({
   __esModule: true,
   default: { query: jest.fn((sql: string, params?: unknown[]) => fakeQuery(sql, params)) },
@@ -152,7 +159,7 @@ describe('create_memory persistence', () => {
     await tools.create_memory({ content: 'Gian uses VS Code' });
 
     const service = new ConversationMemoryService(
-      { endpoint: 'http://llm.test', apiKey: 'k', model: 'm' },
+      { provider: 'github', apiKey: 'k', model: 'm' },
       'chat',
     );
     expect(await service.shouldSummarizeConversation('conv-1', user.id)).toBe(true);

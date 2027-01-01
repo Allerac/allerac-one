@@ -6,6 +6,7 @@
  */
 
 import { acquireConversationLock, isPrimaryConversation, loadPrimaryPromptHistory, scheduleCompaction } from './primary-conversation';
+import { formatWebSearchToolResult, wrapRetrievedKnowledge } from './prompt-delimiters';
 import { makeSegmentSummarizer } from './segment-summarizer';
 import { EMPTY_REPLY_MESSAGE } from './empty-reply';
 import { LLMService } from '../llm/llm.service';
@@ -98,6 +99,9 @@ export async function handleChatMessage(
     geminiToken: config.geminiToken,
     anthropicToken: config.anthropicToken,
     openaiToken: config.openaiToken,
+    userId: config.userId,
+    conversationId,
+    domain: config.domainSlug ?? 'chat',
   }));
   return result;
 }
@@ -244,7 +248,7 @@ async function handleChatTurn(
   }
 
   if (relevantContext && !relevantContext.includes('No relevant documents found')) {
-    enrichedSystemMessage += '\n\n' + relevantContext;
+    enrichedSystemMessage += '\n\n' + wrapRetrievedKnowledge(relevantContext);
   }
 
   // Inject user-scoped workspace path so the AI always writes to the right directory
@@ -330,6 +334,7 @@ async function handleChatTurn(
       ? { type: 'function', function: { name: 'search_web' } }
       : modelProvider !== 'gemini' ? 'auto' : undefined;
 
+  const attribution = { purpose: 'chat' as const, userId, conversationId: convId, domain: domainSlug ?? 'chat' };
   let data = await llmService.chatCompletion({
     messages: conversationMessages,
     model: selectedModel,
@@ -337,6 +342,7 @@ async function handleChatTurn(
     max_tokens: 2000,
     tools: activeTools,
     ...(initialToolChoice !== undefined && { tool_choice: initialToolChoice }),
+    ...attribution,
   });
 
   let assistantMessage = data.choices[0].message;
@@ -438,7 +444,9 @@ async function handleChatTurn(
         conversationMessages.push({
           role: 'tool',
           tool_call_id: toolCallId,
-          content: JSON.stringify(toolResult),
+          content: toolName === 'search_web'
+            ? formatWebSearchToolResult(toolResult)
+            : JSON.stringify(toolResult),
         });
       } catch (error: any) {
         console.error(`[ChatHandler] Tool error for ${toolName}:`, error);
@@ -457,6 +465,7 @@ async function handleChatTurn(
       max_tokens: 2000,
       tools: activeTools,
       ...(modelProvider !== 'gemini' && { tool_choice: 'auto' }),
+      ...attribution,
     });
     assistantMessage = data.choices[0].message;
   }

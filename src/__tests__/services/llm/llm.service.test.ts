@@ -37,6 +37,7 @@ describe('LLMService Anthropic content conversion', () => {
     });
 
     await service.chatCompletion({
+      purpose: 'chat',
       model: 'claude-haiku-4-5-20251001',
       messages: [{
         role: 'user',
@@ -64,6 +65,7 @@ describe('LLMService Anthropic content conversion', () => {
     });
 
     await service.chatCompletion({
+      purpose: 'chat',
       model: 'claude-haiku-4-5-20251001',
       messages: [{
         role: 'user',
@@ -90,6 +92,7 @@ describe('LLMService Anthropic content conversion', () => {
 
     const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB';
     await service.chatCompletion({
+      purpose: 'chat',
       model: 'claude-haiku-4-5-20251001',
       messages: [{
         role: 'user',

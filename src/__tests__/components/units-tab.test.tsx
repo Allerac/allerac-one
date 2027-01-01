@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import UnitsTab, { formatAge, formatVersion, REFRESH_MS } from '@/app/logs/UnitsTab';
+import UnitsTab, { formatAge, formatUsd, formatVersion, REFRESH_MS, spendTotals } from '@/app/logs/UnitsTab';
 import LogsClient from '@/app/logs/LogsClient';
 import fixture from '../fixtures/units-inventory-edinburgh.json';
 
@@ -28,6 +28,7 @@ function apiData(overrides: Json = {}): Json {
         items: containers,
       },
       lastBackup: u.lastBackup,
+      spend: null,
     };
   });
   return {
@@ -120,6 +121,47 @@ describe('UnitsTab', () => {
     expect(panel).toHaveTextContent('running · healthy');
     fireEvent.click(screen.getByRole('button', { name: 'openworld containers' }));
     expect(screen.queryByTestId('unit-containers-openworld')).not.toBeInTheDocument();
+  });
+
+  it('shows each unit\'s LLM spend, the total of all units and the providers of an expanded unit', async () => {
+    const data = apiData();
+    const units = data.units as Json[];
+    units[0].spend = {
+      last24hUsd: 0.035908, monthUsd: 1.25, monthRequests: 42,
+      providers: [
+        { provider: 'anthropic', monthUsd: 1.2, monthRequests: 30 },
+        { provider: 'ollama', monthUsd: 0, monthRequests: 12 },
+      ],
+    };
+    units[1].spend = { last24hUsd: 0, monthUsd: 0.266, monthRequests: 75, providers: [] };
+    fetchMock.mockReturnValue(respond(200, { data }));
+    render(<UnitsTab />);
+
+    const total = await screen.findByTestId('units-spend-total');
+    expect(total).toHaveTextContent('$1.52 this month');
+    expect(total).toHaveTextContent('$0.0359 last 24 h');
+    expect(total).toHaveTextContent('(2 of 4 units reporting)');
+
+    expect(screen.getByTestId('unit-spend-allerac')).toHaveTextContent('$1.25 month');
+    expect(screen.getByTestId('unit-spend-allerac')).toHaveTextContent('$0.0359 last 24 h');
+    expect(screen.getByTestId('unit-spend-openworld')).toHaveTextContent('$0.2660 month');
+    expect(screen.queryByTestId('unit-spend-web')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'allerac containers' }));
+    const providers = screen.getByTestId('unit-spend-providers-allerac');
+    expect(providers).toHaveTextContent('LLM spend this month (42 calls)');
+    expect(providers).toHaveTextContent('anthropic $1.20 · 30');
+    expect(providers).toHaveTextContent('ollama $0.00 · 12');
+    fireEvent.click(screen.getByRole('button', { name: 'openworld containers' }));
+    expect(screen.getByTestId('unit-spend-providers-openworld')).toHaveTextContent('none');
+  });
+
+  it('shows no spend total when no unit reports spend', async () => {
+    fetchMock.mockReturnValue(respond(200, { data: apiData() }));
+    render(<UnitsTab />);
+    await screen.findByTestId('unit-row-allerac');
+    expect(screen.queryByTestId('units-spend-total')).not.toBeInTheDocument();
+    expect(screen.queryByTestId(/^unit-spend-/)).not.toBeInTheDocument();
   });
 
   it('says so when a row has no container data', async () => {
@@ -263,6 +305,19 @@ describe('format helpers', () => {
     expect(v('unreleased', 'unknown')).toBe('unreleased');
     expect(v('unknown', 'f9066ab')).toBe('f9066ab');
     expect(v(null, null)).toBe('—');
+  });
+  it('formats USD: cents from a dollar up, four decimals below', () => {
+    expect(formatUsd(0)).toBe('$0.00');
+    expect(formatUsd(0.0004)).toBe('<$0.001');
+    expect(formatUsd(0.266)).toBe('$0.2660');
+    expect(formatUsd(1.25)).toBe('$1.25');
+    expect(formatUsd(1234.567)).toBe('$1234.57');
+  });
+  it('sums the spend of the units that report it', () => {
+    const spend = (last24hUsd: number, monthUsd: number) => ({ spend: { last24hUsd, monthUsd, monthRequests: 1, providers: [] } });
+    expect(spendTotals([spend(0.5, 2), { spend: null }, spend(0.25, 1)]))
+      .toEqual({ last24hUsd: 0.75, monthUsd: 3, reporting: 2, total: 3 });
+    expect(spendTotals([])).toEqual({ last24hUsd: 0, monthUsd: 0, reporting: 0, total: 0 });
   });
 });
 

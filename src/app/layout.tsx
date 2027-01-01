@@ -4,6 +4,9 @@ import { NextIntlClientProvider } from "next-intl";
 import { getLocale, getMessages } from "next-intl/server";
 import GlobalShell from "./components/layout/GlobalShell";
 import { getCurrentUser } from "./actions/auth";
+import { isV1UiEnabled } from "@/app/lib/v1-ui";
+import { loadV1DesktopData } from "@/app/lib/v1-desktop";
+import V1AdminFrame from "./components/v1/V1AdminFrame";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -43,6 +46,9 @@ export default async function RootLayout({
   let user = null;
   try { user = await getCurrentUser(); } catch {}
 
+  // V1 admin UI (flag ALLERAC_V1_UI_ENABLED): the taskbar on every admin page.
+  const v1Frame = isV1UiEnabled() && user?.is_admin ? await loadV1DesktopData() : null;
+
   return (
     <html lang={locale}>
       <body
@@ -50,7 +56,7 @@ export default async function RootLayout({
       >
         <NextIntlClientProvider messages={messages}>
           <GlobalShell user={user}>
-            {children}
+            {v1Frame ? <V1AdminFrame data={v1Frame}>{children}</V1AdminFrame> : children}
           </GlobalShell>
         </NextIntlClientProvider>
       </body>

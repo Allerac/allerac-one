@@ -1,10 +1,42 @@
 import type { NextConfig } from "next";
 import createNextIntlPlugin from 'next-intl/plugin';
+import { getSecurityHeaders } from './src/app/lib/security-headers';
 
 const withNextIntl = createNextIntlPlugin('./src/i18n/request.ts');
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  async headers() {
+    return [
+      {
+        source: '/:path*',
+        headers: getSecurityHeaders(),
+      },
+      {
+        source: '/join/private',
+        headers: [
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'Cache-Control', value: 'no-store' },
+        ],
+      },
+      {
+        // Placed after the global rule so it overrides the default Referrer-Policy.
+        source: '/api/v1/private/invites/:path*',
+        headers: [
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'Cache-Control', value: 'no-store' },
+        ],
+      },
+      {
+        // Prevent invite/reset links returned by admin member endpoints from being cached or leaked.
+        source: '/api/v1/private/members/:path*',
+        headers: [
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'Cache-Control', value: 'no-store' },
+        ],
+      },
+    ];
+  },
   reactCompiler: true,
   // Skip type-checking and linting during Docker build — these run in dev/CI, not prod builds
   typescript: { ignoreBuildErrors: true },

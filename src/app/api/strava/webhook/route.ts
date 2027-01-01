@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import pool from '@/app/clients/db';
 import { StravaSyncService, logicalStravaActivityId } from '@/app/services/strava/strava-sync.service';
 
@@ -6,6 +7,8 @@ function verifyToken() {
 }
 
 export async function GET(request: Request) {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   const params = new URL(request.url).searchParams;
   const challenge = params.get('hub.challenge');
   if (!challenge || params.get('hub.mode') !== 'subscribe' || !verifyToken()
@@ -36,6 +39,8 @@ async function processEvent(eventId: number, userId: string, event: any) {
 }
 
 export async function POST(request: Request) {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   let event: any;
   try { event = await request.json(); } catch { return Response.json({ error: 'invalid_json' }, { status: 400 }); }
   if (!event || !Number.isFinite(event.owner_id) || !Number.isFinite(event.object_id)

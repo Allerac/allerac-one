@@ -1,4 +1,5 @@
 import { LLMService } from '../llm/llm.service';
+import { formatWebSearchToolResult } from '@/app/services/chat/prompt-delimiters';
 import { SearchWebTool } from '../../tools/search-web.tool';
 import { ShellTool } from '../../tools/shell.tool';
 import { buildGithubTools } from '../../tools/github.tool';
@@ -105,6 +106,7 @@ export class WorkerService {
       const toolCallHistory: string[] = [];
       const toolResults: string[] = [];
 
+      const attribution = { purpose: 'agent' as const, userId, domain: config.domainSlug ?? null };
       let response = await llmService.chatCompletion({
         model: selectedModel,
         messages,
@@ -112,6 +114,7 @@ export class WorkerService {
         max_tokens: 4000,
         tools: availableTools,
         tool_choice: 'auto',
+        ...attribution,
       });
 
       let assistantMessage = response.choices[0].message;
@@ -204,7 +207,9 @@ export class WorkerService {
             messages.push({
               role: 'tool',
               tool_call_id: toolCallId,
-              content: JSON.stringify(toolResult),
+              content: toolName === 'search_web'
+                ? formatWebSearchToolResult(toolResult)
+                : JSON.stringify(toolResult),
             });
           } catch (error: any) {
             console.error(`[Worker] Tool ${toolName} failed:`, error.message);
@@ -229,6 +234,7 @@ export class WorkerService {
           max_tokens: 4000,
           tools: availableTools,
           tool_choice: 'auto',
+          ...attribution,
         });
 
         assistantMessage = response.choices[0].message;

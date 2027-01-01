@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { flagOn } from '@/federation/capabilities';
 import { grantsService } from '@/federation/grants.instance';
 import { peerRepository } from '@/federation/peer.repository';
@@ -14,6 +15,8 @@ export const dynamic = 'force-dynamic';
  * plus the federation:status:read scope on the peer's key.
  */
 export async function GET(request: Request): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const caller = await requireApiPrincipal('federation:status:read', request);
     if (caller.type !== 'service') return apiError('forbidden', 'Forbidden', 403);

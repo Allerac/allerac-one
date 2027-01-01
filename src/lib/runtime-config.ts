@@ -1,4 +1,5 @@
 import { isExecutorEnabled } from './executor-enabled';
+import { assertPrivateUnitConfig } from '@/app/lib/v2-private-units';
 
 const APP_REQUIRED_SECRETS = [
   'ENCRYPTION_KEY',
@@ -28,6 +29,7 @@ export const ALLERAC_PROFILES = {
   openworld: ['openworld'],
   alleracweb: ['alleracweb'],
   academy: ['academy'],
+  career: ['career'],
 } as const satisfies Record<string, '*' | readonly string[]>;
 
 export type AlleracProfile = keyof typeof ALLERAC_PROFILES;
@@ -107,6 +109,12 @@ function collectConfigErrors(
   if (isExecutorEnabled(env) && !env.EXECUTOR_URL?.trim()) errors.push('EXECUTOR_URL is required');
 
   errors.push(...collectModuleErrors(env));
+
+  try {
+    assertPrivateUnitConfig(env);
+  } catch (err) {
+    errors.push(err instanceof Error ? err.message : String(err));
+  }
 
   return errors;
 }

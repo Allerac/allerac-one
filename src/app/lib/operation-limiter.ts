@@ -1,6 +1,20 @@
+import {
+  acquireRedisRateLimit,
+  resetRedisRateLimit,
+} from './redis-rate-limit-store';
+
 export type ExpensiveOperation =
   | 'chat'
   | 'public-chat'
+  | 'public-chat-ip'
+  | 'conversation-create'
+  | 'conversation-create-ip'
+  | 'auth-login'
+  | 'auth-migrate'
+  | 'private-invite'
+  | 'private-invite-ip'
+  | 'private-knowledge-upload'
+  | 'private-member-admin'
   | 'benchmark'
   | 'image-edit'
   | 'model-download'
@@ -18,10 +32,30 @@ interface OperationLimit {
 interface LimiterEntry {
   active: number;
   requests: number[];
+  windowMs: number;
+}
+
+/**
+ * Limiter entries are kept in separate bounded maps per category so that a
+ * flood of distinct client IPs can only evict other IP entries, never active
+ * authentication or per-key/per-user entries.
+ */
+type LimiterCategory = 'auth' | 'ip' | 'general';
+
+interface CategoryStore {
+  entries: Map<string, LimiterEntry>;
+  writesSinceSweep: number;
 }
 
 interface LimiterStore {
-  entries: Map<string, LimiterEntry>;
+  categories: Record<LimiterCategory, CategoryStore>;
+}
+
+/** Legacy shape kept on globalThis by earlier builds (single shared map). */
+interface LegacyLimiterStore {
+  entries?: Map<string, LimiterEntry>;
+  writesSinceSweep?: number;
+  categories?: Partial<Record<LimiterCategory, CategoryStore>>;
 }
 
 export interface OperationLease {
@@ -42,15 +76,99 @@ export type OperationLimitResult =
     };
 
 declare global {
-  var __alleracOperationLimiterStore: LimiterStore | undefined;
+  var __alleracOperationLimiterStore: (LimiterStore & LegacyLimiterStore) | undefined;
 }
 
-const store = globalThis.__alleracOperationLimiterStore ?? { entries: new Map() };
+function newCategoryStore(): CategoryStore {
+  return { entries: new Map(), writesSinceSweep: 0 };
+}
+
+function categoryForOperation(operation: ExpensiveOperation): LimiterCategory {
+  switch (operation) {
+    case 'auth-login':
+    case 'auth-migrate':
+    case 'private-invite':
+      return 'auth';
+    case 'public-chat-ip':
+    case 'conversation-create-ip':
+    case 'private-invite-ip':
+      return 'ip';
+    default:
+      return 'general';
+  }
+}
+
+function initStore(): LimiterStore {
+  const existing = globalThis.__alleracOperationLimiterStore;
+  const categories: Record<LimiterCategory, CategoryStore> = {
+    auth: existing?.categories?.auth ?? newCategoryStore(),
+    ip: existing?.categories?.ip ?? newCategoryStore(),
+    general: existing?.categories?.general ?? newCategoryStore(),
+  };
+  // Carry over entries from the previous single-map layout after a hot reload.
+  if (existing?.entries instanceof Map) {
+    for (const [key, entry] of existing.entries) {
+      const operation = key.slice(0, key.indexOf(':')) as ExpensiveOperation;
+      categories[categoryForOperation(operation)].entries.set(key, entry);
+    }
+  }
+  for (const category of Object.values(categories)) {
+    if (typeof category.writesSinceSweep !== 'number') category.writesSinceSweep = 0;
+  }
+  return { categories };
+}
+
+const store: LimiterStore = initStore();
 globalThis.__alleracOperationLimiterStore = store;
+
+function categoryStore(operation: ExpensiveOperation): CategoryStore {
+  return store.categories[categoryForOperation(operation)];
+}
+
+const SWEEP_WRITE_INTERVAL = 500;
+export { extractClientIp } from './client-ip';
 
 function positiveInteger(name: string, fallback: number): number {
   const value = Number.parseInt(process.env[name] ?? '', 10);
   return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
+function getMaxEntries(): number {
+  return positiveInteger('RATE_LIMIT_MAX_ENTRIES', 10_000);
+}
+
+function sweepStore(category: CategoryStore, now: number, maxEntries: number): void {
+  for (const [key, entry] of category.entries) {
+    if (entry.active > 0) continue;
+    const cutoff = now - entry.windowMs;
+    const latest = entry.requests.length > 0 ? entry.requests[entry.requests.length - 1] : 0;
+    if (latest <= cutoff) {
+      category.entries.delete(key);
+    }
+  }
+
+  if (category.entries.size >= maxEntries) {
+    for (const [key, entry] of category.entries) {
+      if (category.entries.size < maxEntries) break;
+      if (entry.active === 0) {
+        category.entries.delete(key);
+      }
+    }
+  }
+}
+
+function setBoundedEntry(category: CategoryStore, key: string, entry: LimiterEntry, now: number): void {
+  const maxEntries = getMaxEntries();
+  category.writesSinceSweep += 1;
+  if (category.writesSinceSweep >= SWEEP_WRITE_INTERVAL || category.entries.size >= maxEntries) {
+    category.writesSinceSweep = 0;
+    sweepStore(category, now, maxEntries);
+  }
+  // Refresh insertion order so recently active keys are retained during eviction.
+  if (category.entries.has(key)) {
+    category.entries.delete(key);
+  }
+  category.entries.set(key, entry);
 }
 
 function getLimit(operation: ExpensiveOperation): OperationLimit {
@@ -62,17 +180,76 @@ function getLimit(operation: ExpensiveOperation): OperationLimit {
         concurrency: positiveInteger('CONCURRENCY_LIMIT_CHAT', 2),
         scope: 'user',
       };
-    // Extra daily budget cap stacked on top of 'chat' for public-facing domains
-    // (see PUBLIC_DOMAINS in chat-tool-registry.ts). Every website visitor shares
-    // the same service account, so 'chat's per-minute window alone doesn't stop
-    // sustained abuse (VPN/IP rotation) from running up real LLM spend over a day.
-    // Concurrency is set high — this is a volume cap, not a concurrency cap;
-    // 'chat' already enforces concurrency for this account.
+    // Extra daily volume cap stacked on top of 'chat' for public-facing domains
+    // (see PUBLIC_DOMAINS in chat-tool-registry.ts).
     case 'public-chat':
       return {
         requests: positiveInteger('RATE_LIMIT_PUBLIC_CHAT_REQUESTS', 300),
         windowMs: positiveInteger('RATE_LIMIT_PUBLIC_CHAT_WINDOW_SECONDS', 86_400) * 1_000,
         concurrency: positiveInteger('CONCURRENCY_LIMIT_PUBLIC_CHAT', 20),
+        scope: 'user',
+      };
+    case 'public-chat-ip':
+      return {
+        requests: positiveInteger('RATE_LIMIT_PUBLIC_CHAT_IP_REQUESTS', 20),
+        windowMs: positiveInteger('RATE_LIMIT_PUBLIC_CHAT_IP_WINDOW_SECONDS', 60) * 1_000,
+        concurrency: positiveInteger('CONCURRENCY_LIMIT_PUBLIC_CHAT_IP', 2),
+        scope: 'user',
+      };
+    case 'conversation-create':
+      return {
+        requests: positiveInteger('RATE_LIMIT_CONVERSATION_CREATE_REQUESTS', 30),
+        windowMs: positiveInteger('RATE_LIMIT_CONVERSATION_CREATE_WINDOW_SECONDS', 60) * 1_000,
+        concurrency: positiveInteger('CONCURRENCY_LIMIT_CONVERSATION_CREATE', 5),
+        scope: 'user',
+      };
+    case 'conversation-create-ip':
+      return {
+        requests: positiveInteger('RATE_LIMIT_CONVERSATION_CREATE_IP_REQUESTS', 20),
+        windowMs: positiveInteger('RATE_LIMIT_CONVERSATION_CREATE_IP_WINDOW_SECONDS', 60) * 1_000,
+        concurrency: positiveInteger('CONCURRENCY_LIMIT_CONVERSATION_CREATE_IP', 5),
+        scope: 'user',
+      };
+    case 'auth-login':
+      return {
+        requests: positiveInteger('RATE_LIMIT_AUTH_LOGIN_REQUESTS', 10),
+        windowMs: positiveInteger('RATE_LIMIT_AUTH_LOGIN_WINDOW_SECONDS', 900) * 1_000,
+        concurrency: positiveInteger('CONCURRENCY_LIMIT_AUTH_LOGIN', 5),
+        scope: 'user',
+      };
+    case 'auth-migrate':
+      return {
+        requests: positiveInteger('RATE_LIMIT_AUTH_MIGRATE_REQUESTS', 5),
+        windowMs: positiveInteger('RATE_LIMIT_AUTH_MIGRATE_WINDOW_SECONDS', 900) * 1_000,
+        concurrency: positiveInteger('CONCURRENCY_LIMIT_AUTH_MIGRATE', 2),
+        scope: 'user',
+      };
+    case 'private-invite':
+      return {
+        requests: positiveInteger('RATE_LIMIT_PRIVATE_INVITE_REQUESTS', 10),
+        windowMs: positiveInteger('RATE_LIMIT_PRIVATE_INVITE_WINDOW_SECONDS', 900) * 1_000,
+        concurrency: positiveInteger('CONCURRENCY_LIMIT_PRIVATE_INVITE', 3),
+        scope: 'user',
+      };
+    case 'private-invite-ip':
+      return {
+        requests: positiveInteger('RATE_LIMIT_PRIVATE_INVITE_IP_REQUESTS', 20),
+        windowMs: positiveInteger('RATE_LIMIT_PRIVATE_INVITE_IP_WINDOW_SECONDS', 900) * 1_000,
+        concurrency: positiveInteger('CONCURRENCY_LIMIT_PRIVATE_INVITE_IP', 5),
+        scope: 'user',
+      };
+    case 'private-knowledge-upload':
+      return {
+        requests: positiveInteger('RATE_LIMIT_PRIVATE_KNOWLEDGE_UPLOAD_REQUESTS', 10),
+        windowMs: positiveInteger('RATE_LIMIT_PRIVATE_KNOWLEDGE_UPLOAD_WINDOW_SECONDS', 600) * 1_000,
+        concurrency: positiveInteger('CONCURRENCY_LIMIT_PRIVATE_KNOWLEDGE_UPLOAD', 2),
+        scope: 'user',
+      };
+    case 'private-member-admin':
+      return {
+        requests: positiveInteger('RATE_LIMIT_PRIVATE_MEMBER_ADMIN_REQUESTS', 30),
+        windowMs: positiveInteger('RATE_LIMIT_PRIVATE_MEMBER_ADMIN_WINDOW_SECONDS', 60) * 1_000,
+        concurrency: positiveInteger('CONCURRENCY_LIMIT_PRIVATE_MEMBER_ADMIN', 4),
         scope: 'user',
       };
     case 'benchmark':
@@ -112,7 +289,7 @@ function getLimit(operation: ExpensiveOperation): OperationLimit {
         concurrency: positiveInteger('CONCURRENCY_LIMIT_FEDERATION_ASK', 1),
         scope: 'user',
       };
-    // Password re-entry before unit terminal access; bounds online guessing.
+    // Password re-entry before unit terminal access.
     case 'terminal-unlock':
       return {
         requests: positiveInteger('RATE_LIMIT_TERMINAL_UNLOCK_REQUESTS', 5),
@@ -158,7 +335,13 @@ export function acquireOperationLimit(
   const limit = applyOverride(getLimit(operation), override);
   const subject = limit.scope === 'global' ? 'global' : userId;
   const key = `${operation}:${subject}`;
-  const entry: LimiterEntry = store.entries.get(key) ?? { active: 0, requests: [] };
+  const category = categoryStore(operation);
+  const entry: LimiterEntry = category.entries.get(key) ?? {
+    active: 0,
+    requests: [],
+    windowMs: limit.windowMs,
+  };
+  entry.windowMs = limit.windowMs;
   const windowStart = now - limit.windowMs;
   entry.requests = entry.requests.filter(timestamp => timestamp > windowStart);
 
@@ -167,7 +350,7 @@ export function acquireOperationLimit(
     : Math.ceil(limit.windowMs / 1_000);
 
   if (entry.active >= limit.concurrency) {
-    store.entries.set(key, entry);
+    setBoundedEntry(category, key, entry, now);
     return {
       allowed: false,
       reason: 'concurrency',
@@ -181,7 +364,7 @@ export function acquireOperationLimit(
 
   if (entry.requests.length >= limit.requests) {
     const retryAfterSeconds = Math.max(1, resetSeconds);
-    store.entries.set(key, entry);
+    setBoundedEntry(category, key, entry, now);
     return {
       allowed: false,
       reason: 'rate',
@@ -195,7 +378,7 @@ export function acquireOperationLimit(
 
   entry.requests.push(now);
   entry.active += 1;
-  store.entries.set(key, entry);
+  setBoundedEntry(category, key, entry, now);
   let released = false;
 
   return {
@@ -209,15 +392,110 @@ export function acquireOperationLimit(
       release() {
         if (released) return;
         released = true;
-        const current = store.entries.get(key);
+        const current = category.entries.get(key);
         if (!current) return;
         current.active = Math.max(0, current.active - 1);
         if (current.active === 0 && current.requests.length === 0) {
-          store.entries.delete(key);
+          category.entries.delete(key);
         }
       },
     },
   };
+}
+
+
+/**
+ * Acquires a rate/concurrency limit slot using the distributed Redis store when
+ * REDIS_URL is configured, falling back to the isolated bounded in-memory maps
+ * if Redis is not configured or temporarily unreachable.
+ */
+export async function acquireOperationLimitAsync(
+  operation: ExpensiveOperation,
+  userId: string,
+  now = Date.now(),
+  override?: OperationLimitOverride,
+): Promise<OperationLimitResult> {
+  const limit = applyOverride(getLimit(operation), override);
+  const subject = limit.scope === 'global' ? 'global' : userId;
+  const category = categoryForOperation(operation);
+
+  const redisResult = await acquireRedisRateLimit({
+    category,
+    operation,
+    subject,
+    requests: limit.requests,
+    windowMs: limit.windowMs,
+    concurrency: limit.concurrency,
+  });
+
+  if (!redisResult) {
+    return acquireOperationLimit(operation, userId, now, override);
+  }
+
+  const resetSeconds = Math.max(1, Math.ceil(redisResult.ttlMs / 1_000));
+
+  if (!redisResult.allowed) {
+    if (redisResult.reason === 'concurrency') {
+      return {
+        allowed: false,
+        reason: 'concurrency',
+        retryAfterSeconds: 5,
+        headers: {
+          ...limitHeaders(limit, limit.requests - redisResult.count, resetSeconds),
+          'Retry-After': '5',
+        },
+      };
+    }
+
+    return {
+      allowed: false,
+      reason: 'rate',
+      retryAfterSeconds: resetSeconds,
+      headers: {
+        ...limitHeaders(limit, 0, resetSeconds),
+        'Retry-After': String(resetSeconds),
+      },
+    };
+  }
+
+  return {
+    allowed: true,
+    headers: limitHeaders(
+      limit,
+      limit.requests - redisResult.count,
+      resetSeconds,
+    ),
+    lease: {
+      release() {
+        redisResult.release();
+      },
+    },
+  };
+}
+
+/**
+ * Clears the in-memory rate-limit counter for a specific operation/subject.
+ */
+export function resetOperationLimit(operation: ExpensiveOperation, userId: string): void {
+  const limit = getLimit(operation);
+  const subject = limit.scope === 'global' ? 'global' : userId;
+  const key = `${operation}:${subject}`;
+  categoryStore(operation).entries.delete(key);
+}
+
+/**
+ * Clears both the in-memory and distributed Redis rate-limit counters for a
+ * specific operation/subject (for example, resetting an email login bucket on
+ * successful authentication).
+ */
+export async function resetOperationLimitAsync(
+  operation: ExpensiveOperation,
+  userId: string,
+): Promise<void> {
+  resetOperationLimit(operation, userId);
+  const limit = getLimit(operation);
+  const subject = limit.scope === 'global' ? 'global' : userId;
+  await resetRedisRateLimit(categoryForOperation(operation), operation, subject);
 }
 
 export interface OperationLimitStatus {
@@ -241,7 +519,7 @@ export function peekOperationLimit(
   const limit = applyOverride(getLimit(operation), override);
   const subject = limit.scope === 'global' ? 'global' : userId;
   const key = `${operation}:${subject}`;
-  const entry = store.entries.get(key);
+  const entry = categoryStore(operation).entries.get(key);
   const windowStart = now - limit.windowMs;
   const requests: number[] = entry ? entry.requests.filter((timestamp: number) => timestamp > windowStart) : [];
   const resetSeconds = requests.length > 0
@@ -267,5 +545,16 @@ export function operationLimitResponse(result: Extract<OperationLimitResult, { a
 }
 
 export function resetOperationLimitsForTests(): void {
-  store.entries.clear();
+  for (const category of Object.values(store.categories)) {
+    category.entries.clear();
+    category.writesSinceSweep = 0;
+  }
+}
+
+export function getOperationLimiterSizeForTests(): number {
+  return Object.values(store.categories).reduce((total, category) => total + category.entries.size, 0);
+}
+
+export function getOperationLimiterCategorySizeForTests(category: LimiterCategory): number {
+  return store.categories[category].entries.size;
 }

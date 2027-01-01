@@ -124,7 +124,7 @@ This means even if the transmission layer is compromised, the attacker gets a SH
 
 `password_hash_version = 2` identifies this scheme.
 
-> **Legacy v1 accounts** stored `bcrypt(plaintext_password)`. These cannot authenticate with the v2 flow and are prompted to set a new password via the migration screen. Migration path: `AuthService.migratePassword()`.
+> **Legacy v1 accounts** stored `bcrypt(plaintext_password)`. These cannot authenticate with the v2 flow and are prompted to set a new password via the migration screen. Migration path: `AuthService.migratePassword()`, which checks the current password before replacing it.
 
 ### Login flow
 

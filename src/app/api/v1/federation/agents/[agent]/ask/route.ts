@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { z } from 'zod';
 import { agentsService } from '@/federation/agents.instance';
 import { FederationRateLimitedError, MAX_QUESTION_CHARS } from '@/federation/agents.service';
@@ -33,6 +34,8 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ agent: string }> },
 ): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const caller = await requireApiPrincipal('federation:agents:ask', request);
     if (caller.type !== 'service') return apiError('forbidden', 'Forbidden', 403);

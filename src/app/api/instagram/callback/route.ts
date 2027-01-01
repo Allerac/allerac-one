@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 /**
  * /api/instagram/callback — Instagram OAuth callback
  *
@@ -20,6 +21,8 @@ const instagramService = new InstagramGraphService();
 const credService      = new InstagramCredentialsService();
 
 export async function GET(request: Request) {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   let user;
   try {
     user = await requireCurrentUser();

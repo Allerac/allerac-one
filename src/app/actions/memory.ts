@@ -1,35 +1,24 @@
 'use server';
 
+import { assertNotPrivateUnit } from '@/app/lib/v2-private-units';
+
 import { ConversationMemoryService } from '@/app/services/memory/conversation-memory.service';
 import { memoryReadDomain } from '@/app/services/memory/memory-scope';
 import { ConversationSummary } from '@/app/services/memory/conversation-memory.service';
-import { SystemSettingsService } from '@/app/services/system/system-settings.service';
 import { assertDomainAccess, requireCurrentUser } from '@/app/lib/auth-session';
 import pool from '@/app/clients/db';
 import { instructionDistillerService } from '@/app/services/memory/instruction-distiller.service';
+import { resolveMemoryLlmConfig } from '@/app/services/memory/memory-llm-config';
 
-const systemSettingsService = new SystemSettingsService();
 
 async function resolveLLMConfig() {
-    const settings = await systemSettingsService.loadAll();
-    if (settings.google_api_key) {
-        return {
-            endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-            apiKey: settings.google_api_key,
-            model: 'gemini-2.5-flash',
-        };
-    }
-    if (settings.github_token) {
-        return {
-            endpoint: 'https://models.inference.ai.azure.com/chat/completions',
-            apiKey: settings.github_token,
-            model: 'gpt-4o',
-        };
-    }
+    const config = await resolveMemoryLlmConfig();
+    if (config) return config;
     throw new Error('No LLM API key configured. Please add a Google or GitHub key in Settings.');
 }
 
 export async function generateConversationSummary(conversationId: string, domainSlug?: string | null) {
+  assertNotPrivateUnit();
     const user = await requireCurrentUser();
     if (domainSlug) await assertDomainAccess(user, domainSlug);
     const llmConfig = await resolveLLMConfig();
@@ -51,6 +40,7 @@ export async function generateConversationSummary(conversationId: string, domain
 }
 
 export async function getRecentSummaries(limit?: number, minImportance?: number, domainSlug?: string | null) {
+  assertNotPrivateUnit();
     const user = await requireCurrentUser();
     if (domainSlug) await assertDomainAccess(user, domainSlug);
     const llmConfig = await resolveLLMConfig();
@@ -60,6 +50,7 @@ export async function getRecentSummaries(limit?: number, minImportance?: number,
 }
 
 export async function shouldSummarizeConversation(conversationId: string) {
+  assertNotPrivateUnit();
     const user = await requireCurrentUser();
     const llmConfig = await resolveLLMConfig();
     const memoryService = new ConversationMemoryService(llmConfig);
@@ -67,12 +58,14 @@ export async function shouldSummarizeConversation(conversationId: string) {
 }
 
 export async function formatMemoryContext(summaries: ConversationSummary[]) {
+  assertNotPrivateUnit();
     const llmConfig = await resolveLLMConfig();
     const memoryService = new ConversationMemoryService(llmConfig);
     return memoryService.formatMemoryContext(summaries);
 }
 
 export async function getSummaryStats(domainSlug?: string | null) {
+  assertNotPrivateUnit();
     const user = await requireCurrentUser();
     if (domainSlug) await assertDomainAccess(user, domainSlug);
     const llmConfig = await resolveLLMConfig();
@@ -81,6 +74,7 @@ export async function getSummaryStats(domainSlug?: string | null) {
 }
 
 export async function deleteSummary(summaryId: string) {
+  assertNotPrivateUnit();
     const user = await requireCurrentUser();
     const llmConfig = await resolveLLMConfig();
     const memoryService = new ConversationMemoryService(llmConfig);
@@ -94,6 +88,7 @@ export async function saveCorrectionMemory(
     emotion: number,
     domainSlug?: string | null
 ) {
+  assertNotPrivateUnit();
     try {
         const user = await requireCurrentUser();
         if (domainSlug) await assertDomainAccess(user, domainSlug);

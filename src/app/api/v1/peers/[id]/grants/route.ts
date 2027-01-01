@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { z } from 'zod';
 import { grantsService } from '@/federation/grants.instance';
 import { pairingService } from '@/federation/pairing.instance';
@@ -13,6 +14,8 @@ type Context = { params: Promise<{ id: string }> };
 
 /** Adds or removes capabilities on an existing pairing, e.g. "Grant status read" (P4d, admin only, audited). */
 export async function POST(request: Request, context: Context): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const admin = await requireSessionAdmin();
     const { id } = await context.params;

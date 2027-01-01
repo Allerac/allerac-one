@@ -20,6 +20,22 @@ describe('public domains', () => {
     expect(isPublicDomain(null)).toBe(false);
   });
 
+  test('career is a public, text-only domain in both registries', async () => {
+    const registry = await import('@/app/services/chat/chat-tool-registry');
+    expect(PUBLIC_DOMAINS).toContain('career');
+    expect(TEXT_ONLY_PUBLIC_DOMAINS).toContain('career');
+    expect(registry.PUBLIC_DOMAINS).toContain('career');
+    expect(isPublicDomain('career')).toBe(true);
+    expect(isTextOnlyPublicDomain('career')).toBe(true);
+  });
+
+  test('career skill is bound to the career domain and speaks about Gianclaudio in the third person', () => {
+    const skill = readFileSync(join(process.cwd(), 'skills', 'career.md'), 'utf8');
+    expect(skill).toMatch(/^domain: career$/m);
+    expect(skill).toContain('third person');
+    expect(skill).not.toContain('{{');
+  });
+
   test('text-only domains are public domains', () => {
     for (const domain of TEXT_ONLY_PUBLIC_DOMAINS) expect(PUBLIC_DOMAINS).toContain(domain);
     expect(isTextOnlyPublicDomain('academy')).toBe(true);

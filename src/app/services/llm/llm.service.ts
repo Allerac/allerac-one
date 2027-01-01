@@ -2,6 +2,20 @@
 // Supports GitHub Models, Ollama, Gemini, Anthropic, and OpenAI providers
 import { MetricsService } from '@/app/services/infrastructure/metrics.service';
 import Anthropic from '@anthropic-ai/sdk';
+import {
+  classifyBillingError,
+  estimateUsage,
+  messagesText,
+  notifyBillingError,
+  recordLlmUsage,
+  usageFromAnthropic,
+  usageFromOllama,
+  usageFromOpenAI,
+  type LLMPurpose,
+  type NormalizedUsage,
+} from './usage';
+import { assertWithinSpendLimit } from './spend-limit';
+import { providerBaseUrl } from './provider-credentials';
 
 const metricsService = new MetricsService();
 
@@ -25,8 +39,38 @@ export interface LLMRequest {
   max_tokens?: number;
   tools?: any[];
   tool_choice?: string | { type: string; function: { name: string } };
+  /** What the call is for; recorded with its tokens and cost. Never sent to the provider. */
+  purpose: LLMPurpose;
   userId?: string;
   conversationId?: string;
+  /** Domain the call serves: attributes its cost and applies the domain's spend caps. */
+  domain?: string | null;
+}
+
+/** The request without our own fields, as sent to a provider. */
+function toApiRequest(request: LLMRequest) {
+  const { userId: _u, conversationId: _c, purpose: _p, domain: _d, ...apiRequest } = request;
+  return apiRequest;
+}
+
+/** Filled by a provider's stream while it runs, read when it ends. */
+/** An error that may carry the provider's HTTP status. */
+type StatusError = Error & { status?: number };
+
+interface StreamTracker {
+  usage: NormalizedUsage | null;
+  status?: number;
+  errorCode?: string | null;
+}
+
+/** Builds the error for a failed streaming response, keeping the old message format. */
+async function streamHttpError(response: Response, tracker: StreamTracker): Promise<Error> {
+  const text = await response.text();
+  tracker.status = response.status;
+  try {
+    tracker.errorCode = JSON.parse(text)?.error?.code ?? null;
+  } catch { /* not JSON */ }
+  return new Error(text || response.statusText);
 }
 
 export interface LLMResponse {
@@ -163,6 +207,16 @@ function convertToAnthropicMessages(
   return result;
 }
 
+/** An LLMService for one provider and one API key, at the provider's server address. */
+export function llmServiceForKey(provider: LLMProvider, apiKey: string): LLMService {
+  return new LLMService(provider, providerBaseUrl(provider), {
+    githubToken: provider === 'github' ? apiKey : undefined,
+    geminiToken: provider === 'gemini' ? apiKey : undefined,
+    anthropicToken: provider === 'anthropic' ? apiKey : undefined,
+    openaiToken: provider === 'openai' ? apiKey : undefined,
+  });
+}
+
 export class LLMService {
   private provider: LLMProvider;
   private baseUrl: string;
@@ -171,8 +225,6 @@ export class LLMService {
   private anthropicToken?: string;
   private openaiToken?: string;
   private anthropicClient?: Anthropic;
-  private _userId?: string;
-  private _conversationId?: string;
 
   constructor(provider: LLMProvider, baseUrl: string, config?: { githubToken?: string; geminiToken?: string; anthropicToken?: string; openaiToken?: string }) {
     this.provider = provider;
@@ -206,8 +258,7 @@ export class LLMService {
    * Call LLM API with automatic metrics tracking
    */
   async chatCompletion(request: LLMRequest): Promise<LLMResponse> {
-    this._userId = request.userId;
-    this._conversationId = request.conversationId;
+    await assertWithinSpendLimit(request.domain, this.provider);
     if (this.provider === 'github') {
       return this.githubChatCompletion(request);
     } else if (this.provider === 'gemini') {
@@ -226,23 +277,50 @@ export class LLMService {
    * Tool-detection calls stay non-streaming; use this for the final user-facing response.
    */
   async *streamChatCompletion(request: LLMRequest): AsyncGenerator<string> {
-    this._userId = request.userId;
-    this._conversationId = request.conversationId;
-    if (this.provider === 'github') {
-      yield* this.githubStreamChatCompletion(request);
-    } else if (this.provider === 'gemini') {
-      yield* this.geminiStreamChatCompletion(request);
-    } else if (this.provider === 'anthropic') {
-      yield* this.anthropicStreamChatCompletion(request);
-    } else if (this.provider === 'openai') {
-      yield* this.openaiStreamChatCompletion(request);
-    } else {
-      yield* this.ollamaStreamChatCompletion(request);
+    await assertWithinSpendLimit(request.domain, this.provider);
+    const startTime = Date.now();
+    const tracker: StreamTracker = { usage: null };
+    let output = '';
+    let failure: StatusError | null = null;
+    try {
+      const tokens = this.provider === 'github'
+        ? this.githubStreamChatCompletion(request, tracker)
+        : this.provider === 'gemini'
+          ? this.geminiStreamChatCompletion(request, tracker)
+          : this.provider === 'anthropic'
+            ? this.anthropicStreamChatCompletion(request, tracker)
+            : this.provider === 'openai'
+              ? this.openaiStreamChatCompletion(request, tracker)
+              : this.ollamaStreamChatCompletion(request, tracker);
+      for await (const token of tokens) {
+        output += token;
+        yield token;
+      }
+    } catch (error) {
+      failure = error instanceof Error ? error : new Error(String(error));
+      throw error;
+    } finally {
+      // Also runs when the caller stops reading early. A call that failed
+      // before producing text was most likely not billed; anything else is
+      // counted, estimated from the text when the provider sent no usage.
+      const usage = tracker.usage
+        ?? (failure && !output ? null : estimateUsage(messagesText(request.messages), output));
+      await this.logMetrics(request, {
+        responseTime: Date.now() - startTime,
+        success: !failure,
+        statusCode: failure ? (failure.status ?? tracker.status ?? 500) : 200,
+        errorMessage: failure?.message,
+        errorType: failure ? (failure.name || 'Error') : undefined,
+        errorCode: tracker.errorCode,
+        usage,
+        streamed: true,
+      });
     }
   }
 
-  private async *githubStreamChatCompletion(request: LLMRequest): AsyncGenerator<string> {
-    const { userId: _u, conversationId: _c, ...apiRequest } = request;
+  private async *githubStreamChatCompletion(request: LLMRequest, tracker: StreamTracker): AsyncGenerator<string> {
+    const apiRequest = toApiRequest(request);
+    // GitHub Models is free; its stream is not asked for usage (estimated instead).
     const response = await fetch(`${this.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
@@ -253,10 +331,14 @@ export class LLMService {
     });
 
     if (!response.ok) {
-      const text = await response.text();
-      throw new Error(text || response.statusText);
+      throw await streamHttpError(response, tracker);
     }
 
+    yield* this.readOpenAIStream(response, tracker);
+  }
+
+  /** Reads an OpenAI-style SSE stream, yielding text and keeping the last usage seen. */
+  private async *readOpenAIStream(response: Response, tracker: StreamTracker): AsyncGenerator<string> {
     const reader = response.body!.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
@@ -274,6 +356,9 @@ export class LLMService {
         if (data === '[DONE]') return;
         try {
           const parsed = JSON.parse(data);
+          // Usage arrives in the last chunk (OpenAI) or in every chunk as a
+          // running total (some Gemini versions): the last one wins either way.
+          if (parsed.usage) tracker.usage = usageFromOpenAI(parsed.usage) ?? tracker.usage;
           const content = parsed.choices?.[0]?.delta?.content;
           if (content) yield content;
         } catch { /* skip malformed lines */ }
@@ -281,7 +366,7 @@ export class LLMService {
     }
   }
 
-  private async *ollamaStreamChatCompletion(request: LLMRequest): AsyncGenerator<string> {
+  private async *ollamaStreamChatCompletion(request: LLMRequest, tracker: StreamTracker): AsyncGenerator<string> {
     // Convert multimodal messages to text-only for Ollama (doesn't support content arrays)
     const normalizedMessages = request.messages.map(msg => {
       if (Array.isArray(msg.content)) {
@@ -337,13 +422,13 @@ export class LLMService {
           signal: AbortSignal.timeout(600000),
         });
       } else {
+        tracker.status = response.status;
         throw new Error(text || response.statusText);
       }
     }
 
     if (!response.ok) {
-      const text = await response.text();
-      throw new Error(text || response.statusText);
+      throw await streamHttpError(response, tracker);
     }
 
     const reader = response.body!.getReader();
@@ -361,7 +446,10 @@ export class LLMService {
         if (!trimmed) continue;
         try {
           const parsed = JSON.parse(trimmed);
-          if (parsed.done) return;
+          if (parsed.done) {
+            tracker.usage = usageFromOllama(parsed);
+            return;
+          }
           const content = parsed.message?.content;
           if (content) yield content;
         } catch { /* skip malformed lines */ }
@@ -380,7 +468,7 @@ export class LLMService {
     let errorMessage: string | undefined;
 
     try {
-      const { userId: _u, conversationId: _c, ...apiRequest } = request;
+      const apiRequest = toApiRequest(request);
       response = await fetch(`${this.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: {
@@ -420,14 +508,13 @@ export class LLMService {
         }
 
         // Log error metrics
-        await this.logMetrics({
-          model: request.model,
-          provider: 'github',
+        await this.logMetrics(request, {
           responseTime: Date.now() - startTime,
           success: false,
           statusCode,
           errorMessage,
           errorType: this.getErrorType(statusCode, errorMessage),
+          errorCode: errorData?.error?.code,
         });
 
         throw new Error(errorMessage);
@@ -436,13 +523,12 @@ export class LLMService {
       const data: LLMResponse = await response.json();
 
       // Log success metrics
-      await this.logMetrics({
-        model: request.model,
-        provider: 'github',
+      await this.logMetrics(request, {
         responseTime: Date.now() - startTime,
         success: true,
         statusCode: 200,
-        usage: data.usage,
+        usage: usageFromOpenAI(data.usage)
+          ?? estimateUsage(messagesText(request.messages), data.choices?.[0]?.message?.content ?? ''),
         hasTools: request.tools && request.tools.length > 0,
         messageCount: request.messages.length,
       });
@@ -451,9 +537,7 @@ export class LLMService {
     } catch (error: any) {
       // Ensure metrics are logged even if there's an exception
       if (success) {
-        await this.logMetrics({
-          model: request.model,
-          provider: 'github',
+        await this.logMetrics(request, {
           responseTime: Date.now() - startTime,
           success: false,
           statusCode: statusCode || 500,
@@ -476,7 +560,7 @@ export class LLMService {
     let errorMessage: string | undefined;
 
     try {
-      const { userId: _u, conversationId: _c, ...apiRequest } = request;
+      const apiRequest = toApiRequest(request);
       response = await fetch(`${this.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: {
@@ -498,14 +582,13 @@ export class LLMService {
           errorMessage = await response.text() || response.statusText;
         }
 
-        await this.logMetrics({
-          model: request.model,
-          provider: 'gemini',
+        await this.logMetrics(request, {
           responseTime: Date.now() - startTime,
           success: false,
           statusCode,
           errorMessage,
           errorType: this.getErrorType(statusCode, errorMessage),
+          errorCode: errorData?.error?.code,
         });
 
         throw new Error(errorMessage);
@@ -513,13 +596,12 @@ export class LLMService {
 
       const data: LLMResponse = await response.json();
 
-      await this.logMetrics({
-        model: request.model,
-        provider: 'gemini',
+      await this.logMetrics(request, {
         responseTime: Date.now() - startTime,
         success: true,
         statusCode: 200,
-        usage: data.usage,
+        usage: usageFromOpenAI(data.usage)
+          ?? estimateUsage(messagesText(request.messages), data.choices?.[0]?.message?.content ?? ''),
         hasTools: request.tools && request.tools.length > 0,
         messageCount: request.messages.length,
       });
@@ -527,9 +609,7 @@ export class LLMService {
       return data;
     } catch (error: any) {
       if (success) {
-        await this.logMetrics({
-          model: request.model,
-          provider: 'gemini',
+        await this.logMetrics(request, {
           responseTime: Date.now() - startTime,
           success: false,
           statusCode: statusCode || 500,
@@ -541,44 +621,22 @@ export class LLMService {
     }
   }
 
-  private async *geminiStreamChatCompletion(request: LLMRequest): AsyncGenerator<string> {
-    const { userId: _u, conversationId: _c, ...apiRequest } = request;
+  private async *geminiStreamChatCompletion(request: LLMRequest, tracker: StreamTracker): AsyncGenerator<string> {
+    const apiRequest = toApiRequest(request);
     const response = await fetch(`${this.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${this.geminiToken}`,
       },
-      body: JSON.stringify({ ...apiRequest, stream: true }),
+      body: JSON.stringify({ ...apiRequest, stream: true, stream_options: { include_usage: true } }),
     });
 
     if (!response.ok) {
-      const text = await response.text();
-      throw new Error(text || response.statusText);
+      throw await streamHttpError(response, tracker);
     }
 
-    const reader = response.body!.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('data: ')) continue;
-        const data = trimmed.slice(6);
-        if (data === '[DONE]') return;
-        try {
-          const parsed = JSON.parse(data);
-          const content = parsed.choices?.[0]?.delta?.content;
-          if (content) yield content;
-        } catch { /* skip malformed lines */ }
-      }
-    }
+    yield* this.readOpenAIStream(response, tracker);
   }
 
   /**
@@ -619,7 +677,7 @@ export class LLMService {
     let errorMessage: string | undefined;
 
     try {
-      const { userId: _u, conversationId: _c, ...apiRequest } = request;
+      const apiRequest = toApiRequest(request);
       response = await fetch(`${this.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: {
@@ -641,14 +699,13 @@ export class LLMService {
           errorMessage = await response.text() || response.statusText;
         }
 
-        await this.logMetrics({
-          model: request.model,
-          provider: 'openai',
+        await this.logMetrics(request, {
           responseTime: Date.now() - startTime,
           success: false,
           statusCode,
           errorMessage,
           errorType: this.getErrorType(statusCode, errorMessage),
+          errorCode: errorData?.error?.code,
         });
 
         throw new Error(errorMessage);
@@ -656,13 +713,12 @@ export class LLMService {
 
       const data: LLMResponse = await response.json();
 
-      await this.logMetrics({
-        model: request.model,
-        provider: 'openai',
+      await this.logMetrics(request, {
         responseTime: Date.now() - startTime,
         success: true,
         statusCode: 200,
-        usage: data.usage,
+        usage: usageFromOpenAI(data.usage)
+          ?? estimateUsage(messagesText(request.messages), data.choices?.[0]?.message?.content ?? ''),
         hasTools: request.tools && request.tools.length > 0,
         messageCount: request.messages.length,
       });
@@ -670,9 +726,7 @@ export class LLMService {
       return data;
     } catch (error: any) {
       if (success) {
-        await this.logMetrics({
-          model: request.model,
-          provider: 'openai',
+        await this.logMetrics(request, {
           responseTime: Date.now() - startTime,
           success: false,
           statusCode: statusCode || 500,
@@ -684,44 +738,26 @@ export class LLMService {
     }
   }
 
-  private async *openaiStreamChatCompletion(request: LLMRequest): AsyncGenerator<string> {
-    const { userId: _u, conversationId: _c, ...apiRequest } = request;
+  private async *openaiStreamChatCompletion(request: LLMRequest, tracker: StreamTracker): AsyncGenerator<string> {
+    const apiRequest = toApiRequest(request);
     const response = await fetch(`${this.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${this.openaiToken}`,
       },
-      body: JSON.stringify({ ...this.toOpenAIRequestBody(apiRequest), stream: true }),
+      body: JSON.stringify({
+        ...this.toOpenAIRequestBody(apiRequest),
+        stream: true,
+        stream_options: { include_usage: true },
+      }),
     });
 
     if (!response.ok) {
-      const text = await response.text();
-      throw new Error(text || response.statusText);
+      throw await streamHttpError(response, tracker);
     }
 
-    const reader = response.body!.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('data: ')) continue;
-        const data = trimmed.slice(6);
-        if (data === '[DONE]') return;
-        try {
-          const parsed = JSON.parse(data);
-          const content = parsed.choices?.[0]?.delta?.content;
-          if (content) yield content;
-        } catch { /* skip malformed lines */ }
-      }
-    }
+    yield* this.readOpenAIStream(response, tracker);
   }
 
   /**
@@ -796,9 +832,7 @@ export class LLMService {
           statusCode = response.status;
           success = false;
           errorMessage = errorText || response.statusText;
-          await this.logMetrics({
-            model: request.model,
-            provider: 'ollama',
+          await this.logMetrics(request, {
             responseTime: Date.now() - startTime,
             success: false,
             statusCode,
@@ -816,9 +850,7 @@ export class LLMService {
         const errorText = await response.text();
         errorMessage = errorText || response.statusText;
 
-        await this.logMetrics({
-          model: request.model,
-          provider: 'ollama',
+        await this.logMetrics(request, {
           responseTime: Date.now() - startTime,
           success: false,
           statusCode,
@@ -891,13 +923,11 @@ export class LLMService {
       };
 
       // Log success metrics
-      await this.logMetrics({
-        model: request.model,
-        provider: 'ollama',
+      await this.logMetrics(request, {
         responseTime: Date.now() - startTime,
         success: true,
         statusCode: 200,
-        usage: standardResponse.usage,
+        usage: usageFromOllama(finalData) ?? estimateUsage(messagesText(request.messages), messageContent),
         hasTools: request.tools && request.tools.length > 0,
         messageCount: request.messages.length,
       });
@@ -906,9 +936,7 @@ export class LLMService {
     } catch (error: any) {
       // Ensure metrics are logged even if there's an exception
       if (success) {
-        await this.logMetrics({
-          model: request.model,
-          provider: 'ollama',
+        await this.logMetrics(request, {
           responseTime: Date.now() - startTime,
           success: false,
           statusCode: statusCode || 500,
@@ -923,7 +951,7 @@ export class LLMService {
   /**
    * Stream Anthropic API response
    */
-  private async *anthropicStreamChatCompletion(request: LLMRequest): AsyncGenerator<string> {
+  private async *anthropicStreamChatCompletion(request: LLMRequest, tracker: StreamTracker): AsyncGenerator<string> {
     const systemMsg = request.messages.find(m => m.role === 'system');
     const systemPrompt = systemMsg ? (typeof systemMsg.content === 'string' ? systemMsg.content : '') : '';
     const messages = convertToAnthropicMessages(request.messages);
@@ -945,13 +973,26 @@ export class LLMService {
         temperature: request.temperature,
       });
 
+      // message_start carries the input usage; message_delta the running output count.
+      let usage: Record<string, unknown> = {};
       for await (const event of stream) {
-        if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+        if (event.type === 'message_start' && event.message?.usage) {
+          usage = { ...event.message.usage };
+          tracker.usage = usageFromAnthropic(usage);
+        } else if (event.type === 'message_delta' && event.usage) {
+          for (const [key, value] of Object.entries(event.usage)) {
+            if (typeof value === 'number') usage[key] = value;
+          }
+          tracker.usage = usageFromAnthropic(usage);
+        } else if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
           yield event.delta.text;
         }
       }
     } catch (error: any) {
-      throw new Error(`Anthropic streaming error: ${error.message}`);
+      tracker.status = error.status;
+      const wrapped: StatusError = new Error(`Anthropic streaming error: ${error.message}`);
+      wrapped.status = error.status;
+      throw wrapped;
     }
   }
 
@@ -985,6 +1026,8 @@ export class LLMService {
         temperature: request.temperature,
       });
 
+      const usage = usageFromAnthropic(response.usage);
+
       // Convert Anthropic response to OpenAI format
       let content = '';
       const toolCalls: any[] = [];
@@ -1014,19 +1057,20 @@ export class LLMService {
           finish_reason: response.stop_reason === 'tool_use' ? 'tool_calls' : 'stop',
         }],
         model: request.model,
-        usage: response.usage ? {
-          prompt_tokens: response.usage.input_tokens,
-          completion_tokens: response.usage.output_tokens,
-          total_tokens: response.usage.input_tokens + response.usage.output_tokens,
+        usage: usage ? {
+          prompt_tokens: usage.promptTokens,
+          completion_tokens: usage.completionTokens,
+          total_tokens: usage.promptTokens + usage.completionTokens,
         } : undefined,
       };
 
-      await this.logMetrics({
-        model: request.model,
-        provider: 'anthropic',
+      await this.logMetrics(request, {
         responseTime: Date.now() - startTime,
         success: true,
         statusCode: 200,
+        usage: usage ?? estimateUsage(messagesText(request.messages), content),
+        hasTools: tools.length > 0,
+        messageCount: request.messages.length,
       });
 
       return llmResponse;
@@ -1035,9 +1079,7 @@ export class LLMService {
       statusCode = error.status || 500;
       errorMessage = error.message || error.error?.message || 'Unknown error';
 
-      await this.logMetrics({
-        model: request.model,
-        provider: 'anthropic',
+      await this.logMetrics(request, {
         responseTime: Date.now() - startTime,
         success: false,
         statusCode: statusCode,
@@ -1050,102 +1092,73 @@ export class LLMService {
   }
 
   /**
-   * Log metrics directly from the authenticated runtime context.
+   * Logs the call (api_logs) and its usage and cost (tokens_usage), attributed
+   * to the request's purpose, user, conversation and domain.
    */
-  private async logMetrics(data: {
-    model: string;
-    provider: string;
+  private async logMetrics(request: LLMRequest, data: {
     responseTime: number;
     success: boolean;
     statusCode: number;
     errorMessage?: string;
     errorType?: string;
-    usage?: {
-      prompt_tokens: number;
-      completion_tokens: number;
-      total_tokens: number;
-    };
+    errorCode?: string | null;
+    usage?: NormalizedUsage | null;
     hasTools?: boolean;
     messageCount?: number;
+    streamed?: boolean;
   }) {
+    const provider = this.provider;
+    const billingError = data.success ? null : classifyBillingError(provider, data.errorMessage, data.errorCode);
     try {
-      // Log API call metrics
       await metricsService.logApiCall({
-        api_name: data.provider === 'github' ? 'github-models' : data.provider === 'gemini' ? 'gemini' : data.provider === 'anthropic' ? 'anthropic' : data.provider === 'openai' ? 'openai' : 'ollama',
+        api_name: provider === 'github' ? 'github-models' : provider,
         endpoint: '/chat/completions',
         method: 'POST',
         response_time_ms: data.responseTime,
         status_code: data.statusCode,
         success: data.success,
         error_message: data.errorMessage,
-        error_type: data.errorType,
-        user_id: this._userId,
+        error_type: billingError === 'credit_exhausted'
+          ? 'CreditExhaustedError'
+          : billingError === 'provider_spend_limit'
+            ? 'ProviderSpendLimitError'
+            : data.errorType,
+        user_id: request.userId,
         metadata: {
-          model: data.model,
+          model: request.model,
+          purpose: request.purpose,
+          domain: request.domain ?? undefined,
           has_tools: data.hasTools,
           message_count: data.messageCount,
+          streamed: data.streamed || undefined,
         },
       });
-
-      // Log token usage if successful
-      if (data.success && data.usage) {
-        const estimatedCost = data.provider !== 'ollama'
-          ? this.calculateCost(data.model, data.usage)
-          : 0;
-
-        await metricsService.logTokenUsage({
-          model: data.model,
-          provider: data.provider === 'github' ? 'github-models' : data.provider === 'gemini' ? 'gemini' : data.provider === 'anthropic' ? 'anthropic' : data.provider === 'openai' ? 'openai' : 'ollama',
-          prompt_tokens: data.usage.prompt_tokens,
-          completion_tokens: data.usage.completion_tokens,
-          total_tokens: data.usage.total_tokens,
-          estimated_cost_usd: estimatedCost,
-          user_id: this._userId,
-          conversation_id: this._conversationId,
-          metadata: {
-            has_tools: data.hasTools,
-            message_count: data.messageCount,
-          },
-        });
-      }
     } catch (error) {
+      // Metrics failures must never break the app.
       console.error('Failed to log metrics:', error);
-      // Don't throw - metrics failures shouldn't break the app
     }
-  }
 
-  /**
-   * Calculate estimated cost based on model and usage
-   * GitHub Models is free during preview, but we track as if it was paid
-   */
-  private calculateCost(model: string, usage: {
-    prompt_tokens: number;
-    completion_tokens: number;
-  }): number {
-    // Prices in USD per 1M tokens (kept in sync with model_pricing DB table)
-    const pricing: Record<string, { input: number; output: number }> = {
-      'gpt-4o':                    { input: 2.500000, output: 10.000000 },
-      'gpt-4o-mini':               { input: 0.150000, output:  0.600000 },
-      'o1-preview':                { input: 15.00000, output: 60.000000 },
-      'o1-mini':                   { input: 3.000000, output: 12.000000 },
-      'ministral-3b':              { input: 0.040000, output:  0.040000 },
-      'gemini-2.5-flash':          { input: 0.150000, output:  0.600000 },
-      'gemini-3.5-flash-lite':     { input: 0.075000, output:  0.300000 },
-      'gemini-3.7-flash':          { input: 0.200000, output:  0.800000 },
-      'gemini-3.1-pro-preview':    { input: 1.250000, output:  5.000000 },
-      'claude-haiku-4-5-20251001': { input: 0.800000, output:  4.000000 },
-      'claude-sonnet-4-6':         { input: 3.000000, output: 15.000000 },
-      'claude-opus-4-7':           { input: 15.00000, output: 75.000000 },
-      'gpt-5.6-luna':              { input: 0.250000, output:  1.000000 },
-      'gpt-5.6-sol':               { input: 3.000000, output: 12.000000 },
-    };
+    if (billingError) void notifyBillingError(provider, billingError, request.domain);
 
-    const modelPricing = pricing[model] ?? { input: 0, output: 0 };
-
-    const inputCost = (usage.prompt_tokens / 1_000_000) * modelPricing.input;
-    const outputCost = (usage.completion_tokens / 1_000_000) * modelPricing.output;
-
-    return inputCost + outputCost;
+    // Tokens a provider counted are billed even when the call then failed.
+    if (data.usage) {
+      await recordLlmUsage({
+        provider,
+        model: request.model,
+        usage: data.usage,
+        attribution: {
+          purpose: request.purpose,
+          userId: request.userId,
+          conversationId: request.conversationId,
+          domain: request.domain,
+        },
+        metadata: {
+          has_tools: data.hasTools,
+          message_count: data.messageCount,
+          streamed: data.streamed || undefined,
+        },
+      });
+    }
   }
 
   /**

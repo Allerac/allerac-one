@@ -3,6 +3,7 @@ import { isPublicDomain as isPublicDomainSlug, isTextOnlyPublicDomain } from './
 import type { User } from '@/app/services/auth/auth.service';
 import type { Skill } from '@/app/services/skills/skills.service';
 import { localDateParts, resolveTimeZone } from '@/app/lib/timezone';
+import { wrapRetrievedKnowledge } from './prompt-delimiters';
 
 const LANGUAGE_NAMES: Record<string, string> = {
   en: 'English',
@@ -22,8 +23,12 @@ export interface PromptBuilderInput {
   postContext?: string;
   activeSkill?: Skill | null;
   skillContent?: string;
+  /** V1: skillContent holds published or preview instructions (releases flag on). */
+  releaseInstructions?: boolean;
   conversationMemories?: string;
   relevantContext?: string;
+  /** Domain-scoped knowledge retrieved specifically for a public domain (never private memories/notes). */
+  publicKnowledgeContext?: string;
   now?: Date;
   timezone?: string;
   /**
@@ -72,14 +77,18 @@ Never show the user which tool you called, its raw arguments, or its raw output 
 
   if (input.activeSkill && input.skillContent) {
     prompt = `# Active Skill: ${input.activeSkill.display_name}\n\n${input.skillContent}\n\n---\n\n${prompt}`;
+  } else if (input.releaseInstructions && input.skillContent) {
+    // V1 releases: published or preview instructions for a domain without an active skill.
+    prompt = `${input.skillContent}\n\n---\n\n${prompt}`;
   }
 
   if (!isPublicDomain && input.conversationMemories) {
     prompt = `${input.conversationMemories}\n\n${prompt}`;
   }
 
-  if (!isPublicDomain && input.relevantContext && !input.relevantContext.includes('No relevant documents found')) {
-    prompt += `\n\n${input.relevantContext}`;
+  const knowledgeContext = isPublicDomain ? input.publicKnowledgeContext : input.relevantContext;
+  if (knowledgeContext && !knowledgeContext.includes('No relevant documents found')) {
+    prompt += `\n\n${wrapRetrievedKnowledge(knowledgeContext)}`;
   }
 
   if (input.activeSkill?.name === 'programmer') {

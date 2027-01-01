@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { z } from 'zod';
 import { ChatService } from '@/app/services/database/chat.service';
 import { ConversationMemoryService } from '@/app/services/memory/conversation-memory.service';
@@ -24,6 +25,8 @@ async function parseOptionalJsonBody(request: Request): Promise<unknown> {
 }
 
 export async function POST(request: Request, context: RouteContext): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(403);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const user = await requireApiUser('memory:write', request);
     const { id } = await context.params;

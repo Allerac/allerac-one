@@ -1,3 +1,10 @@
+// LLM calls record metrics through the DB; keep those queries out of this test's DB mock.
+jest.mock('@/app/services/infrastructure/metrics.service', () => ({
+  MetricsService: jest.fn().mockImplementation(() => ({
+    logApiCall: jest.fn().mockResolvedValue(undefined),
+    logTokenUsage: jest.fn().mockResolvedValue(undefined),
+  })),
+}));
 import '../../../__tests__/__mocks__/db'; // Import mock first
 import { ConversationMemoryService } from '@/app/services/memory/conversation-memory.service';
 import pool from '@/app/clients/db';

@@ -3,6 +3,7 @@ import pool from '@/app/clients/db';
 import { assertDomainAccess } from '@/app/lib/domain-access-check';
 import type { User } from '@/app/services/auth/auth.service';
 import { ConversationMemoryService } from '@/app/services/memory/conversation-memory.service';
+import { READ_ONLY_MEMORY_LLM } from '@/app/services/memory/memory-llm-config';
 import { isUnifiedRecallEnabled } from '@/app/services/knowledge/knowledge-flags';
 import { clampKnowledgeLimit, getKnowledgeSearchService } from '@/app/services/knowledge/knowledge-search.service';
 
@@ -21,7 +22,7 @@ interface MemoryToolContext {
 }
 
 // createManualMemory never calls the LLM, so no credentials are needed here.
-const toolMemoryConfig = { endpoint: '', apiKey: '', model: '' };
+const toolMemoryConfig = READ_ONLY_MEMORY_LLM;
 
 const MAX_TOPICS = 8;
 const MAX_TOPIC_LENGTH = 40;

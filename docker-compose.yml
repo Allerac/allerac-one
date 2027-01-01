@@ -420,6 +420,9 @@ services:
       - AGENT_WORKER_MAX_CONCURRENT=${AGENT_WORKER_MAX_CONCURRENT:-5}
       - AGENT_WORKER_TIMEOUT_MS=${AGENT_WORKER_TIMEOUT_MS:-600000}
       - AGENT_WORKER_HEALTH_PORT=8090
+      # Operator alert when a provider refuses calls for billing (credits used up)
+      - LLM_ALERT_TELEGRAM_BOT_TOKEN=${LLM_ALERT_TELEGRAM_BOT_TOKEN:-}
+      - LLM_ALERT_TELEGRAM_CHAT_ID=${LLM_ALERT_TELEGRAM_CHAT_ID:-}
       # Forward [Context] console lines to the app's /logs UI (same pattern as telegram/executor)
       - LOG_API_URL=http://${ALLERAC_UNIT:-allerac}-app:8080/api/log-submit
     extra_hosts:
@@ -698,6 +701,8 @@ services:
       - ENCRYPTION_KEY=${ENCRYPTION_KEY}
       - TELEGRAM_TOKEN_ENCRYPTION_KEY=${TELEGRAM_TOKEN_ENCRYPTION_KEY:-}
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - LLM_ALERT_TELEGRAM_BOT_TOKEN=${LLM_ALERT_TELEGRAM_BOT_TOKEN:-}
+      - LLM_ALERT_TELEGRAM_CHAT_ID=${LLM_ALERT_TELEGRAM_CHAT_ID:-}
       - TELEGRAM_ALLOWED_USERS=${TELEGRAM_ALLOWED_USERS:-}
       - TELEGRAM_DEFAULT_USER=${TELEGRAM_DEFAULT_USER:-}
       - EXECUTOR_URL=http://executor:3001

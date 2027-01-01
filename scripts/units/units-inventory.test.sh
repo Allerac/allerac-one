@@ -27,6 +27,12 @@ cat > "$BIN/docker" <<'FAKE'
 # Logs the call and whether stdin was /dev/null; refuses `inspect`.
 echo "docker $* [stdin=$(readlink /proc/self/fd/0 2>/dev/null)]" >> "$FAKE_DIR/calls.log"
 for a in "$@"; do [ "$a" = inspect ] && exit 99; done
+# docker exec -e PGOPTIONS=... <container> sh -c <psql> sh <sql>: the spend query.
+if [ "$1" = exec ]; then
+    [ -f "$FAKE_DIR/docker/$4.spend" ] || exit 1
+    cat "$FAKE_DIR/docker/$4.spend"
+    exit 0
+fi
 project=""
 for a in "$@"; do case "$a" in label=com.docker.compose.project=*) project="${a#*=}"; project="${project#*=}" ;; esac; done
 [ -f "$FAKE_DIR/docker/$project.fail" ] && exit 1
@@ -199,6 +205,16 @@ echo '{"data":{"release":"v1.2.3","commit":"1a2b3c4","builtAt":"2026-12-01T10:00
 echo '{"release":"v1.2.0","commit":"9f8e7d6","builtAt":"2026-11-20T10:00:00Z"}' > "$FAKE/curl/8082.json"
 echo '<html>not json</html>' > "$FAKE/curl/8083.json"
 echo '{"data":{"release":"v1.3.0","commit":"d2dcb7d","builtAt":"2026-12-11T09:00:00Z"}}' > "$FAKE/curl/8080.json"
+# Spend, as psql prints it (json_agg wraps the providers over several lines).
+cat > "$FAKE/docker/allerac-db.spend" <<'SPEND'
+{"last24hUsd" : 0.035908, "monthUsd" : 1.25, "monthRequests" : 42, "providers" : [{"provider":"anthropic","monthUsd":1.2,"monthRequests":30},
+ {"provider":"gemini","monthUsd":0.05,"monthRequests":11},
+ {"provider":"bad name","monthUsd":1,"monthRequests":1},
+ {"provider":"openai","monthUsd":-3,"monthRequests":1},
+ {"provider":"ollama","monthUsd":0,"monthRequests":1}]}
+SPEND
+echo '{"last24hUsd": 0, "monthUsd": 0.266, "monthRequests": 75, "providers": [], "prompt": "'"$SECRET"'"}' > "$FAKE/docker/openworld-db.spend"
+echo 'ERROR:  relation "tokens_usage" does not exist' > "$FAKE/docker/web-db.spend"
 
 # Backups: main (allerac.sh + pre-update + cron), openworld, nothing for the rest.
 printf 'x%.0s' $(seq 1 100) > "$MAIN/backups/allerac-manual-2026-12-08_10-00-00.sql.gz"; touch -d '2026-12-08 10:00:00 UTC' "$MAIN/backups/allerac-manual-2026-12-08_10-00-00.sql.gz"
@@ -246,6 +262,14 @@ check "probe ok keeps only the allowlisted fields" "True|v1.2.3|1a2b3c4|2026-12-
 check "probe failure is reachable false" "False|None|None|None" "$(unit barcelona '"|".join([str(u["probe"]["reachable"]), str(u["probe"]["release"]), str(u["probe"]["commit"]), str(u["probe"]["builtAt"])])')"
 check "probe answering with non-JSON is reachable with no version" "True|None" "$(unit tutor 'str(u["probe"]["reachable"]) + "|" + str(u["probe"]["release"])')"
 check "main install is probed on its own port" "True|v1.3.0" "$(unit allerac 'str(u["probe"]["reachable"]) + "|" + u["probe"]["release"]')"
+check "spend of the main installation" "0.035908|1.25|42" "$(unit allerac '"|".join(str(u["spend"][k]) for k in ("last24hUsd", "monthUsd", "monthRequests"))')"
+check "spend providers keep only valid entries, in order" "anthropic:1.2:30 gemini:0.05:11 ollama:0.0:1" \
+    "$(unit allerac '" ".join("%s:%s:%s" % (p["provider"], p["monthUsd"], p["monthRequests"]) for p in u["spend"]["providers"])')"
+check "spend fields are allowlisted" "last24hUsd,monthRequests,monthUsd,providers" "$(unit openworld '",".join(sorted(u["spend"]))')"
+check "spend of a Unit with no paid calls in the last 24 h" "0.0|0.266|75|0" "$(unit openworld '"|".join([str(u["spend"]["last24hUsd"]), str(u["spend"]["monthUsd"]), str(u["spend"]["monthRequests"]), str(len(u["spend"]["providers"]))])')"
+check "spend is null when the query fails" "None" "$(unit web 'u["spend"]')"
+check "spend is null when the db container is not running" "None" "$(unit tutor 'u["spend"]')"
+check "spend is null when docker fails" "None" "$(unit barcelona 'u["spend"]')"
 pass "probe runs on the host against 127.0.0.1" grep -q 'curl -fsS --max-time 2 http://127.0.0.1:8081/api/v1/version' "$FAKE/calls.log"
 
 check "main last backup is the newest across folders (cron)" "2026-12-10T02:30:00Z|cron|300" "$(unit allerac 'u["lastBackup"]["at"] + "|" + u["lastBackup"]["source"] + "|" + str(u["lastBackup"]["sizeBytes"])')"
@@ -259,10 +283,13 @@ collect --dry-run > "$TMP/c2.json" 2>/dev/null
 check "pre-update source label" "2026-12-11T01:00:00Z|pre-update" "$(unit allerac 'u["lastBackup"]["at"] + "|" + u["lastBackup"]["source"]' "$TMP/c2.json")"
 check ".tmp and unrelated files are ignored" "pre-update" "$(unit allerac 'u["lastBackup"]["source"]' "$TMP/c2.json")"
 
-# docker is only asked to list; never inspect; stdin is /dev/null
+# docker is only asked to list, and to run the read-only spend query in running
+# db containers; never inspect; stdin is /dev/null
 if grep -q 'docker inspect' "$FAKE/calls.log"; then fail "docker inspect is never called"; else ok "docker inspect is never called"; fi
-check "docker calls read only ps -a with a project label" "0" "$(grep '^docker ' "$FAKE/calls.log" | grep -vc '^docker ps -a --filter label=com.docker.compose.project=.* --format {{.Names}}.*{{.State}}.*{{.Status}}' || true)"
-check "docker was called once per project, in two collect runs" "12" "$(grep -c '^docker ' "$FAKE/calls.log")"
+check "docker calls are ps -a with a project label or the spend query" "0" "$(grep '^docker ' "$FAKE/calls.log" | grep -v '^docker ps -a --filter label=com.docker.compose.project=.* --format {{.Names}}.*{{.State}}.*{{.Status}}' | grep -vc '^docker exec -e PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000 [a-z0-9_-]*-db sh -c exec psql .* sh SELECT json_build_object(' || true)"
+check "docker ps was called once per project, in two collect runs" "12" "$(grep -c '^docker ps ' "$FAKE/calls.log")"
+check "the spend query ran once per running db, in two collect runs" "allerac-db allerac-db openworld-db openworld-db web-db web-db" \
+    "$(grep '^docker exec ' "$FAKE/calls.log" | awk '{print $8}' | sort | paste -sd ' ')"
 check "docker calls have stdin on /dev/null" "0" "$(grep '^docker ' "$FAKE/calls.log" | grep -vc 'stdin=/dev/null\]' || true)"
 
 # No secret anywhere in the output.
@@ -282,6 +309,12 @@ exec 9<&-
 # --no-probe
 collect --dry-run --no-probe > "$TMP/np.json" 2>/dev/null
 check "--no-probe records everything unreachable" "False" "$(unit openworld 'u["probe"]["reachable"]' "$TMP/np.json")"
+
+# --no-spend
+: > "$FAKE/calls.log"
+collect --dry-run --no-spend > "$TMP/ns.json" 2>/dev/null
+check "--no-spend records no spend" "None" "$(unit allerac 'u["spend"]' "$TMP/ns.json")"
+check "--no-spend runs no docker exec" "0" "$(grep -c '^docker exec ' "$FAKE/calls.log" || true)"
 
 # A server name that is not a plain name falls back to the hostname; no name set -> hostname.
 PATH="$BIN:$PATH" ALLERAC_UNITS_DIR="$UNITS" ALLERAC_SERVER_NAME='bad name;rm' bash "$SCRIPT" --main-dir "$MAIN" --cron-backup-dir "$CRON" --stdout > "$TMP/sn.json" 2> "$TMP/sn.err"

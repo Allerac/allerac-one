@@ -1,3 +1,5 @@
+import { validateImageAttachments } from './image-attachment-validation';
+
 export const CHAT_PROVIDERS = ['github', 'ollama', 'gemini', 'anthropic', 'openai'] as const;
 
 export type ChatProvider = typeof CHAT_PROVIDERS[number];
@@ -68,6 +70,8 @@ export function parseChatRequestBody(body: unknown): ChatRequestInput {
     })
   );
 
+  const imageContentValid = imagesValid && validateImageAttachments(imageAttachments as ChatImageAttachment[] | undefined).ok;
+
   if (
     typeof message !== 'string'
     || message.length > MAX_MESSAGE_LENGTH
@@ -76,7 +80,7 @@ export function parseChatRequestBody(body: unknown): ChatRequestInput {
     || (preSelectedSkillId != null && !UUID_PATTERN.test(preSelectedSkillId))
     || (defaultSkillName != null && !DOMAIN_PATTERN.test(defaultSkillName))
     || (postContext != null && postContext.length > MAX_POST_CONTEXT_LENGTH)
-    || !imagesValid
+    || !imageContentValid
     || (!message.trim() && (!Array.isArray(imageAttachments) || imageAttachments.length === 0))
   ) {
     throw new InvalidChatRequestError();

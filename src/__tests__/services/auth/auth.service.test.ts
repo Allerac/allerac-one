@@ -1,5 +1,6 @@
 import '../../../__tests__/__mocks__/db'; // Import mock first
-import { AuthService, User } from '@/app/services/auth/auth.service';
+import crypto from 'crypto';
+import { AuthService, User, hashSessionToken } from '@/app/services/auth/auth.service';
 import pool from '@/app/clients/db';
 
 jest.mock('bcrypt', () => ({
@@ -415,37 +416,95 @@ describe('AuthService', () => {
   });
 
   describe('migratePassword()', () => {
-    it('should migrate v1 account to v2', async () => {
-      const email = 'v1user@test.com';
-      const newPassword = 'newpassword123';
+    const currentPassword = 'legacy-password';
+    const newPassword = 'newpassword123';
+    const v1Row = {
+      id: 'user_v1',
+      email: 'v1user@test.com',
+      name: 'V1 User',
+      password_hash: `hashed_${currentPassword}`,
+      password_hash_version: 1,
+      created_at: new Date(),
+    };
 
+    it('should migrate a v1 account to v2 after verifying the current password', async () => {
       // Query: find v1 user
-      mockQuery.mockResolvedValueOnce({
-        rows: [
-          {
-            id: 'user_v1',
-            email,
-            name: 'V1 User',
-            password_hash_version: 1,
-            created_at: new Date(),
-          },
-        ],
-      });
+      mockQuery.mockResolvedValueOnce({ rows: [v1Row] });
       // Query: update password
-      mockQuery.mockResolvedValueOnce({ rows: [] });
+      mockQuery.mockResolvedValueOnce({ rows: [], rowCount: 1 });
+      // Query: revoke older sessions
+      mockQuery.mockResolvedValueOnce({ rows: [], rowCount: 2 });
       // Query: create session
       mockQuery.mockResolvedValueOnce({ rows: [] });
 
-      const result = await authService.migratePassword(email, newPassword);
+      const result = await authService.migratePassword(v1Row.email, currentPassword, newPassword);
 
       expect(result.success).toBe(true);
-      expect((result as any).user.email).toBe(email);
+      expect((result as any).user.email).toBe(v1Row.email);
       expect((result as any).session.token).toBeDefined();
 
       // Check update query
       const updateCall = mockQuery.mock.calls[1];
       expect(updateCall[0]).toContain('UPDATE users');
+      expect(updateCall[0]).toContain('password_hash_version = 1');
+      expect(updateCall[1][0]).toBe(`hashed_${newPassword}`);
       expect(updateCall[1][1]).toBe('user_v1'); // user ID
+
+      // Older sessions are revoked after the password update and before the new session is created.
+      const revokeIndex = mockQuery.mock.calls.findIndex(([sql]: [string]) =>
+        String(sql).includes('DELETE FROM user_sessions WHERE user_id'),
+      );
+      const insertIndex = mockQuery.mock.calls.findIndex(([sql]: [string]) =>
+        String(sql).includes('INSERT INTO user_sessions'),
+      );
+      expect(revokeIndex).toBeGreaterThan(1);
+      expect(insertIndex).toBeGreaterThan(revokeIndex);
+      expect(mockQuery.mock.calls[revokeIndex][1]).toEqual(['user_v1']);
+    });
+
+    it('should not revoke sessions when migration fails', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [v1Row] });
+
+      await authService.migratePassword(v1Row.email, 'wrong-password', newPassword);
+
+      expect(mockQuery.mock.calls.some(([sql]: [string]) => String(sql).includes('DELETE FROM user_sessions'))).toBe(false);
+    });
+
+    it('should not change the password or create a session when the current password is wrong', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [v1Row] });
+
+      const result = await authService.migratePassword(v1Row.email, 'wrong-password', newPassword);
+
+      expect(result.success).toBe(false);
+      expect(result.success ? undefined : result.error).toBe('Invalid email or password');
+      expect(mockQuery).toHaveBeenCalledTimes(1);
+      expect(mockQuery.mock.calls.some(([sql]: [string]) => String(sql).includes('UPDATE users'))).toBe(false);
+    });
+
+    it('should not change the password when the current password is missing', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [v1Row] });
+
+      const result = await authService.migratePassword(
+        v1Row.email,
+        undefined as unknown as string,
+        newPassword
+      );
+
+      expect(result.success).toBe(false);
+      expect(result.success ? undefined : result.error).toBe('Invalid email or password');
+      expect(mockQuery).toHaveBeenCalledTimes(1);
+    });
+
+    it('should fail when the account was migrated concurrently', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [v1Row] });
+      // The guarded UPDATE matches no row because the version is no longer 1
+      mockQuery.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+
+      const result = await authService.migratePassword(v1Row.email, currentPassword, newPassword);
+
+      expect(result.success).toBe(false);
+      expect(result.success ? undefined : result.error).toBe('Invalid email or password');
+      expect(mockQuery).toHaveBeenCalledTimes(2);
     });
 
     it('should reject migration for v2 accounts', async () => {
@@ -455,6 +514,7 @@ describe('AuthService', () => {
           {
             id: 'user_v2',
             email: 'v2user@test.com',
+            password_hash: `hashed_${currentPassword}`,
             password_hash_version: 2,
             created_at: new Date(),
           },
@@ -463,11 +523,13 @@ describe('AuthService', () => {
 
       const result = await authService.migratePassword(
         'v2user@test.com',
-        'newpassword'
+        currentPassword,
+        newPassword
       );
 
       expect(result.success).toBe(false);
       expect((result as any).error).toBe('Invalid email or password');
+      expect(mockQuery).toHaveBeenCalledTimes(1);
     });
 
     it('should return error for non-existent user', async () => {
@@ -475,6 +537,7 @@ describe('AuthService', () => {
 
       const result = await authService.migratePassword(
         'nonexistent@test.com',
+        currentPassword,
         'password'
       );
 
@@ -485,7 +548,7 @@ describe('AuthService', () => {
     it('should handle migration errors', async () => {
       mockQuery.mockRejectedValueOnce(new Error('DB error'));
 
-      const result = await authService.migratePassword('user@test.com', 'password');
+      const result = await authService.migratePassword('user@test.com', currentPassword, 'password');
 
       expect(result.success).toBe(false);
       expect((result as any).error).toBe('Migration failed');
@@ -512,7 +575,7 @@ describe('AuthService', () => {
       expect(result).toEqual(user);
       expect(mockQuery).toHaveBeenCalledWith(
         expect.stringContaining('JOIN users u ON s.user_id = u.id'),
-        [token]
+        [hashSessionToken(token)]
       );
     });
 
@@ -552,7 +615,7 @@ describe('AuthService', () => {
       expect(result.success).toBe(true);
       expect(mockQuery).toHaveBeenCalledWith(
         expect.stringContaining('DELETE FROM user_sessions WHERE token'),
-        [token]
+        [hashSessionToken(token)]
       );
     });
 
@@ -562,6 +625,49 @@ describe('AuthService', () => {
       const result = await authService.logout('token');
 
       expect(result.success).toBe(false);
+    });
+  });
+
+  describe('session token hashing', () => {
+    it('stores only the SHA-256 hash in user_sessions and returns the raw token', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [] });
+
+      const result = await authService.createSession('user_hash_1');
+      const expectedHash = crypto.createHash('sha256').update(result.token).digest('hex');
+
+      const [, params] = mockQuery.mock.calls[0];
+      expect(params[1]).toBe(expectedHash);
+      expect(params[1]).not.toBe(result.token);
+    });
+
+    it('hashes the token when checking session creation time', async () => {
+      const rawToken = 'raw_session_token_abc';
+      const createdAt = new Date('2026-12-26T10:00:00Z');
+      mockQuery.mockResolvedValueOnce({ rows: [{ created_at: createdAt }] });
+
+      const result = await authService.getSessionCreatedAt(rawToken, 'user_1');
+
+      expect(result).toEqual(createdAt);
+      expect(mockQuery).toHaveBeenCalledWith(
+        expect.stringContaining('SELECT created_at FROM user_sessions WHERE token = $1'),
+        [hashSessionToken(rawToken), 'user_1'],
+      );
+    });
+
+    it('does not authenticate plaintext token rows in user_sessions', async () => {
+      const rawToken = 'legacy_plaintext_session_token';
+      const plaintextStore = new Map<string, { id: string; email: string }>([
+        [rawToken, { id: 'u-legacy', email: 'legacy@example.com' }],
+      ]);
+
+      mockQuery.mockImplementationOnce(async (_sql: string, params: unknown[]) => {
+        const queriedToken = String(params[0]);
+        const row = plaintextStore.get(queriedToken);
+        return { rows: row ? [row] : [] };
+      });
+
+      const user = await authService.validateSession(rawToken);
+      expect(user).toBeNull();
     });
   });
 

@@ -20,6 +20,7 @@ jest.mock('@/app/services/llm/chat-model-resolver', () => ({
 }));
 jest.mock('@/app/lib/operation-limiter', () => ({
   acquireOperationLimit: jest.fn(() => ({ allowed: false })),
+  acquireOperationLimitAsync: jest.fn(async () => ({ allowed: false })),
   operationLimitResponse: jest.fn(() => Response.json({ error: 'limited' }, { status: 429 })),
 }));
 const getConversationForUser = jest.fn();

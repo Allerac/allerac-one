@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { federationClient } from '@/federation/federation-client.instance';
 import { requireSessionAdmin } from '../../../_lib/auth';
 import { federationErrorResponse } from '../../../_lib/federation';
@@ -9,6 +10,8 @@ type Context = { params: Promise<{ id: string }> };
 
 /** Live identity & role of a paired Unit plus its agents (P3.5). Admin only. */
 export async function GET(_request: Request, context: Context): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   try {
     const admin = await requireSessionAdmin();
     const { id } = await context.params;

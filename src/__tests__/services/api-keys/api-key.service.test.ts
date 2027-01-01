@@ -76,6 +76,7 @@ describe('ApiKeyService', () => {
       name: 'User',
       is_admin: false,
       created_at: new Date('2026-01-01T00:00:00.000Z'),
+      apiKeyId: 'key-id',
     });
     expect(mockQuery).toHaveBeenNthCalledWith(
       1,

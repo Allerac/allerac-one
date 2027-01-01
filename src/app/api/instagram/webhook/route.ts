@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 /**
  * /api/instagram/webhook — Real-time Instagram DM automation
  *
@@ -14,6 +15,7 @@
 import { InstagramCredentialsService } from '@/app/services/instagram/instagram-credentials.service';
 import { InstagramGraphService } from '@/app/services/instagram/instagram-graph.service';
 import { LLMService } from '@/app/services/llm/llm.service';
+import { providerBaseUrl } from '@/app/services/llm/provider-credentials';
 import { verifySha256WebhookSignature } from '@/app/lib/webhook-signature';
 
 const credService      = new InstagramCredentialsService();
@@ -60,6 +62,8 @@ interface InstagramWebhookBody {
 // ── GET — webhook verification ───────────────────────────────────────────────
 
 export async function GET(request: Request) {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   const { searchParams } = new URL(request.url);
   const mode      = searchParams.get('hub.mode');
   const token     = searchParams.get('hub.verify_token');
@@ -77,6 +81,8 @@ export async function GET(request: Request) {
 // ── POST — incoming events ───────────────────────────────────────────────────
 
 export async function POST(request: Request) {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   if (!APP_SECRET) {
     console.error('[Instagram Webhook] INSTAGRAM_APP_SECRET is not configured');
     return new Response('Webhook not configured', { status: 503 });
@@ -235,12 +241,14 @@ async function handleDM({
   let reply: string;
   try {
     if (GITHUB_TOKEN) {
-      const llm = new LLMService('github', 'https://models.inference.ai.azure.com', { githubToken: GITHUB_TOKEN });
+      const llm = new LLMService('github', providerBaseUrl('github'), { githubToken: GITHUB_TOKEN });
       const res = await llm.chatCompletion({
         model: 'gpt-4o-mini',
         messages: llmMessages,
         max_tokens: 300,
         temperature: 0.7,
+        purpose: 'social',
+        domain: 'social',
       });
       reply = res.choices[0]?.message?.content?.trim() ?? '';
     } else {
@@ -250,6 +258,8 @@ async function handleDM({
         messages: llmMessages,
         max_tokens: 300,
         temperature: 0.7,
+        purpose: 'social',
+        domain: 'social',
       });
       reply = res.choices[0]?.message?.content?.trim() ?? '';
     }

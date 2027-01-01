@@ -145,6 +145,22 @@ describe('GET /api/admin/units: response', () => {
     expect(openworld.containers).toMatchObject({ running: 6, total: 7, unhealthy: 0 });
   });
 
+  it('passes each unit\'s LLM spend through, and null where the snapshot has none', async () => {
+    const spend = {
+      last24hUsd: 0.5, monthUsd: 3.25, monthRequests: 120,
+      providers: [{ provider: 'gemini', monthUsd: 3.25, monthRequests: 120 }],
+    };
+    await writeInventory((d) => {
+      (d.units as Array<Record<string, unknown>>)[1].spend = spend;
+    });
+    asAdmin();
+    const { data } = await (await get()).json();
+    const byName = Object.fromEntries(data.units.map((u: { name: string }) => [u.name, u]));
+    expect(byName.openworld.spend).toEqual(spend);
+    expect(byName.allerac.spend).toBeNull();
+    expect(byName.web.spend).toBeNull();
+  });
+
   it('uses ALLERAC_SERVER_NAME over the name in the inventory', async () => {
     await writeInventory();
     process.env.ALLERAC_SERVER_NAME = 'napols';
@@ -188,7 +204,7 @@ describe('GET /api/admin/units: response', () => {
     asAdmin();
     const { data } = await (await get()).json();
     expect(data.units.map((u: { name: string }) => u.name)).toEqual(['allerac', 'openworld', 'web', 'tutor']);
-    expect(data.units[0]).toMatchObject({ role: 'main', status: 'unknown', containers: null, version: { commit: 'abc1234' } });
+    expect(data.units[0]).toMatchObject({ role: 'main', status: 'unknown', containers: null, spend: null, version: { commit: 'abc1234' } });
   });
 
   it('is 200 with available:false and only the main row from build info when the inventory is missing', async () => {
@@ -208,7 +224,7 @@ describe('GET /api/admin/units: response', () => {
       name: 'allerac', role: 'main', profile: 'personal', appPort: 8080, hostname: null,
       branch: null, commit: null, status: 'unknown',
       version: { release: 'unreleased', commit: 'abc1234', builtAt: '2026-12-11T03:00:06Z' },
-      reachability: 'unknown', containers: null, lastBackup: null,
+      reachability: 'unknown', containers: null, lastBackup: null, spend: null,
     }]);
   });
 

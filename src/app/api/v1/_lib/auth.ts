@@ -2,6 +2,7 @@ import { assertDomainAccess, requireCurrentUser, UnauthorizedError } from '@/app
 import type { User } from '@/app/services/auth/auth.service';
 import { apiKeyService, type ServicePrincipalRef } from '@/app/services/api-keys/api-key.service';
 import { ForbiddenError } from '@/app/lib/auth-session';
+import { assertPrivateUnitAllowsApiKeys } from '@/app/lib/v2-private-units';
 
 export interface ApiUser {
   id: string;
@@ -9,6 +10,7 @@ export interface ApiUser {
   name: string | null;
   isAdmin: boolean;
   authMode: 'session' | 'api_key' | 'service_key';
+  apiKeyId?: string;
 }
 
 /** Who is calling: a person (session or personal key) or a service principal. */
@@ -35,6 +37,7 @@ export async function requireApiPrincipal(scope: string, request?: Request): Pro
     return { type: 'user', user: toApiUser(user, 'session') };
   }
 
+  assertPrivateUnitAllowsApiKeys();
   const user = await apiKeyService.validateBearerToken(bearerToken, scope);
   if (!user) throw new UnauthorizedError();
 
@@ -60,13 +63,14 @@ export async function requireSessionAdmin(): Promise<ApiUser> {
   return user;
 }
 
-function toApiUser(user: User, authMode: ApiUser['authMode']): ApiUser {
+function toApiUser(user: User & { apiKeyId?: string }, authMode: ApiUser['authMode']): ApiUser {
   return {
     id: user.id,
     email: user.email,
     name: user.name,
     isAdmin: user.is_admin,
     authMode,
+    ...(user.apiKeyId ? { apiKeyId: user.apiKeyId } : {}),
   };
 }
 

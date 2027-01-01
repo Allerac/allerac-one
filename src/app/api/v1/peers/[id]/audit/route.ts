@@ -1,3 +1,4 @@
+import { privateUnitBlockedResponse } from '@/app/lib/v2-private-units';
 import { federationAuditRepository } from '@/federation/audit.repository';
 import { requireSessionAdmin } from '../../../_lib/auth';
 import { federationErrorResponse } from '../../../_lib/federation';
@@ -9,6 +10,8 @@ type Context = { params: Promise<{ id: string }> };
 
 /** Recent federation calls to and from one peer (admin only). */
 export async function GET(request: Request, context: Context): Promise<Response> {
+  const _privateBlocked = privateUnitBlockedResponse(404);
+  if (_privateBlocked) return _privateBlocked;
   try {
     await requireSessionAdmin();
     const { id } = await context.params;

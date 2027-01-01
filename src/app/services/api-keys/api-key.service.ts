@@ -2,6 +2,8 @@ import crypto from 'crypto';
 import pool from '@/app/clients/db';
 import type { User } from '@/app/services/auth/auth.service';
 import { hasScope, isServiceAllowedScope, unknownScopes } from './api-key-scopes';
+import { isControlPlaneEnabled, isControlPlaneKind, isManageScope, noteControlPlaneKey } from '@/app/lib/v1-control-plane';
+import { currentKeyAttribution, recordPublicKeyUsage } from '@/app/lib/v1-attribution';
 
 const TOKEN_PREFIX = 'alr_live_';
 const TOKEN_RANDOM_BYTES = 32;
@@ -26,7 +28,7 @@ export interface ServicePrincipalRef {
 }
 
 /** User returned by bearer validation; `principal` is set for service keys. */
-export type BearerUser = User & { principal?: ServicePrincipalRef };
+export type BearerUser = User & { apiKeyId?: string; principal?: ServicePrincipalRef };
 
 export interface CreatedControlApiKey {
   apiKey: ControlApiKey;
@@ -89,8 +91,20 @@ export class ApiKeyService {
     if (unknown.length > 0) {
       throw new ApiKeyInvalidScopesError(`Unknown scope(s): ${unknown.join(', ')}`);
     }
+    const wantsManage = params.scopes.some(scope => isManageScope(scope));
+    if (wantsManage && !params.principalId) {
+      // V1 D2: management scopes belong to control-plane principals only.
+      throw new ApiKeyInvalidScopesError('Management scopes can only be issued to a control-plane principal.');
+    }
     if (params.principalId) {
-      const disallowed = params.scopes.filter(scope => !isServiceAllowedScope(scope));
+      let controlPlane = false;
+      if (wantsManage && isControlPlaneEnabled()) {
+        const kind = await pool.query('SELECT kind FROM service_principals WHERE id = $1', [params.principalId]);
+        controlPlane = isControlPlaneKind(kind.rows[0]?.kind);
+      }
+      const disallowed = controlPlane
+        ? params.scopes.filter(scope => !isManageScope(scope))
+        : params.scopes.filter(scope => !isServiceAllowedScope(scope));
       if (disallowed.length > 0) {
         throw new ApiKeyInvalidScopesError(`Scope(s) not allowed for service keys: ${disallowed.join(', ')}`);
       }
@@ -183,15 +197,36 @@ export class ApiKeyService {
     const isService = Boolean(row.principal_id);
     // Deny by default: empty scope lists and unknown scopes grant nothing.
     // Service keys are additionally limited to the service allow-list.
-    const allowed = hasScope(row.scopes, requiredScope)
-      && (!isService || isServiceAllowedScope(requiredScope));
+    let allowed: boolean;
+    if (isManageScope(requiredScope)) {
+      // V1 D2: manage:* is granted only to control-plane principals, flag on.
+      allowed = isControlPlaneEnabled()
+        && isService
+        && isControlPlaneKind(row.principal_kind)
+        && Array.isArray(row.scopes)
+        && row.scopes.includes(requiredScope);
+    } else if (isService && isControlPlaneKind(row.principal_kind)) {
+      // A control-plane key never gets peer or public scopes.
+      allowed = false;
+    } else {
+      allowed = hasScope(row.scopes, requiredScope)
+        && (!isService || isServiceAllowedScope(requiredScope));
+    }
 
     if (isService) {
       await this.recordUsage(row.key_id, row.principal_id, requiredScope, allowed);
+    } else {
+      // V1: per-key usage rows for public and legacy keys (flag-gated, best effort).
+      await recordPublicKeyUsage(row.key_id, requiredScope, allowed);
     }
     if (!allowed) {
       throw new ApiKeyMissingScopeError(requiredScope);
     }
+
+    // V1: the key of this request, for per-key attribution (flag-gated context).
+    const attribution = currentKeyAttribution();
+    if (attribution) attribution.apiKeyId = row.key_id;
+    noteControlPlaneKey(row.key_id);
 
     await pool.query(
       'UPDATE control_api_keys SET last_used_at = NOW() WHERE id = $1',
@@ -204,6 +239,7 @@ export class ApiKeyService {
       name: row.name,
       is_admin: row.is_admin,
       created_at: row.created_at,
+      apiKeyId: row.key_id,
       ...(isService
         ? { principal: { id: row.principal_id, name: row.principal_name, kind: row.principal_kind } }
         : {}),

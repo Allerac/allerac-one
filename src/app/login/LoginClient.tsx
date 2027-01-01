@@ -36,6 +36,9 @@ export default function LoginClient({ resumeSetup = false }: LoginClientProps) {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [migrationEmail, setMigrationEmail] = useState('');
+  // Password typed on the login form; the migration step sends it so the
+  // server can check it before replacing the legacy password.
+  const [migrationCurrentPassword, setMigrationCurrentPassword] = useState('');
 
   const [error, setError] = useState('');
   const [forgotSuccess, setForgotSuccess] = useState('');
@@ -79,6 +82,7 @@ export default function LoginClient({ resumeSetup = false }: LoginClientProps) {
         router.push(redirectTo);
       } else if ('needsMigration' in result && result.needsMigration) {
         setMigrationEmail(email);
+        setMigrationCurrentPassword(password);
         setPassword('');
         setConfirmPassword('');
         setMode('migration');
@@ -143,7 +147,7 @@ export default function LoginClient({ resumeSetup = false }: LoginClientProps) {
     setError('');
     try {
       const hashed = await prehashPassword(password);
-      const result = await authActions.migratePassword(migrationEmail, hashed);
+      const result = await authActions.migratePassword(migrationEmail, migrationCurrentPassword, hashed);
       if (result.success) {
         const redirectTo = await authActions.getLoginRedirect();
         router.push(redirectTo);
@@ -359,7 +363,7 @@ export default function LoginClient({ resumeSetup = false }: LoginClientProps) {
             {(isMigration || isForgot) && (
               <button
                 type="button"
-                onClick={() => { setMode('login'); setError(''); setForgotSuccess(''); }}
+                onClick={() => { setMode('login'); setError(''); setForgotSuccess(''); setMigrationCurrentPassword(''); }}
                 style={{ background: 'none', border: 'none', fontSize: '10px', color: '#000080', cursor: 'pointer', textDecoration: 'underline', padding: 0 }}
               >
                 Back to login

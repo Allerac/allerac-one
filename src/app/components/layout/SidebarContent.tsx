@@ -239,6 +239,8 @@ export default function SidebarContent({
         <div className="px-2 pt-2 pb-3 space-y-0.5">
           {showWorkspace && (
             <SidebarButton
+              // Full page load kept on purpose (unchanged behaviour).
+              // eslint-disable-next-line @next/next/no-location-assign-relative-destination
               onClick={() => window.location.href = '/workspace'}
               collapsed={isSidebarCollapsed}
               label="Workspace"
