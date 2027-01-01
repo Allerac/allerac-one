@@ -10,6 +10,7 @@ import {
   NEW_UNIT_MODE_DESCRIPTIONS,
   type NewUnitAccessMode,
   isAllowedUnitProfile,
+  portOffsetForSuggestedPort,
   suggestNextPort,
   validateUnitHostname,
   validateUnitPort,
@@ -521,6 +522,14 @@ export default function V1NewUnit({
                   />
                   {showPortError && portValidation.error && (
                     <span className="v1-xs v1-error-text" role="alert">{portValidation.error}</span>
+                  )}
+                  {!portValidation.error && portValidation.port !== null
+                    && portOffsetForSuggestedPort(portValidation.port) === null && (
+                    <V1Notice tone="warn">
+                      Port {portValidation.port} cannot be requested: new-unit.sh only accepts
+                      ports 8081 to 8179 (via --port-offset). It will pick the lowest free port
+                      itself; check APP_PORT in the Unit .env.
+                    </V1Notice>
                   )}
                   {!portValidation.error && portInUse && (
                     <V1Notice tone="warn">

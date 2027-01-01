@@ -201,10 +201,10 @@ describe('/new-unit command generator', () => {
     '# 1. Update the primary repo and preview the Unit plan (dry run)',
     'cd ~/allerac-one',
     'git fetch origin',
-    'scripts/units/new-unit.sh website --profile openworld --hostname website.allerac.ai --dry-run',
+    'scripts/units/new-unit.sh website --profile openworld --hostname website.allerac.ai --port-offset 1 --with-ollama --dry-run',
     '',
     '# 2. Create the Unit worktree, branch, and .env (fresh secrets)',
-    'scripts/units/new-unit.sh website --profile openworld --hostname website.allerac.ai',
+    'scripts/units/new-unit.sh website --profile openworld --hostname website.allerac.ai --port-offset 1 --with-ollama',
     '',
     '# 3. Inspect services, start the Unit, and verify locally',
     'cd ~/allerac-units/website',
@@ -222,8 +222,8 @@ describe('/new-unit command generator', () => {
 
   it('adds private mode, the V2 flag, local embeddings and --with-ollama for Private', () => {
     const out = buildHostUnitCommands({ ...params, profile: 'personal', mode: 'private' });
-    expect(out).toContain('scripts/units/new-unit.sh website --profile personal --hostname website.allerac.ai --with-ollama\n');
-    expect(out).toContain('scripts/units/new-unit.sh website --profile personal --hostname website.allerac.ai --with-ollama --dry-run');
+    expect(out).toContain('scripts/units/new-unit.sh website --profile personal --hostname website.allerac.ai --port-offset 1 --with-ollama\n');
+    expect(out).toContain('scripts/units/new-unit.sh website --profile personal --hostname website.allerac.ai --port-offset 1 --with-ollama --dry-run');
     expect(out).toContain("echo 'ALLERAC_UNIT_MODE=private' >> .env");
     expect(out).toContain("echo 'ALLERAC_V2_PRIVATE_UNITS_ENABLED=true' >> .env");
     expect(out).toContain("echo 'EMBEDDING_PROVIDER=ollama' >> .env");

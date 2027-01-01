@@ -31,18 +31,18 @@ export default function V1TracePanel({
     <div style={{ marginTop: collapsible ? 6 : 0 }}>
       <dl className="v1-kv">
         <dt>Model</dt>
-        <dd>
+        <dd className="v1-long-text">
           {trace.model ?? 'n/a'} ({trace.provider ?? 'n/a'}) &middot; mode: {trace.mode ?? 'normal'}
           {trace.preview ? ' · draft preview' : ''}
         </dd>
         <dt>Model attempts</dt>
-        <dd>
+        <dd className="v1-long-text">
           {trace.modelAttempts.length
             ? trace.modelAttempts.map((a) => `${a.model} (${a.reason ?? 'ok'})`).join(', ')
             : 'none'}
         </dd>
         <dt>Tools</dt>
-        <dd>
+        <dd className="v1-long-text">
           {trace.toolSteps.length
             ? trace.toolSteps.map((s) => `${s.name}${s.ok === false ? ' (failed)' : ''}`).join(', ')
             : 'none'}
@@ -54,11 +54,11 @@ export default function V1TracePanel({
         <dt>Cost</dt>
         <dd>{trace.costUsd == null ? 'unknown' : `$${trace.costUsd.toFixed(6)}`}</dd>
       </dl>
-      <div className="v1-xs v1-muted" style={{ marginTop: 8 }}>
+      <div className="v1-xs v1-muted v1-long-text" style={{ marginTop: 8 }}>
         Request: {trace.requestId ?? 'n/a'} &middot; Release: {trace.releaseId ?? 'none'}
       </div>
       {trace.error && (
-        <div className="v1-notice v1-notice-bad" style={{ marginTop: 8 }}>
+        <div className="v1-notice v1-notice-bad v1-long-text" style={{ marginTop: 8 }}>
           <strong>Error:</strong> {trace.error}
         </div>
       )}

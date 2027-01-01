@@ -28,6 +28,10 @@ jest.mock('@/app/services/user/user-settings.service', () => ({
   })),
 }));
 
+jest.mock('@/app/services/system/system-settings.service', () => ({
+  SystemSettingsService: jest.fn().mockImplementation(() => ({ loadAll: jest.fn().mockResolvedValue({}) })),
+}));
+
 jest.mock('@/app/api/skill-eval/generate-response', () => ({
   generateResponse: jest.fn(),
 }));
@@ -53,7 +57,7 @@ const validBody = {
 function request(): Request {
   return new Request('http://localhost/api/domains/skill-chat', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Origin: 'http://localhost' },
     body: JSON.stringify(validBody),
   });
 }

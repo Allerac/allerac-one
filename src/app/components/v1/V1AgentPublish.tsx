@@ -201,7 +201,7 @@ curl -X POST "${endpointUrl}/<CONVERSATION_ID>/messages" \\
       )}
     <div data-testid="v1-agent-publish" className="v1-row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
       {/* Left column: Published version & API access */}
-      <div className="v1-col v1-grow" style={{ minWidth: 380 }}>
+      <div className="v1-col v1-grow v1-publish-main">
         <V1Card
           title="Published version"
           badge={
@@ -312,11 +312,11 @@ curl -X POST "${endpointUrl}/<CONVERSATION_ID>/messages" \\
             </div>
           )}
 
-          <div style={{ overflowX: 'auto' }}>
+          <div className="v1-publish-keys-scroll" style={{ overflowX: 'auto' }}>
             <table data-testid="v1-publish-keys" className="v1-table">
               <thead>
                 <tr>
-                  <th>Name</th>
+                  <th className="v1-publish-key-name">Name</th>
                   <th>Key (masked)</th>
                   <th className="v1-num">Calls</th>
                   <th className="v1-num">Spend</th>
@@ -327,7 +327,7 @@ curl -X POST "${endpointUrl}/<CONVERSATION_ID>/messages" \\
               <tbody>
                 {keys.map((k) => (
                   <tr key={k.id} style={{ color: k.revokedAt ? '#888' : undefined }}>
-                    <td style={{ fontWeight: 500 }}>{k.name}</td>
+                    <td className="v1-publish-key-name" style={{ fontWeight: 500 }}>{k.name}</td>
                     <td><code className="v1-code">{k.prefix}••••••••</code></td>
                     <td className="v1-num">{k.domainCalls}</td>
                     <td className="v1-num">{formatUsd(k.domainUsd)}</td>
@@ -358,9 +358,9 @@ curl -X POST "${endpointUrl}/<CONVERSATION_ID>/messages" \\
       </div>
 
       {/* Right column: Public address + On / Off (pause) */}
-      <div className="v1-col" style={{ width: 360, flex: '0 0 auto', maxWidth: '100%' }}>
+      <div className="v1-col v1-publish-side" style={{ width: 360, flex: '0 0 auto', maxWidth: '100%' }}>
         <V1Card title="Public address">
-          <div className="v1-small" style={{ marginBottom: 10 }}>
+          <div className="v1-small v1-long-text" style={{ marginBottom: 10 }}>
             <strong>Public URL:</strong>{' '}
             {initial.publicUrl ? (
               <a href={initial.publicUrl} target="_blank" rel="noreferrer" className="v1-link">

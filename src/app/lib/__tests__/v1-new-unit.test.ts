@@ -6,6 +6,7 @@ import {
   isAllowedDetectHostname,
   isForbiddenIpAddress,
   parseAllowedDetectDomains,
+  portOffsetForSuggestedPort,
   suggestNextPort,
   validateUnitHostname,
   validateUnitPort,
@@ -156,8 +157,8 @@ describe('command builders', () => {
       port: 8084,
     });
     expect(cmds).toContain('git fetch origin');
-    expect(cmds).toContain('scripts/units/new-unit.sh website --profile alleracweb --hostname website.allerac.ai --dry-run');
-    expect(cmds).toContain('scripts/units/new-unit.sh website --profile alleracweb --hostname website.allerac.ai');
+    expect(cmds).toContain('scripts/units/new-unit.sh website --profile alleracweb --hostname website.allerac.ai --port-offset 4 --with-ollama --dry-run');
+    expect(cmds).toContain('scripts/units/new-unit.sh website --profile alleracweb --hostname website.allerac.ai --port-offset 4 --with-ollama');
     expect(cmds).toContain('cd ~/allerac-units/website');
     expect(cmds).toContain('docker compose config --services');
     expect(cmds).toContain('docker compose up -d --build');
@@ -192,3 +193,38 @@ describe('command builders', () => {
     ).toThrow();
   });
 });
+
+describe('public Units keep local Ollama and use the suggested port', () => {
+  const base = { slug: 'career', profile: 'career' as const, hostname: 'career.allerac.ai' };
+
+  it('adds --with-ollama to public Unit commands', () => {
+    const cmds = buildHostUnitCommands({ ...base, port: 8084 });
+    const lines = cmds.split('\n').filter((l) => l.startsWith('scripts/units/new-unit.sh'));
+    expect(lines).toHaveLength(2);
+    for (const line of lines) expect(line).toContain('--with-ollama');
+  });
+
+  it('passes the suggested port as --port-offset (port - 8080)', () => {
+    expect(portOffsetForSuggestedPort(8081)).toBe(1);
+    expect(portOffsetForSuggestedPort(8084)).toBe(4);
+    expect(portOffsetForSuggestedPort(8179)).toBe(99);
+    const cmds = buildHostUnitCommands({ ...base, port: 8084 });
+    expect(cmds).toContain('scripts/units/new-unit.sh career --profile career --hostname career.allerac.ai --port-offset 4 --with-ollama\n');
+    expect(cmds).toContain('curl -s http://localhost:8084/api/v1/version');
+    expect(buildCloudflareInstructions({ ...base, port: 8084 })).toContain('http://localhost:8084');
+    const priv = buildHostUnitCommands({ ...base, profile: 'personal', port: 8082, mode: 'private' });
+    expect(priv).toContain('--hostname career.allerac.ai --port-offset 2 --with-ollama');
+  });
+
+  it('does not pass or show a port that new-unit.sh cannot use', () => {
+    for (const port of [8080, 8180, 9000]) expect(portOffsetForSuggestedPort(port)).toBeNull();
+    const cmds = buildHostUnitCommands({ ...base, port: 9000 });
+    expect(cmds).not.toContain('--port-offset');
+    expect(cmds).not.toContain('localhost:9000');
+    expect(cmds).toContain('APP_PORT');
+    const cf = buildCloudflareInstructions({ ...base, port: 9000 });
+    expect(cf).not.toContain('localhost:9000');
+    expect(cf).toContain('<APP_PORT>');
+  });
+});
+

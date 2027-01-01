@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { apiAuthError, apiData, apiError, apiInternalError } from '../../../../_lib/responses';
-import { DraftConflictError, publishDraft } from '@/app/lib/v1-releases';
+import { DraftConflictError, PublishValidationError, publishDraft } from '@/app/lib/v1-releases';
 import { publishUnitBridgeDraft } from '@/app/lib/control-plane-bridge-client';
 import {
   PRIVATE_PUBLISH_MESSAGE,
@@ -83,6 +83,9 @@ export async function POST(request: Request, context: Context): Promise<Response
   } catch (error) {
     if (error instanceof DraftConflictError) {
       return apiError('draft_conflict', error.message, 409, { draft: error.current });
+    }
+    if (error instanceof PublishValidationError) {
+      return apiError('validation_error', error.message, 400);
     }
     if (error instanceof Error && error.message.includes('no instructions')) {
       return apiError('validation_error', error.message, 400);

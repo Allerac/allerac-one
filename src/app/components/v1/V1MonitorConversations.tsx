@@ -362,7 +362,7 @@ export default function V1MonitorConversations({
             <span className="v1-xs v1-muted">
               {metrics?.timeZone ?? 'UTC'} &middot; conversations kept 30 days
             </span>
-            <div className="v1-ml-auto" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <div className="v1-ml-auto v1-monitor-filter-options" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <label className="v1-small" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
                 <input type="checkbox" checked={flagged} onChange={(e) => setFlagged(e.target.checked)} /> Flagged
               </label>
@@ -370,7 +370,7 @@ export default function V1MonitorConversations({
                 <input type="checkbox" checked={errors} onChange={(e) => setErrors(e.target.checked)} /> Errors
               </label>
               {!privateMode && (
-              <label className="v1-small" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <label className="v1-small v1-monitor-key-filter" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                 <span className="v1-muted">API key</span>
                 <select
                   aria-label="API key filter"
@@ -472,28 +472,30 @@ export default function V1MonitorConversations({
                   <summary className="v1-link v1-small" style={{ cursor: 'pointer' }}>
                     Daily breakdown ({metrics.daily.length} {metrics.daily.length === 1 ? 'day' : 'days'})
                   </summary>
-                  <table className="v1-table" style={{ marginTop: 8 }}>
-                    <thead>
-                      <tr>
-                        <th>Day</th>
-                        <th className="v1-num">Convs</th>
-                        <th className="v1-num">Spend</th>
-                        <th className="v1-num">Avg ms</th>
-                        <th className="v1-num">Errs</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {metrics.daily.map((d) => (
-                        <tr key={d.day}>
-                          <td>{d.day}</td>
-                          <td className="v1-num">{d.conversations}</td>
-                          <td className="v1-num">${d.spendUsd.toFixed(4)}</td>
-                          <td className="v1-num">{d.avgResponseMs != null ? `${d.avgResponseMs} ms` : 'n/a'}</td>
-                          <td className="v1-num">{d.errors}</td>
+                  <div className="v1-mobile-table-scroll">
+                    <table className="v1-table" style={{ marginTop: 8 }}>
+                      <thead>
+                        <tr>
+                          <th>Day</th>
+                          <th className="v1-num">Convs</th>
+                          <th className="v1-num">Spend</th>
+                          <th className="v1-num">Avg ms</th>
+                          <th className="v1-num">Errs</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {metrics.daily.map((d) => (
+                          <tr key={d.day}>
+                            <td>{d.day}</td>
+                            <td className="v1-num">{d.conversations}</td>
+                            <td className="v1-num">${d.spendUsd.toFixed(4)}</td>
+                            <td className="v1-num">{d.avgResponseMs != null ? `${d.avgResponseMs} ms` : 'n/a'}</td>
+                            <td className="v1-num">{d.errors}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </details>
               )}
             </V1Card>
@@ -501,8 +503,7 @@ export default function V1MonitorConversations({
             <V1Card
               title={selectedConv ? (selectedConv.title || selectedConv.id.slice(0, 8)) : 'Conversation detail'}
               subtitle={selected ? `${messages.length} ${messages.length === 1 ? 'message' : 'messages'}` : undefined}
-              className="v1-grow"
-              style={{ minWidth: 360 }}
+              className="v1-grow v1-agent-fluid-panel"
             >
               <div data-testid="v1-monitor-detail">
                 {!selected ? (

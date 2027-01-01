@@ -14,12 +14,17 @@ import {
   requireCurrentAdmin,
 } from '@/app/lib/auth-session';
 import { UserSettingsService } from '@/app/services/user/user-settings.service';
+import { SystemSettingsService } from '@/app/services/system/system-settings.service';
+import { credentialsFrom } from '@/app/services/llm/provider-credentials';
 import { SkillsService } from '@/app/services/skills/skills.service';
 import { skillChatHistoryService } from '@/app/services/skills/skill-chat-history.service';
 import { generateResponse } from '../../skill-eval/generate-response';
 import { isServiceUnavailableError } from '@/app/lib/v1-unavailable';
+import { isSameOriginRequest } from '@/app/lib/v2-private-units';
+import { acquireOperationLimitAsync, operationLimitResponse, type OperationLease } from '@/app/lib/operation-limiter';
 
 const userSettingsService = new UserSettingsService();
+const systemSettingsService = new SystemSettingsService();
 const skillsService       = new SkillsService();
 
 const SKILL_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f-]{27,35}$/i;
@@ -44,7 +49,16 @@ interface SkillChatResponse {
   changes: ProposedChange[];
 }
 
-export async function POST(request: Request) {
+export async function POST(request: Request): Promise<Response> {
+  const state: { lease?: OperationLease } = {};
+  try {
+    return await handleSkillChat(request, state);
+  } finally {
+    state.lease?.release();
+  }
+}
+
+async function handleSkillChat(request: Request, state: { lease?: OperationLease }) {
   let user;
   try {
     user = await requireCurrentAdmin();
@@ -52,6 +66,10 @@ export async function POST(request: Request) {
     const authError = authenticationErrorResponse(error);
     if (authError) return authError;
     return Response.json({ error: 'Authentication failed' }, { status: 500 });
+  }
+
+  if (!isSameOriginRequest(request)) {
+    return Response.json({ error: 'Cross-origin request rejected' }, { status: 403 });
   }
 
   let body: {
@@ -88,12 +106,22 @@ export async function POST(request: Request) {
     return Response.json({ error: 'Invalid request' }, { status: 400 });
   }
 
-  const settings = await userSettingsService.loadUserSettings(user.id);
+  const limit = await acquireOperationLimitAsync('skill-chat', user.id);
+  if (!limit.allowed) return operationLimitResponse(limit);
+  state.lease = limit.lease;
+
+  // Same key resolution as the Test tab and the public chat: the admin's own
+  // key, else the Unit's key (Admin -> API keys), else the environment.
+  const [settings, systemSettings] = await Promise.all([
+    userSettingsService.loadUserSettings(user.id),
+    systemSettingsService.loadAll(),
+  ]);
+  const credentials = credentialsFrom(settings, systemSettings);
   const tokenByProvider: Record<string, string> = {
-    github: settings?.github_token || '',
-    anthropic: settings?.anthropic_api_key || '',
-    gemini: settings?.google_api_key || '',
-    openai: settings?.openai_api_key || '',
+    github: credentials.githubToken,
+    anthropic: credentials.anthropicApiKey,
+    gemini: credentials.googleApiKey,
+    openai: credentials.openaiApiKey,
     ollama: '',
   };
   const missingTokenLabel: Record<string, string> = {

@@ -236,7 +236,7 @@ export default function V1AgentBenchmark({ domain }: { domain: string }) {
           </div>
         </V1Card>
 
-        <V1Card title="Runs comparison" className="v1-grow" style={{ minWidth: 360 }}>
+        <V1Card title="Runs comparison" className="v1-grow v1-agent-fluid-panel">
           {runs.length === 0 ? (
             <V1EmptyState
               title="No benchmark runs yet"

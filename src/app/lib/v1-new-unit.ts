@@ -292,6 +292,34 @@ export function isForbiddenIpAddress(ip: string): boolean {
   return false;
 }
 
+/** Base host port of the primary Unit; new-unit.sh uses APP_PORT = 8080 + offset. */
+export const NEW_UNIT_APP_PORT_BASE = 8080;
+
+/**
+ * The --port-offset that makes new-unit.sh bind the suggested app port, or null
+ * when the port cannot be requested (new-unit.sh accepts offsets 1..99 only).
+ */
+export function portOffsetForSuggestedPort(port: number): number | null {
+  if (!Number.isInteger(port)) return null;
+  const offset = port - NEW_UNIT_APP_PORT_BASE;
+  return offset >= 1 && offset <= 99 ? offset : null;
+}
+
+/**
+ * Local check after start. When the suggested port cannot be passed to
+ * new-unit.sh, the script picks the port itself, so point at the APP_PORT it
+ * wrote to the Unit .env instead of showing a port that will not be used.
+ */
+function verifyCurl(port: number): string {
+  if (portOffsetForSuggestedPort(port) !== null) return `curl -s http://localhost:${port}/api/v1/version`;
+  return `# Check the port new-unit.sh chose: curl -s http://localhost:<APP_PORT>/api/v1/version (APP_PORT is in .env)`;
+}
+
+function portOffsetFlag(port: number): string {
+  const offset = portOffsetForSuggestedPort(port);
+  return offset === null ? '' : ` --port-offset ${offset}`;
+}
+
 export interface NewUnitCommandParams {
   slug: string;
   profile: UnitProfile;
@@ -330,7 +358,7 @@ export function buildHostUnitCommands(params: NewUnitCommandParams): string {
   const { slug, profile, hostname } = params;
   if (params.mode === 'private') {
     // Private Units keep the local Ollama so the budget fallback works out of the box.
-    const create = `scripts/units/new-unit.sh ${slug} --profile ${profile} --hostname ${hostname} --with-ollama`;
+    const create = `scripts/units/new-unit.sh ${slug} --profile ${profile} --hostname ${hostname}${portOffsetFlag(port)} --with-ollama`;
     return [
       '# 1. Update the primary repo and preview the Unit plan (dry run)',
       'cd ~/allerac-one',
@@ -349,23 +377,23 @@ export function buildHostUnitCommands(params: NewUnitCommandParams): string {
       '# 4. Inspect services, start the Unit, and verify locally',
       'docker compose config --services',
       'docker compose up -d --build',
-      `curl -s http://localhost:${port}/api/v1/version`,
+      verifyCurl(port),
     ].join('\n');
   }
   return [
     '# 1. Update the primary repo and preview the Unit plan (dry run)',
     'cd ~/allerac-one',
     'git fetch origin',
-    `scripts/units/new-unit.sh ${slug} --profile ${profile} --hostname ${hostname} --dry-run`,
+    `scripts/units/new-unit.sh ${slug} --profile ${profile} --hostname ${hostname}${portOffsetFlag(port)} --with-ollama --dry-run`,
     '',
     '# 2. Create the Unit worktree, branch, and .env (fresh secrets)',
-    `scripts/units/new-unit.sh ${slug} --profile ${profile} --hostname ${hostname}`,
+    `scripts/units/new-unit.sh ${slug} --profile ${profile} --hostname ${hostname}${portOffsetFlag(port)} --with-ollama`,
     '',
     '# 3. Inspect services, start the Unit, and verify locally',
     `cd ~/allerac-units/${slug}`,
     'docker compose config --services',
     'docker compose up -d --build',
-    `curl -s http://localhost:${port}/api/v1/version`,
+    verifyCurl(port),
   ].join('\n');
 }
 
@@ -432,7 +460,9 @@ export function buildCloudflareInstructions(params: {
     '2. Under Public hostnames -> Add a public hostname:',
     `   - Subdomain: ${subdomain}`,
     `   - Domain:    ${domain}`,
-    `   - Service:   http://localhost:${port}`,
+    portOffsetForSuggestedPort(port) !== null
+      ? `   - Service:   http://localhost:${port}`
+      : '   - Service:   http://localhost:<APP_PORT> (APP_PORT in the Unit .env)',
     `3. Confirm DNS has a CNAME / tunnel route for ${hostname} pointing to the host tunnel.`,
     `4. In ${envPath}, set the public URLs and restart the Unit:`,
     `   APP_URL=https://${hostname}`,

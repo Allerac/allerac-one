@@ -30,6 +30,7 @@ import {
 import {
   type Draft,
   DraftConflictError,
+  PublishValidationError,
   type Release,
   type ReleaseModel,
   type ReleaseRules,
@@ -189,6 +190,9 @@ export async function publishBridgeDraft(
         message: error.message,
         draft: error.current,
       };
+    }
+    if (error instanceof PublishValidationError) {
+      return { ok: false, status: 400, code: 'validation_error', message: error.message };
     }
     if (error instanceof Error && error.message.includes('no instructions')) {
       return { ok: false, status: 400, code: 'validation_error', message: error.message };

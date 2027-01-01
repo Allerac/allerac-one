@@ -224,28 +224,28 @@ export default function V1Knowledge({
             />
           </div>
         ) : (
-          <table data-testid="v1-knowledge-sources" className="v1-table">
-            <thead>
-              <tr>
-                <th>Source</th>
-                <th>Type</th>
-                <th>State</th>
-                <th>Added</th>
-                <th className="v1-num">Actions</th>
+          <table data-testid="v1-knowledge-sources" className="v1-table" role="table">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th role="columnheader">Source</th>
+                <th role="columnheader">Type</th>
+                <th role="columnheader">State</th>
+                <th role="columnheader">Added</th>
+                <th role="columnheader" className="v1-num">Actions</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {sources.map((s) => {
                 const st = stateInfo(s);
                 return (
-                  <tr key={s.documentId}>
-                    <td style={{ fontWeight: 500 }}>{s.filename}</td>
-                    <td>{s.sourceType}</td>
-                    <td><V1Badge tone={st.tone}>{st.label}</V1Badge></td>
-                    <td className="v1-muted">
+                  <tr key={s.documentId} role="row">
+                    <td role="cell" className="v1-long-text" style={{ fontWeight: 500 }}>{s.filename}</td>
+                    <td role="cell">{s.sourceType}</td>
+                    <td role="cell"><V1Badge tone={st.tone}>{st.label}</V1Badge></td>
+                    <td role="cell" className="v1-muted">
                       {s.uploadedAt ? s.uploadedAt.slice(0, 16).replace('T', ' ') : ''}
                     </td>
-                    <td className="v1-num">
+                    <td role="cell" className="v1-num">
                       <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                         {!s.deleted && s.inDraft && (
                           <V1Button
@@ -399,7 +399,7 @@ export default function V1Knowledge({
               {hits.length === 0 && <li className="v1-muted">No chunks found.</li>}
               {hits.map((h, i) => (
                 <li key={i}>
-                  <strong>{h.filename}</strong> #{h.chunkIndex}{' '}
+                  <strong className="v1-long-text">{h.filename}</strong> #{h.chunkIndex}{' '}
                   <V1Badge tone="neutral">{typeof h.similarity === 'number' ? h.similarity.toFixed(3) : h.similarity}</V1Badge>{' '}
                   <span className="v1-muted">{h.content.slice(0, 200)}</span>
                 </li>

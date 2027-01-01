@@ -117,7 +117,7 @@ describe('V1NewUnit 4-section flow', () => {
     expect(hostPre).toHaveClass('v1-pre');
     expect(hostPre).not.toHaveClass('v1-log-box');
     expect(hostPre).toHaveTextContent(
-      'scripts/units/new-unit.sh website --profile alleracweb --hostname website.allerac.ai --dry-run',
+      'scripts/units/new-unit.sh website --profile alleracweb --hostname website.allerac.ai --port-offset 3 --with-ollama --dry-run',
     );
     expect(screen.getByTestId('v1-new-unit-cloudflare-pre')).toHaveTextContent('http://localhost:8083');
 
