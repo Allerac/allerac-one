@@ -42,7 +42,7 @@ export default function V1AgentShell({ header, activeTab, children }: Props) {
             <span aria-hidden="true" className="v1-mono">
               {header.unit.slice(0, 2).toUpperCase()}
             </span>
-            <h1 className="v1-page-title">{header.unit}</h1>
+            <h1 className="v1-page-title v1-long-text">{header.unit}</h1>
             <V1Badge tone={statusTone} data-testid="v1-agent-status">
               {header.paused ? 'paused' : header.status}
             </V1Badge>
@@ -53,13 +53,13 @@ export default function V1AgentShell({ header, activeTab, children }: Props) {
               <V1Badge tone="ok" data-testid="v1-agent-bridge-live">Bridge: Live</V1Badge>
             )}
             {header.publicUrl && (
-              <a href={header.publicUrl} target="_blank" rel="noreferrer" className="v1-link v1-small">
+              <a href={header.publicUrl} target="_blank" rel="noreferrer" className="v1-link v1-small v1-long-text">
                 {header.publicUrl}
               </a>
             )}
           </div>
           <div className="v1-header-meta">
-            <span>
+            <span className="v1-long-text">
               <strong>Model:</strong> {header.currentModel ?? 'not configured'}
             </span>
             <span>

@@ -551,7 +551,7 @@ export default function V1Configure({
               </dd>
 
               <dt>Fallback model</dt>
-              <dd>
+              <dd className="v1-long-text">
                 {config?.model.fallbackModelId ?? 'Server default'}{' '}
                 <Link href="/models" className="v1-link v1-xs">Models</Link>
               </dd>
@@ -693,7 +693,7 @@ export default function V1Configure({
                       {r.active && <V1Badge tone="ok">Live</V1Badge>}
                     </td>
                     <td className="v1-muted">{new Date(r.publishedAt).toISOString().slice(0, 16).replace('T', ' ')}</td>
-                    <td className="v1-muted">{r.model?.primaryModelId ? r.model.primaryModelId : 'default model'}</td>
+                    <td className="v1-muted v1-long-text">{r.model?.primaryModelId ? r.model.primaryModelId : 'default model'}</td>
                     <td className="v1-num">
                       {!r.active && (
                         <V1ConfirmButton

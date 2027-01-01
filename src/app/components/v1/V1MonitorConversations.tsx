@@ -362,7 +362,7 @@ export default function V1MonitorConversations({
             <span className="v1-xs v1-muted">
               {metrics?.timeZone ?? 'UTC'} &middot; conversations kept 30 days
             </span>
-            <div className="v1-ml-auto" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <div className="v1-ml-auto v1-monitor-filter-options" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <label className="v1-small" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
                 <input type="checkbox" checked={flagged} onChange={(e) => setFlagged(e.target.checked)} /> Flagged
               </label>
@@ -370,7 +370,7 @@ export default function V1MonitorConversations({
                 <input type="checkbox" checked={errors} onChange={(e) => setErrors(e.target.checked)} /> Errors
               </label>
               {!privateMode && (
-              <label className="v1-small" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <label className="v1-small v1-monitor-key-filter" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                 <span className="v1-muted">API key</span>
                 <select
                   aria-label="API key filter"
