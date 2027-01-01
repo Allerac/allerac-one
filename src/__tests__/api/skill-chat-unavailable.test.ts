@@ -57,7 +57,7 @@ const validBody = {
 function request(): Request {
   return new Request('http://localhost/api/domains/skill-chat', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Origin: 'http://localhost' },
     body: JSON.stringify(validBody),
   });
 }

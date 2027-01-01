@@ -5,6 +5,7 @@ import {
 
 export type ExpensiveOperation =
   | 'chat'
+  | 'skill-chat'
   | 'public-chat'
   | 'public-chat-ip'
   | 'conversation-create'
@@ -178,6 +179,13 @@ function getLimit(operation: ExpensiveOperation): OperationLimit {
         requests: positiveInteger('RATE_LIMIT_CHAT_REQUESTS', 30),
         windowMs: positiveInteger('RATE_LIMIT_CHAT_WINDOW_SECONDS', 60) * 1_000,
         concurrency: positiveInteger('CONCURRENCY_LIMIT_CHAT', 2),
+        scope: 'user',
+      };
+    case 'skill-chat':
+      return {
+        requests: positiveInteger('RATE_LIMIT_SKILL_CHAT_REQUESTS', 20),
+        windowMs: positiveInteger('RATE_LIMIT_SKILL_CHAT_WINDOW_SECONDS', 60) * 1_000,
+        concurrency: positiveInteger('CONCURRENCY_LIMIT_SKILL_CHAT', 2),
         scope: 'user',
       };
     // Extra daily volume cap stacked on top of 'chat' for public-facing domains
