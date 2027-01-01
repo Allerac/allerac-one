@@ -89,7 +89,7 @@ all_certs() { mkdir -p "$REPO/infra/caddy/certs"; for d in allerac.home allerac.
 run_update() {
     : > "$LOG"
     ( cd "$REPO" && PATH="$BIN:$PATH" ALLERAC_PRODUCT_LINE=local ALLERAC_HOSTS_FILE="$HOSTS" \
-        env "$@" ./update.sh ) > "$TMP/out.txt" 2>&1 < /dev/null || true
+        env -u INVOCATION_ID "$@" ./update.sh ) > "$TMP/out.txt" 2>&1 < /dev/null || true
     sed -i 's/\x1b\[[0-9;]*m//g' "$TMP/out.txt"
 }
 history_count() { grep -c '^HISTORY ' "$LOG" || true; }
