@@ -7,6 +7,7 @@ import { isBudgetFallbackEnabled } from '@/app/lib/v1-budget';
 import { isSystemAppsEnabled } from '@/app/lib/v1-system-apps';
 import { isV1NewUnitEnabled } from '@/app/lib/v1-ui';
 import { isPrivateUnit, isPrivateUnitsEnabled } from '@/app/lib/v2-private-units';
+import { isPublicDomain } from '@/app/services/chat/public-domains';
 import {
   readUnitsInventory,
   serverDisplayName,
@@ -86,6 +87,39 @@ function isLocalRow(
   return !localName || localName === 'allerac' || localName === unit.name;
 }
 
+/**
+ * The public agent served by this installation itself, when ALLERAC_PROFILE is a
+ * public domain (openworld, alleracweb, academy, career). Public Units do not
+ * mount the host Units inventory, so without this their admin desktop would
+ * show no agent icon. The agent page is keyed by the domain slug, which equals
+ * the profile for public profiles. Null on the main installation and on
+ * personal/all profiles.
+ */
+export function localPublicAgent(env: Record<string, string | undefined>): V1Agent | null {
+  const profile = env.ALLERAC_PROFILE?.trim().toLowerCase() ?? '';
+  if (!isPublicDomain(profile)) return null;
+  const mode = localUnitMode(env);
+  return {
+    name: profile,
+    role: 'unit',
+    profile,
+    hostname: null,
+    status: 'running',
+    reachable: true,
+    monthUsd: null,
+    last24hUsd: null,
+    todayUsd: null,
+    unitMode: mode,
+  };
+}
+
+/** Adds this installation's own public agent unless an entry already names it. */
+function withLocalPublicAgent(agents: V1Agent[], env: Record<string, string | undefined>): V1Agent[] {
+  const local = localPublicAgent(env);
+  if (!local || agents.some((a) => a.name === local.name)) return agents;
+  return [...agents, local];
+}
+
 export async function loadV1DesktopData(
   options: { dir?: string; env?: Record<string, string | undefined>; now?: Date } = {},
 ): Promise<V1DesktopData> {
@@ -97,7 +131,7 @@ export async function loadV1DesktopData(
       snapshotAt: null,
       snapshotAgeMs: null,
       inventory: { available: false, reason: result.reason },
-      agents: [],
+      agents: withLocalPublicAgent([], env),
       main: null,
       last24hUsd: null,
       todayUsd: null,
@@ -126,7 +160,7 @@ export async function loadV1DesktopData(
     unitMode: isLocalRow(unit, env) && localMode !== 'public' ? localMode : (unit.mode ?? 'public'),
   }));
 
-  const agents = all.filter((a) => a.role === 'unit');
+  const agents = withLocalPublicAgent(all.filter((a) => a.role === 'unit'), env);
   const main = all.find((a) => a.role === 'main') ?? null;
   const withSpend = all.filter((a) => a.last24hUsd !== null);
   const alerts: V1DesktopData['alerts'] = [];

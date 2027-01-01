@@ -94,7 +94,7 @@ describe('/new-unit mode selector UI', () => {
     fillAndGenerate();
     const host = screen.getByTestId('v1-new-unit-host-pre').textContent ?? '';
     expect(host).not.toContain('ALLERAC_UNIT_MODE');
-    expect(host).not.toContain('--with-ollama');
+    expect(host).toContain('--with-ollama');
     fireEvent.click(screen.getByTestId('v1-new-unit-continue-anyway'));
     expect(screen.getByTestId('v1-new-unit-handoff-section')).toHaveTextContent('First API key');
     expect(screen.queryByTestId('v1-new-unit-private-handoff')).toBeNull();

@@ -28,6 +28,10 @@ jest.mock('@/app/services/user/user-settings.service', () => ({
   })),
 }));
 
+jest.mock('@/app/services/system/system-settings.service', () => ({
+  SystemSettingsService: jest.fn().mockImplementation(() => ({ loadAll: jest.fn().mockResolvedValue({}) })),
+}));
+
 jest.mock('@/app/api/skill-eval/generate-response', () => ({
   generateResponse: jest.fn(),
 }));

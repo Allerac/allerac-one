@@ -124,6 +124,14 @@ function normalizeChangedVia(raw: unknown): ReleaseChangeOrigin {
   return raw === 'control-plane' ? 'control-plane' : 'local';
 }
 
+/** A draft cannot be published as it stands (for example, no model selected). */
+export class PublishValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PublishValidationError';
+  }
+}
+
 export class DraftConflictError extends Error {
   constructor(readonly current: Draft) {
     super('The draft was changed by someone else. Reload it before saving.');
@@ -488,7 +496,8 @@ export async function publishDraft(
     const tools = normalizeTools(draftRow ? draftRow.tools_json : activeRow?.tools_json);
     const rules = normalizeRules(draftRow ? draftRow.rules_json : activeRow?.rules_json);
     const model = normalizeModel(draftRow ? draftRow.model_json : activeRow?.model_json);
-    const revision: number | null = draftRow ? Number(draftRow.revision) : null;
+    // A draft that was never saved is revision 0, the same value getDraft reports.
+    const revision: number = draftRow ? Number(draftRow.revision) : 0;
     if (options.expectedRevision != null && revision !== options.expectedRevision) {
       await client.query('ROLLBACK');
       throw new DraftConflictError(await getDraft(domain));
@@ -496,6 +505,10 @@ export async function publishDraft(
     if (!instructions.trim()) {
       await client.query('ROLLBACK');
       throw new Error('The draft has no instructions to publish.');
+    }
+    if (!model.primaryModelId) {
+      await client.query('ROLLBACK');
+      throw new PublishValidationError('No model selected. Choose a primary model in Configure, save the draft, and publish again.');
     }
     if (
       activeRow
